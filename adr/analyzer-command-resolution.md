@@ -34,7 +34,7 @@ Analyzer の起動コマンドを、Core が意味を解釈しない**言語非�
 - shell-word 分割では、変数展開、glob 展開、コマンド置換を一切行わない。
 - 起動コマンドの解決は use case ではなくコンポジションルートの責務とする。
 
-flag と環境変数の具体名と、metadata の合成規則は、この ADR では定めない。  
+metadata の合成規則は、この ADR では定めない。  
 起動契約と metadata 契約の具体名は、Java Analyzer の Design Doc が持つ。  
 Java Analyzer: [analyzers/java/DesignDoc.md](../analyzers/java/DesignDoc.md)
 
