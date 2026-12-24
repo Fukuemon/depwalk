@@ -2,7 +2,8 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -242,10 +243,10 @@ func TestAnalyzeCommandPassesQueryFlagsAndFiltersInOrder(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 	var document struct {
-		Direction    string            `json:"direction"`
-		Start        string            `json:"start"`
-		Nodes        []json.RawMessage `json:"nodes"`
-		DepthCutoffs []json.RawMessage `json:"depthCutoffs"`
+		Direction    string           `json:"direction"`
+		Start        string           `json:"start"`
+		Nodes        []jsontext.Value `json:"nodes"`
+		DepthCutoffs []jsontext.Value `json:"depthCutoffs"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
 		t.Fatalf("stdout is not query JSON: %v\n%s", err, stdout.String())
@@ -665,6 +666,15 @@ func TestFakeAnalyzerHelperProcess(t *testing.T) {
 		fmt.Print(methodSymbolWithSignatureJSONL("opaque-long", "com.example.Service.find", "com.example.Service#find(java.lang.Long)") +
 			methodSymbolWithSignatureJSONL("opaque-string", "com.example.Service.find", "com.example.Service#find(java.lang.String)"))
 		os.Exit(0)
+	case "json-fidelity":
+		fmt.Print(`{"schemaVersion":"1","recordType":"methodSymbol","methodId":"m:<a>","language":"java","symbolKind":"constructor","qualifiedName":"example.A.<init>","signature":"example.A#<init>(a&b)","sourceLocation":{"path":"src/A.java","startLine":1,"startColumn":2,"endLine":3,"endColumn":4},"metadata":` + fidelityMetadata + `}` + "\n" +
+			`{"schemaVersion":"1","recordType":"methodSymbol","methodId":"m:b","language":"java","symbolKind":"method","qualifiedName":"example.B.run","signature":"example.B#run()","metadata":{}}` + "\n" +
+			`{"schemaVersion":"1","recordType":"callEdge","edgeId":"e:1","callerMethodId":"m:<a>","calleeMethodId":"m:b","callSite":{"path":"src/A.java","startLine":2},"metadata":` + fidelityMetadata + `}` + "\n")
+		os.Exit(0)
+	case "json-fidelity-error":
+		fmt.Print(`{"schemaVersion":"1","recordType":"error","code":"C<&>","message":"m","metadata":` + fidelityMetadata +
+			`,"details":[{"code":"D","message":"d","metadata":` + fidelityMetadata + `}]}` + "\n")
+		os.Exit(1)
 	case "invalid-protocol":
 		fmt.Print("not-json\n")
 		os.Exit(0)

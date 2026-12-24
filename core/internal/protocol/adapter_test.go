@@ -1,7 +1,8 @@
 package protocol
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -322,7 +323,7 @@ func assertAdapterRequest(requestBytes []byte, withFilters bool) {
 		fmt.Fprintf(os.Stderr, "entrypoints = %#v, want empty\n", request.Entrypoints)
 		os.Exit(2)
 	}
-	var raw map[string]json.RawMessage
+	var raw map[string]jsontext.Value
 	if err := json.Unmarshal(requestBytes, &raw); err != nil {
 		fmt.Fprintf(os.Stderr, "decode raw request: %v\n", err)
 		os.Exit(2)

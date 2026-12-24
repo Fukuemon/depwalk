@@ -373,7 +373,7 @@ sequenceDiagram
   - `maxDepth=0` で `(呼び出し元なし)` を出さず、cutoff の行を出すこと。
   - 実際の Protocol と同じ完全な `signature` を入れても、`qualifiedName` と重ならず 1 回だけ表示され、`signature` が欠けるときの fallback が働くこと。
 - JSON は次を確認する。
-  - `encoding/json` で parse できること。
+  - `encoding/json/v2` で parse できること。
   - `targetMethodId` が `nodes[]` にない（dangling）ことを、caller と callee の両方の方向で確認すること。
   - `cycle: false` が省かれないこと。
 - エラーの境界では、未対応の format が出力を書き出す前に `error` になり、`startNotFound` と到達なしが `error` にならないことを確認する。

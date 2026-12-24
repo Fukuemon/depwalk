@@ -2,7 +2,7 @@ package e2e
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"os/exec"
@@ -361,7 +361,7 @@ func capturedGraph(t *testing.T, captureDir string) (map[string]string, []string
 			}
 			methods[typed.MethodID] = location
 		case protocol.CallEdge:
-			metadata, err := json.Marshal(typed.Metadata)
+			metadata, err := json.Marshal(typed.Metadata, json.Deterministic(true))
 			if err != nil {
 				t.Fatalf("marshal edge metadata: %v", err)
 			}

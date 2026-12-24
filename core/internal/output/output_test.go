@@ -2,7 +2,7 @@ package output
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"reflect"
@@ -195,7 +195,7 @@ func TestWriteDispatchesToTheFormatterOfTheRequestedFormat(t *testing.T) {
 			if out.Len() == 0 {
 				t.Fatalf("Write(%s) produced no output", tt.format)
 			}
-			if gotJSON := json.Valid(out.Bytes()); gotJSON != tt.wantJSON {
+			if gotJSON := jsontext.Value(out.Bytes()).IsValid(); gotJSON != tt.wantJSON {
 				t.Fatalf("Write(%s) produced JSON = %v, want %v (output: %q)", tt.format, gotJSON, tt.wantJSON, out.String())
 			}
 		})

@@ -78,9 +78,10 @@ Java Analyzer（`analyzers/java/`）のツールの役割は次のとおり。
 
 - Core は Go の標準のライブラリと内部の package を優先する。JSONL、外部のプロセスの実行、graph、Console と JSON の出力、テストは、標準のライブラリで書く。
 - Core の実行時の依存は Cobra だけにする。設定ファイルと環境変数の binding が要件になるまで、`viper` を入れない。
-- JSONL の parse と validate は `encoding/json` で書く。
-  - `encoding/json` の v1 は、重複したキーを受け入れ、不正な UTF-8 を置き換え、フィールドの名前の大文字と小文字を区別しない。この 3 つの挙動を Protocol の契約にしない。
-  - `encoding/json/v2` と `encoding/json/jsontext` は使わない。使ってよくなる条件は [Upgrade Checks](#upgrade-checks) にある。
+- JSON の処理は `encoding/json/v2` と `encoding/json/jsontext` で書く。
+  - `GOEXPERIMENT` の指定は要らない。`GOEXPERIMENT=nojsonv2` を指定した build は失敗する。
+  - v2 のデフォルトは、map のキーの順を固定せず、`<`、`>`、`&`、U+2028、U+2029 をエスケープしない。CLI が出す JSON と Analyzer への要求では、`json.Deterministic`、`jsontext.EscapeForHTML`、`jsontext.EscapeForJS` を指定する。指定を落とすと、出力のバイト列が変わる。
+  - JSONL の parser は、対になっていない surrogate のエスケープを受け付けるために、`jsontext.AllowInvalidUTF8` を指定する。この指定は不正なバイト列も通すので、`utf8.Valid` で先に拒否する。
 - golangci-lint のバージョンは、`scripts/golangci-lint.sh` の中で `go run <pkg>@<version>` の形で固定する。`go.mod` の tool directive にしない。
   - tool directive にすると、linter の依存が Core の `go.mod` と `go.sum` に入る。
 - `govulncheck` と、リリースを自動化する設定は入れていない。CI のチェックかリリースの手順が要件にした時点で入れる。
@@ -146,10 +147,6 @@ SootUp か、Analyzer が動く JDK のバージョンを変えるときは、�
     - 警告の文は `WARNING: A restricted method in java.lang.System has been called` 系である。
   - fat jar の manifest に `Enable-Native-Access: ALL-UNNAMED` を設定して警告を抑えている。設定は `analyzers/java/build.gradle.kts` の `shadowJar` にある。
   - E2E の CLI 層の `TestGradleMultiProjectCLI` が、stderr が depwalk の固定の行だけであることを確認し、この回帰を検出する。
-
-Go を上げるときは、`encoding/json/v2` と `encoding/json/jsontext` を使えるかを見直す。
-
-- `GOEXPERIMENT=jsonv2` が要らなくなったら、strict な JSONL の parser の候補として使うかを決める。
 
 ## Scaffolding
 

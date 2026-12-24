@@ -2,7 +2,8 @@ package e2e
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,12 +73,11 @@ func TestCLIQueryGolden(t *testing.T) {
 				t.Fatalf("read golden: %v", err)
 			}
 			if tc.format == "json" {
-				var compact bytes.Buffer
-				if err := json.Compact(&compact, want); err != nil {
+				compact := jsontext.Value(want)
+				if err := compact.Compact(); err != nil {
 					t.Fatalf("compact JSON golden: %v", err)
 				}
-				compact.WriteByte('\n')
-				want = compact.Bytes()
+				want = append(compact, '\n')
 			}
 			if !bytes.Equal([]byte(result.stdout), want) {
 				t.Errorf("CLI stdout:\n%s\nwant:\n%s", result.stdout, want)
@@ -85,7 +85,7 @@ func TestCLIQueryGolden(t *testing.T) {
 
 			if tc.format == "json" {
 				var document struct {
-					DepthCutoffs []json.RawMessage `json:"depthCutoffs"`
+					DepthCutoffs []jsontext.Value `json:"depthCutoffs"`
 				}
 				if err := json.Unmarshal([]byte(result.stdout), &document); err != nil {
 					t.Fatalf("CLI stdout is not valid JSON: %v\n%s", err, result.stdout)

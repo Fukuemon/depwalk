@@ -35,8 +35,8 @@ Core は Analyzer の内部と言語のランタイムを知らず、Analyzer �
   - `details[]` の各要素と、その要素の `sourceLocation`
 - field 名の大文字と小文字だけが違う key も、Core は未知の field として拒否する。
   - 入れ子の object で未知の field を無視すると、Analyzer の field 名の誤りを Core が成功として扱うため。
-  - Go の `encoding/json` は、struct への decode で key と field 名の大文字と小文字を区別しない。
-    出典: [encoding/json の Unmarshal](https://pkg.go.dev/encoding/json#Unmarshal)
+  - Core が decode に使う Go の `encoding/json/v2` は、デフォルトで field 名の大文字と小文字を区別する。
+    出典: [encoding/json/v2 の package 文書](https://pkg.go.dev/encoding/json/v2)
 - `metadata` の中身は opaque な値なので、Core は中の field を確認しない。
 - `analysisRequest` の受信者である Analyzer は、入れ子の object の中の未知の field も無視する。
 - `entrypoints[]` は `analysisRequest` にだけある field で、Core は受信者にならない。
@@ -73,11 +73,11 @@ Analyzer Protocol / SPI: [core/internal/protocol/DesignDoc.md](../core/internal/
 
 ### 未知の field の扱い
 
-| 選択肢                                                                                             | 強み                                                                                                                               | 弱み                                                                                                      |
-| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| **採用:** record の最上位の未知の field は無視し、入れ子の object の未知の field は invalid にする | 入れ子の object の field 名の誤りを、Core が invalid record として検出する。record の最上位への任意の field の追加は互換のまま残る | 入れ子の object に任意の field を足すときも、major version を上げる                                       |
-| 入れ子の object でも未知の field を無視する                                                        | 入れ子の object への任意の field の追加が互換の変更になる                                                                          | `encoding/json` が大文字と小文字を区別しないので、`Path` を `path` として受け付け、誤った出力が成功になる |
-| 入れ子の object でも、完全に一致する key だけを取り出し、残りを無視する                            | 大文字と小文字だけが違う key を、既知の field として受け付けない。入れ子の object への任意の field の追加が互換の変更になる        | 任意の field の名前の誤り（`startcolumn` など）を利用者に伝えずに捨て、位置の情報が欠けたまま成功になる   |
+| 選択肢                                                                                             | 強み                                                                                                                               | 弱み                                                                                                    |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **採用:** record の最上位の未知の field は無視し、入れ子の object の未知の field は invalid にする | 入れ子の object の field 名の誤りを、Core が invalid record として検出する。record の最上位への任意の field の追加は互換のまま残る | 入れ子の object に任意の field を足すときも、major version を上げる                                     |
+| 入れ子の object でも未知の field を無視する                                                        | 入れ子の object への任意の field の追加が互換の変更になる                                                                          | `Path` のような field 名の誤りを利用者に伝えずに捨て、誤った出力が成功になる                            |
+| 入れ子の object でも、完全に一致する key だけを取り出し、残りを無視する                            | 大文字と小文字だけが違う key を、既知の field として受け付けない。入れ子の object への任意の field の追加が互換の変更になる        | 任意の field の名前の誤り（`startcolumn` など）を利用者に伝えずに捨て、位置の情報が欠けたまま成功になる |
 
 ## Consequences
 
