@@ -1,5 +1,4 @@
 {
-  "$schema": "https://raw.githubusercontent.com/Fukuemon/agent-harness/main/schemas/agent-harness.schema.json",
   "ports": {
     "issues": "github",
     "change_requests": "github",
