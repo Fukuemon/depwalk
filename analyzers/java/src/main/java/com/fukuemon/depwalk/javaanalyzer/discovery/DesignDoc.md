@@ -68,7 +68,7 @@ provider は、project ごとに次の値を返す。
 provider は、build の全体の値として、included build の root の directory も返す。  
 project の directory と included build の root の directory は、workspace の外の project、または included build の除外の判定と warning に使う。  
 使い方は「root の正規化と検証」の節にある。  
-ADR: [discovery の custom model provider が返す値に、project の directory と included build の root を足す](../../../../../../../../../../adr/extend-discovery-model-with-build-directories.md)
+ADR: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](../../../../../../../../../../adr/adopt-gradle-tooling-api-discovery.md)
 
 task の実行と source の生成は行わない。  
 `test` と名前付きの source set は、明示の override で指定された場合を除いて、対象の外にする。  
@@ -123,7 +123,7 @@ daemon の JVM が対象の Gradle の互換の範囲を外れることがある
 
 - 値は要素 1 の path にし、CLI からは `--analyzer-meta gradleJavaHome=<path>` で渡す。
 - 互換のある JDK を暗黙に自動で探さず、明示の override だけを受け付ける。
-  - ADR: [framework 由来の暗黙呼び出し解決と型伝播救済の設計判断](../../../../../../../../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
+  - ADR: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](../../../../../../../../../../adr/adopt-gradle-tooling-api-discovery.md)
 - 指定の path が要素 1 の実在する java home（`bin/java`、Windows では `bin/java.exe` が実行できる directory）でなければ、`JAVA_INVALID_REQUEST` で拒否する。
 - 明示の `sourceRoots` の方式では解釈しない。
 
@@ -136,7 +136,7 @@ root は、`/` で区切る workspace からの相対 path へ正規化する。
 - project の directory の realpath が workspace の root の realpath の下にない project は、root の検証の前に scope から外す。
   - realpath を解決できない project も外す。
   - 外したことは、run あたり 1 件の `JAVA_SOURCE_ROOT_EXCLUDED` の warning へ件数をまとめて報告する。
-  - ADR: [discovery の custom model provider が返す値に、project の directory と included build の root を足す](../../../../../../../../../../adr/extend-discovery-model-with-build-directories.md)
+  - ADR: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](../../../../../../../../../../adr/adopt-gradle-tooling-api-discovery.md)
 - root build の project の階層に含まれない composite と included build は、workspace の中のものも含めて、v1 の model の対象の外である。
   - provider が報告する included build の root ごとに、`JAVA_SOURCE_ROOT_EXCLUDED` の warning を 1 件出し、`--source-root` での明示の override を案内する。
   - 知らせずに抜け落ちることを残さないためである。

@@ -47,7 +47,7 @@ ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで�
 Java Analyzer の `javaanalyzer` の下は、解析の段階ごとの package（`analysis/` の下）と、入出力と起動の package（`protocol`、`io`、`preflight`、`discovery`）で作る。  
 `javaanalyzer` の直下には、どの段階の package にも属さないもの（プロセスを起動する main の class と、Protocol に出す code の定義）だけを置く。  
 解析の段の実行の順は、`analysis/pipeline` の Runner が持つ。Runner を呼ぶまでの順は、解析の context の組み立てを含めて `Main` が持つ。  
-ADR: [Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる](../adr/split-execution-order-between-main-and-runner.md)
+ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/core-analyzer-dependency-boundaries.md)
 
 package の構成は [Java Analyzer の Design Doc](../analyzers/java/DesignDoc.md#内部の-package-構成と外部ライブラリの隔離) にある。
 

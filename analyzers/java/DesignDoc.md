@@ -68,7 +68,7 @@ Java Analyzer は、[PRD の Success Metrics](../../PRD.md#success-metrics) の�
   - SootUp に任せる範囲は「解析の 3 段」の節にある。
 - Reflection、AspectJ Runtime、実行時の Proxy の動的な解析。
   - 全体の Non-Goals に当たる。
-  - ADR: [動的呼び出しの完全追跡を初期スコープに含めない](../../adr/defer-runtime-call-tracing.md)
+  - ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](../../adr/fail-on-incomplete-analysis.md)
 - CLI の引数の完全な仕様（出力の形式、探索の方向、深さの上限などの flag の体系）。
   - [CLI の Design Doc](../../core/internal/cli/DesignDoc.md) が持つ。
 - CLI の flag と環境変数による起動のコマンドの解決。
@@ -189,7 +189,7 @@ flowchart TB
   - `AnalysisRunner.run` を呼ぶまでの順は、`Main` が持つ。
     - 順は、request の読み取り、pre-flight、自動 discovery での language の metadata の拒否、discovery である。
     - その後に、解析の context を `AnalysisContextFactory` で組み立てる。
-    - ADR: [Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる](../../adr/split-execution-order-between-main-and-runner.md)
+    - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../adr/core-analyzer-dependency-boundaries.md)
   - 段階別の package のうち、`graph` と `spring` は互いに import する。
     - `graph` は `spring` の索引（`SpringDiIndex`、`EventListenerIndex`、`EntryPointIndex`）を読む。
     - `spring` の `SpringDiagnosticEmitter` は、`graph` の `GraphAccumulator` へ diagnostic を足す。
@@ -370,7 +370,7 @@ Lombok が生成するコンストラクタ（`@AllArgsConstructor`、`@Required
 Reflection、AspectJ Runtime、実行時の Proxy のように、実行時の状態で初めて確定する呼び出しの完全な追跡は扱わない。  
 静的に候補を導けるときは、候補と根拠を出力する。  
 確定できないときは、候補と未解決の理由を観測できるようにする。  
-ADR: [動的呼び出しの完全追跡を初期スコープに含めない](../../adr/defer-runtime-call-tracing.md)
+ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](../../adr/fail-on-incomplete-analysis.md)
 
 静的に解けない framework の仕組みは、次の 2 つの規則で扱う。
 

@@ -26,7 +26,7 @@ Analyzer の起動コマンドを、Core が意味を解釈しない**言語非�
 - Core は解決した文字列を、shell を介さず shell-word 分割して exec する。
   - shell injection を避けるためである。
   - Core は `java` / jar / JVM の存在を知らない。
-  - この判断のうち、Analyzer を足しても Core を変更しない範囲は [language の値の追加の ADR](limit-core-change-to-language-value.md) で、Core が JVM を知らない範囲は [OOM の案内の ADR](oom-hint-from-analyzer-stderr.md) で置き換えた。
+  - 例外は 2 つ目以降の言語の Analyzer を足すときの [`language` の値の追加](limit-core-change-to-language-value.md)と、異常終了のときの [heap の不足の案内](oom-hint-from-analyzer-stderr.md)だけ。
 - metadata passthrough (`--analyzer-meta key=value`) も同じ原則に従う。
   - Core は `analysisRequest.metadata` へ素通しするだけで、key と value の意味 (例: Java の `classpath`) を解釈しない。
 - 規約の path によるデフォルトの解決 (binary の隣を探すなど) は Phase1 では導入しない。
@@ -34,7 +34,7 @@ Analyzer の起動コマンドを、Core が意味を解釈しない**言語非�
 - shell-word 分割では、変数展開、glob 展開、コマンド置換を一切行わない。
 - 起動コマンドの解決は use case ではなくコンポジションルートの責務とする。
 
-flag と環境変数の具体名と、metadata の合成規則は、この ADR では定めない。  
+metadata の合成規則は、この ADR では定めない。  
 起動契約と metadata 契約の具体名は、Java Analyzer の Design Doc が持つ。  
 Java Analyzer: [analyzers/java/DesignDoc.md](../analyzers/java/DesignDoc.md)
 

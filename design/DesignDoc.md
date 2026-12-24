@@ -40,14 +40,13 @@ ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライ�
 ### Non-Goals
 
 - 実行時の情報に依存する解析。Runtime Trace と APM の計測、Reflection、AspectJ の Runtime、実行時の Proxy の解析を持たない。
-  - ADR: [動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする](../adr/defer-runtime-call-tracing.md)
+  - ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](../adr/fail-on-incomplete-analysis.md)
 - IDE の Plugin と Web UI。提供の形は CLI に限る。
-- グラフの可視化の出力。
-  - ADR: [可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める](../adr/defer-graph-visualization.md)
 
 ## Assumptions and Constraints
 
 - 解析は静的解析で行い、実行時の情報には依存しない。
+- 今の設計は、グラフを図にする出力を持たない。製品の範囲に入れるかの検討は [PRD の Lower-Priority Goals](../PRD.md#lower-priority-goals) にある。
 - 対象は JVM の言語を先行させ、まず Java と Spring Boot を扱う。Kotlin、TypeScript、Vue、Go は将来の対象である。
 - 言語ごとの解析は、その言語のランタイムの上で動く独立した Analyzer のプロセスが担う。Core は特定の言語のランタイムに依存しない。
 - Core と Analyzer は、Protocol の record（`analysisRequest`、`MethodSymbol`、`CallEdge`、`diagnostic`、`error`）と、Analyzer の終了コードを介して結合する。
