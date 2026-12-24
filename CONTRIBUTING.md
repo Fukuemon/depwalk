@@ -28,8 +28,8 @@ apm lifecycle trust
 
 ```sh
 pnpm exec textlint <直した Markdown>
-node .claude/hooks/docs/hooks/check-history.mjs
-node .claude/hooks/docs/hooks/check-links.mjs
+node .claude/hooks/docs/hooks/check-history.mts
+node .claude/hooks/docs/hooks/check-links.mts
 ```
 
 手元では直した文書に掛ける。CI の textlint が見る範囲と、その理由は [context/conventions.md の Check Exclusions](context/conventions.md#check-exclusions) にある。
@@ -40,7 +40,7 @@ node .claude/hooks/docs/hooks/check-links.mjs
 git ls-files -z '*.md' | xargs -0 pnpm exec textlint
 ```
 
-`verified_commit` の後に実装が変わった文書は、`node .claude/hooks/docs/hooks/list-drift.mjs` で一覧する。実装と読み比べてから `verified_commit` を進める。
+`verified_commit` の後に実装が変わった文書は、`node .claude/hooks/docs/hooks/list-drift.mts` で一覧する。実装と読み比べてから `verified_commit` を進める。
 
 ## コミットするとき
 

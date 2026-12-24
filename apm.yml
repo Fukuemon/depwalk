@@ -3,14 +3,18 @@ version: 0.1.0
 targets: [claude, codex]
 dependencies:
   apm:
-    - Fukuemon/agent-harness/packages/core#core-v0.3.3
-    - Fukuemon/agent-harness/packages/docs#docs-v0.2.14
+    - Fukuemon/agent-harness/packages/context#context-v0.4.1
+    - Fukuemon/agent-harness/packages/contributing#contributing-v0.2.3
+    - Fukuemon/agent-harness/packages/coding#coding-v0.1.6
+    - Fukuemon/agent-harness/packages/apm-sync#apm-sync-v0.1.5
+    - Fukuemon/agent-harness/packages/prose#prose-v0.3.0
+    - Fukuemon/agent-harness/packages/docs#docs-v0.7.1
+    - Fukuemon/agent-harness/packages/workflow#workflow-v0.1.2
+    - Fukuemon/agent-harness/packages/review#review-v0.3.1
     - Fukuemon/agent-playbooks/packages/playbooks#playbooks-v0.3.1
-    - Fukuemon/agent-playbooks/packages/sessions#sessions-v0.1.0
-    - Fukuemon/agent-playbooks/packages/review#review-v0.1.1
 lifecycle:
   post-install:
   - type: command
-    description: apm の配置先を .gitignore に足す（agent-harness）
-    command: 'd=$(ls -d .claude/skills/setup-agent-harness .agents/skills/setup-agent-harness 2>/dev/null | head -1); [ -n "$d" ] || d=$(find "$HOME/.claude/plugins/cache" -maxdepth 5 -type d -path "*/core/*/skills/setup-agent-harness" 2>/dev/null | head -1); [ -z "$d" ] || node "$d/scripts/setup.mjs" --gitignore'
+    description: apm の配置先を .gitignore にそろえる（apm-sync）
+    command: 'd=$(ls -d .claude/skills/setup-apm-sync .agents/skills/setup-apm-sync 2>/dev/null | head -1); [ -z "$d" ] || node "$d/scripts/setup.mts" --sync'
     timeoutSec: 30

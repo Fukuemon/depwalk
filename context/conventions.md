@@ -131,7 +131,7 @@ lefthook の `run` は `sh -c` で動き `set -e` が働かないので、複数
 
 - CI の textlint は、Git で追跡するすべての Markdown に掛ける。`prh.yml` に規則を足すと、変えていない文書にも指摘が出るためである。
   - コミットの前のフックは、ステージした Markdown にだけ掛ける。
-- `list-drift.mjs` による文書の鮮度のチェックは、CI で一覧を出すだけにし、失敗にしない。
+- `list-drift.mts` による文書の鮮度のチェックは、CI で一覧を出すだけにし、失敗にしない。
   - `governs` の範囲が変わっても文書が正しいままのことはよくある。失敗にすると、内容を読まずに `verified_commit` だけを進めて通すことになる。
   - コミットをまたいで初めて意味を持つチェックなので、コミットの前のフックには入れない。
 - `scripts/check-specs-residue.sh` は、閉じた issue の spec が残っていないかを確認する。pull request のチェックにはしない。
