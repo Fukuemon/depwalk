@@ -40,16 +40,15 @@ jobs:
           # push 時の認証にもこの token を使う。PAT があれば push が workflow を発火させる
           token: ${{ secrets.CLOSEOUT_PR_TOKEN || github.token }}
 
-      - name: Resolve spec dir from context/project.yml
+      - name: Resolve spec dir from agent-harness.json
         id: config
         run: |
           set -euo pipefail
           # 固有値は直書きせず docs.spec (例: specs) を使う
           specs_dir=""
-          if [ -f context/project.yml ]; then
-            specs_dir="$(sed -n '/^docs:/,/^[^[:space:]#]/s/^[[:space:]]*spec:[[:space:]]*\([^#]*\).*/\1/p' context/project.yml | head -1)"
-            specs_dir="${specs_dir%%<*}"
-            specs_dir="$(printf '%s' "$specs_dir" | tr -d '"'"'"' ' | sed 's:/*$::')"
+          if [ -f agent-harness.json ]; then
+            specs_dir="$(jq -r '.docs.spec // ""' agent-harness.json)"
+            specs_dir="${specs_dir%/}"
           fi
           echo "specs_dir=${specs_dir:-specs}" >> "$GITHUB_OUTPUT"
 

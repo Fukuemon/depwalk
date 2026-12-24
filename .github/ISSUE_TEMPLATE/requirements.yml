@@ -6,7 +6,7 @@ body:
     id: kind
     attributes:
       label: 種別
-      description: 要求の種別。context/project.yml の process.presets の種別で、行うプロセス、反映と分解の時点、レビューの範囲、子のタスクの種類が決まる
+      description: 要求の種別。agent-harness.json の workflow.presets の種別で、子のタスクの種類と承認ポイントが決まる
       options:
         - feature
         - screen

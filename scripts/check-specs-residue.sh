@@ -9,15 +9,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT_YML="$ROOT/context/project.yml"
+CONFIG_JSON="$ROOT/agent-harness.json"
 
-# docs.spec (例: `specs`) を取り出す
+# docs.spec (例: `specs`) を取り出す。設定が読めないときは検査不能にする
 resolve_specs_dir() {
   local value=""
-  if [ -f "$PROJECT_YML" ]; then
-    value="$(sed -n '/^docs:/,/^[^[:space:]#]/s/^[[:space:]]*spec:[[:space:]]*\([^#]*\).*/\1/p' "$PROJECT_YML" | head -1)"
-    value="${value%%<*}"                                  # <issue-id> 以降を落とす
-    value="$(printf '%s' "$value" | tr -d '"'"'"' ' | sed 's:/*$::')"
+  if [ -f "$CONFIG_JSON" ]; then
+    command -v jq >/dev/null || { echo "jq が必要です (agent-harness.json を読むため)" >&2; return 2; }
+    value="$(jq -r '.docs.spec // ""' "$CONFIG_JSON")" || { echo "agent-harness.json を読めません" >&2; return 2; }
+    value="${value%/}"
   fi
   printf '%s' "${value:-specs}"
 }
