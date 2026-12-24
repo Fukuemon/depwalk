@@ -12,7 +12,8 @@ Core と Analyzer の結合点を protocol に限定する必要がある。
 
 Core と Analyzer は別プロセスとし、Analyzer SPI は JSONL over STDIN/STDOUT を共通の protocol とする。
 
-この判断のうち、Analyzer を足しても Core を変更しない範囲は [language の値の追加の ADR](limit-core-change-to-language-value.md) で、Core が言語のランタイムを知らない範囲は [OOM の案内の ADR](oom-hint-from-analyzer-stderr.md) で置き換えた。
+Core は Analyzer の内部と言語のランタイムを知らず、Analyzer を足しても変更しない。  
+例外は、2 つ目以降の言語の Analyzer を足すときの [`language` の値の追加](limit-core-change-to-language-value.md)と、異常終了のときの [heap の不足の案内](oom-hint-from-analyzer-stderr.md)だけである。
 
 ### プロセスと入出力
 

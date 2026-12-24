@@ -17,8 +17,7 @@ Core が受け付ける値は `supportedLanguages` の一覧にあり、今は `
 2 つ目以降の言語の Analyzer を足すとき、Core の変更は `core/internal/protocol` の `supportedLanguages` に値を 1 つ足すことに限る。  
 Core のほかの package は変えない。
 
-Analyzer の process SPI の ADR と起動コマンドの解決の ADR の「Core を変更しない」は、この 1 か所の追加を除いた範囲で読む。  
-ほかの決定は変えない。
+この 1 か所の追加は、Analyzer の process SPI の ADR と起動コマンドの解決の ADR の「Core を変更しない」の例外である。
 
 Core が言語の値を検証するのは、利用者が `--language` を誤ったときに、Analyzer を起動する前に入力の誤りとして返すためである。  
 値を検証しないと、Core は誤った言語のまま Analyzer を起動し、Analyzer ごとに違う形の失敗が返る。
