@@ -220,7 +220,7 @@ field の名前は、Analyzer Protocol の語を踏襲する。
   - 保持の規則は Graph の Design Doc が定める。欠けるとき（nil）は field ごと省く（omitempty）。
   - key の意味を定めるのは Analyzer の側の Design Doc であり、Output はその schema に依存しない。key の例は `resolution`、`provenance`、`declaringType`、`inherited` である。
   - Console へ人に向けて出す key は `entryPoint` だけとし、書式は行の書式の entry point の標識に従う。ほかの key は Console に出さない。
-  - ADR: [framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く](../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
+  - ADR: [framework 由来の暗黙の呼び出しを、Protocol の schema を変えずに metadata で表す](../../../adr/framework-implicit-calls-in-metadata.md)
 - `depthCutoffs[].targetMethodId` は、探索の方向の接続先（dangling する側）である。
   - `direction=caller` なら `callerMethodId`、`callee` なら `calleeMethodId` と同じ値になる。
   - cutoff の先の node は到達集合の外なので、`nodes[]` にない。`targetMinDepth` は、この `targetMethodId` の `minDepth` である。

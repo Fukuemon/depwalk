@@ -173,7 +173,7 @@ graph の node と edge が metadata と `sourceLocation` を持つ境界は、[
 - Output は、JSON の `nodes[].metadata` と `edges[].metadata`（optional、omitempty）として、意味を解釈せずに透過で出す。
 - 唯一の例外は `methodSymbol.metadata` の `entryPoint` の key で、Console が表示のためにだけ意味を解釈する。
   - 表示の規則と例外の範囲は [Output の Design Doc](../output/DesignDoc.md#行の書式) が定める。
-  - ADR: [framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く](../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
+  - ADR: [framework 由来の暗黙の呼び出しを、Protocol の schema を変えずに metadata で表す](../../../adr/framework-implicit-calls-in-metadata.md)
 
 ### SourceLocation
 

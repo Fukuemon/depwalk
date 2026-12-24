@@ -35,11 +35,11 @@
 - [SootUp と Spring DI](../adr/adopt-sootup-and-spring-di-resolution.md) — Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する
 - [Gradle の discovery](../adr/adopt-gradle-tooling-api-discovery.md) — source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する
 - [依存境界](../adr/core-analyzer-dependency-boundaries.md) — Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ
-- [暗黙の呼び出し](../adr/implicit-call-resolution-and-type-propagation-rescue.md) — framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く
+- [暗黙の呼び出し](../adr/framework-implicit-calls-in-metadata.md) — framework 由来の暗黙の呼び出しを、Protocol の schema を変えずに metadata で表す
+- [型伝播の救済](../adr/type-propagation-receiver-rescue.md) — receiver の型は、型根拠を保つ型伝播の救済層で導く
 - [誘導部分グラフ](../adr/traversal-induced-subgraph.md) — Traversal の結果を誘導部分グラフと SCC の判定で定める
 - [Java Analyzer の実装言語](../adr/java-analyzer-in-java.md) — Java Analyzer を Java で実装し、Kotlin を採らない
 - [帰属型](../adr/attribution-by-declaration-site.md) — 呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる
-- [generics の listener](../adr/ambiguous-generic-event-listeners.md) — イベントの edge で、generics で過剰に一致しうる listener も曖昧として扱う
 - [language の値の追加](../adr/limit-core-change-to-language-value.md) — 2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る
 - [analyze の flag](../adr/query-flags-on-analyze-command.md) — 探索のクエリを、サブコマンドを足さずに analyze コマンドの flag で指定する
 - [OOM の案内](../adr/oom-hint-from-analyzer-stderr.md) — Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する

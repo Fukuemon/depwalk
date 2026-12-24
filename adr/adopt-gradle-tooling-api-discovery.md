@@ -8,6 +8,7 @@
 - filesystem の convention を走査する方法は、build が定義した source set と依存関係を推測するため、不完全な Graph を成功の結果として返す危険がある。
 - すべての利用者に source root、classpath、language level の列挙を求めると、通常の利用の負担が大きい。
 - 自動 discovery と、Gradle の build を評価したくない利用者のための明示の override の両方が要る。
+- Gradle daemon の JVM の非互換は、解析の実行を妨げる。
 
 ## Decision
 
@@ -98,6 +99,10 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 - provider の load の途中で Gradle の側に現れた失敗は、原因を特定できない。
   - この失敗は model の要求か接続の失敗として報告し、詳細を raw の例外から推測しない。
 
+### 9. daemon JVM は、`metadata.gradleJavaHome` による明示の override だけを提供する
+
+互換のある JDK を暗黙に自動で探すことはしない。discovery を明示的に保つ方針を守るためである。
+
 ## Considered Options
 
 | 選択肢                                                                                                             | 強み                                                                                                                                                                                                                             | 弱み                                                                                                                                              |
@@ -107,6 +112,7 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 | 標準の Tooling API の model だけを使う                                                                             | —                                                                                                                                                                                                                                | project ごとの compile classpath、classes output、language level と preview を、1 つの安定した contract として取るには足りない                    |
 | filesystem の convention（`src/main/java`）を走査する                                                              | —                                                                                                                                                                                                                                | custom の layout と、build が除外した source を誤認する。project の依存と language level を復元できない                                           |
 | 明示の `sourceRoots` だけを提供する                                                                                | 正確                                                                                                                                                                                                                             | multi-project の通常の利用で入力の負担が大きい。build model と設定を二重に管理することになる                                                      |
+| daemon の JVM は、互換のある JDK を自動で探して代わりに使う                                                        | —                                                                                                                                                                                                                                | 暗黙の JVM の選択は、利用者が信頼する build logic を利用者の権限で評価するという、discovery を明示的に保つ方針と相性が悪い                        |
 
 ### provider が返す項目と、除外の判定
 

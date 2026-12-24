@@ -123,7 +123,7 @@ daemon の JVM が対象の Gradle の互換の範囲を外れることがある
 
 - 値は要素 1 の path にし、CLI からは `--analyzer-meta gradleJavaHome=<path>` で渡す。
 - 互換のある JDK を暗黙に自動で探さず、明示の override だけを受け付ける。
-  - ADR: [framework 由来の暗黙呼び出し解決と型伝播救済の設計判断](../../../../../../../../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
+  - ADR: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](../../../../../../../../../../adr/adopt-gradle-tooling-api-discovery.md)
 - 指定の path が要素 1 の実在する java home（`bin/java`、Windows では `bin/java.exe` が実行できる directory）でなければ、`JAVA_INVALID_REQUEST` で拒否する。
 - 明示の `sourceRoots` の方式では解釈しない。
 
