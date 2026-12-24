@@ -308,7 +308,7 @@ Core は、これらの object の中で、field 名の大文字と小文字だ�
 `metadata` の中身は opaque な値なので、Core は中の field を確認しない。  
 `entrypoints[]` は `analysisRequest` にだけあり、受信者の Analyzer は中の未知の field も無視する。  
 Core の parser は `entrypoints[]` の各要素の未知の field も拒否するが、これは Core 自身の検証のためで、互換性の規則に含めない。  
-ADR: [Core は record の最上位の未知の field を無視し、入れ子の object の未知の field を invalid にする](../../../adr/reject-unknown-nested-fields.md)
+ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../adr/analyzer-protocol-jsonl-spi.md)
 
 ## Interface
 
