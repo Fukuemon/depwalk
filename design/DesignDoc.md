@@ -46,7 +46,7 @@ ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライ�
 ## Assumptions and Constraints
 
 - 解析は静的解析で行い、実行時の情報には依存しない。
-- 今の設計は、グラフを図にする出力を持たない。製品の範囲に入れるかの検討は [PRD の Open Questions](../PRD.md#open-questions) にある。
+- 今の設計は、グラフを図にする出力を持たない。製品の範囲に入れるかの検討は [PRD の Lower-Priority Goals](../PRD.md#lower-priority-goals) にある。
 - 対象は JVM の言語を先行させ、まず Java と Spring Boot を扱う。Kotlin、TypeScript、Vue、Go は将来の対象である。
 - 言語ごとの解析は、その言語のランタイムの上で動く独立した Analyzer のプロセスが担う。Core は特定の言語のランタイムに依存しない。
 - Core と Analyzer は、Protocol の record（`analysisRequest`、`MethodSymbol`、`CallEdge`、`diagnostic`、`error`）と、Analyzer の終了コードを介して結合する。
