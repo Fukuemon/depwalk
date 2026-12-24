@@ -133,6 +133,7 @@ func TestParseRecordErrorMessages(t *testing.T) {
 		{name: "duplicate key containing a slash", line: `{"a/~":1,"a/~":2}`, want: `jsonl: duplicate key "a/~"`},
 		{name: "top-level null", line: `null`, want: `recordType: is required`},
 		{name: "unsupported recordType", line: `{"recordType":"x"}`, want: `recordType: unsupported "x"`},
+		{name: "null recordType", line: `{"recordType":null}`, want: `recordType: unsupported ""`},
 		{name: "unknown sourceLocation field", line: methodSymbolHead + `,"sourceLocation":{"Path":"a","startLine":1}}`, want: `sourceLocation: unknown field "Path"`},
 		{name: "unknown callSite field", line: callEdgeHead + `,"callSite":{"x/y":1}}`, want: `callSite: unknown field "x/y"`},
 		{name: "unknown entrypoint field", line: requestHead + `,"entrypoints":[{"qualifiedName":"q"},{"qualifiedname":"q"}]}`, want: `entrypoints[1]: unknown field "qualifiedname"`},
