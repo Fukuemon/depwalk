@@ -32,8 +32,10 @@ Output Engine は、探索の結果の呼び出しグラフを、人が読む用
 
 持たないものは次のとおり。
 
-- グラフのビューワと、グラフを図として描く形式（DOT、Mermaid など）
-  - 理由と採らなかった案は [PRD の Non-Goals](../../../PRD.md#non-goals) にある。
+- グラフのビューワ
+  - 作らない理由は [PRD の Non-Goals](../../../PRD.md#non-goals) にある。
+- グラフを図として描く形式（DOT、Mermaid など）
+  - 今は持たない。未決の点は [PRD の Open Questions](../../../PRD.md#open-questions) にある。
 - 探索の意味
   - [Traversal の Design Doc](../traversal/DesignDoc.md) が持つ。
 - graph が持つ属性の定義
