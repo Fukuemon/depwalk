@@ -72,7 +72,7 @@ Java Analyzer（`analyzers/java/`）のツールの役割は次のとおり。
 - pnpm: ルートの `package.json` のツールを入れる。ルートの `package.json` は、文書の整形とチェック、コミットのメッセージのチェック、Git のフックのツールだけを持つ。
 - lefthook: Git のフックからチェックを実行する。確認する内容は [CONTRIBUTING.md](../CONTRIBUTING.md#コミットするとき) にある。
 - prettier、textlint、commitlint: Markdown と設定ファイルを整形し、文書とコミットのメッセージをチェックする。
-- apm: agent-harness のスキルとフックと、agent-playbooks の playbook のスキルとレビューのサブエージェントを配置する。
+- apm: agent-harness のスキルとフックを配置する。
 
 依存を足すときは、次の条件に従う。
 

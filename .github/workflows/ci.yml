@@ -150,7 +150,7 @@ jobs:
     name: "Docs (文書のチェック)"
     runs-on: ubuntu-latest
     steps:
-      # list-drift.mjs が Git の履歴を全部読む
+      # list-drift.mts が Git の履歴を全部読む
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -179,9 +179,9 @@ jobs:
       - name: textlint
         run: git ls-files -z '*.md' | xargs -0 pnpm exec textlint
 
-      - run: node .claude/hooks/docs/hooks/check-history.mjs
-      - run: node .claude/hooks/docs/hooks/check-links.mjs
+      - run: node .claude/hooks/docs/hooks/check-history.mts
+      - run: node .claude/hooks/docs/hooks/check-links.mts
 
       # 実装が変わった文書の一覧。失敗にはしない
-      - run: node .claude/hooks/docs/hooks/list-drift.mjs
+      - run: node .claude/hooks/docs/hooks/list-drift.mts
         continue-on-error: true
