@@ -1,4 +1,4 @@
-# 実行の順の ADR: Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる
+# Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる
 
 ## Context
 

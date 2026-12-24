@@ -1,4 +1,4 @@
-# OOM の案内の ADR: Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する
+# Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する
 
 ## Context
 

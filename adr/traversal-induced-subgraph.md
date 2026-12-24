@@ -1,4 +1,4 @@
-# 誘導部分グラフの ADR: Traversal の結果を誘導部分グラフと SCC の判定で定める
+# Traversal の結果を誘導部分グラフと SCC の判定で定める
 
 ## Context
 

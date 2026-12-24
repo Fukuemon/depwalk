@@ -1,4 +1,4 @@
-# Java Analyzer の実装言語の ADR: Java Analyzer を Java で実装し、Kotlin を採らない
+# Java Analyzer を Java で実装し、Kotlin を採らない
 
 ## Context
 

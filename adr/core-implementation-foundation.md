@@ -1,4 +1,4 @@
-# Core の実装基盤の ADR: Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る
+# Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る
 
 ## Context
 

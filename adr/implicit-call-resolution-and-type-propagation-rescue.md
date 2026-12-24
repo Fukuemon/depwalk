@@ -1,4 +1,4 @@
-# 暗黙の呼び出しの ADR: framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く
+# framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く
 
 ## Context
 

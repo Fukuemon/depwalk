@@ -1,4 +1,4 @@
-# discovery の model の拡張の ADR: discovery の custom model provider が返す値に、project の directory と included build の root を足す
+# discovery の custom model provider が返す値に、project の directory と included build の root を足す
 
 ## Context
 

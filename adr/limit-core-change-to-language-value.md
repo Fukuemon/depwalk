@@ -1,4 +1,4 @@
-# language の値の追加の ADR: 2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る
+# 2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る
 
 ## Context
 
