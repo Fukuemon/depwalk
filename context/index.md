@@ -31,11 +31,10 @@
 - [Analyzer の process SPI](../adr/analyzer-protocol-jsonl-spi.md) — Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する
 - [Core の実装基盤](../adr/core-implementation-foundation.md) — Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る
 - [起動コマンドの解決](../adr/analyzer-command-resolution.md) — Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する
-- [動的呼び出しの追跡の見送り](../adr/defer-runtime-call-tracing.md) — 動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする
+- [解析の完全性](../adr/fail-on-incomplete-analysis.md) — 解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする
 - [SootUp と Spring DI](../adr/adopt-sootup-and-spring-di-resolution.md) — Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する
 - [Gradle の discovery](../adr/adopt-gradle-tooling-api-discovery.md) — source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する
 - [依存境界](../adr/core-analyzer-dependency-boundaries.md) — Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ
-- [可視化の見送り](../adr/defer-graph-visualization.md) — 可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める
 - [暗黙の呼び出し](../adr/implicit-call-resolution-and-type-propagation-rescue.md) — framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く
 - [誘導部分グラフ](../adr/traversal-induced-subgraph.md) — Traversal の結果を誘導部分グラフと SCC の判定で定める
 - [Java Analyzer の実装言語](../adr/java-analyzer-in-java.md) — Java Analyzer を Java で実装し、Kotlin を採らない

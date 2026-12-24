@@ -73,11 +73,10 @@ Spring の DI を経由する呼び出しも、実体のメソッドまでたど
 - CLI の使い勝手: 解析中の進捗の表示、method selector が曖昧なときの候補の選択、結果の絞り込み、診断の要約の表示
 - 解析の精度の残り
   - 外部のライブラリの型を根拠にする chain と、一意に絞れない overload が、未解決のまま残る。実環境で測ると、全 call site の 1.3%〜2.3% にあたる。
-    - ADR: [動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする](adr/defer-runtime-call-tracing.md)
+    - ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](adr/fail-on-incomplete-analysis.md)
   - どちらも診断として観測できる。推測で埋めると誤った edge を作るため、取りにいくかは費用対効果で判断する。
 - 可視化の再導入
   - 形式は決めない。DOT と Mermaid は外部のレンダラへの依存を利用者に負わせるため、自己完結した単一の HTML を含めて選び直す。
-  - ADR: [可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める](adr/defer-graph-visualization.md)
 - 多言語への対応: Kotlin、TypeScript、Vue、Go
 
 各項目の完了の条件は、着手するときに決める。
@@ -88,11 +87,13 @@ Spring の DI を経由する呼び出しも、実体のメソッドまでたど
 
 - 実行時の計測: Runtime Trace、APM
 - 動的な解析: Reflection の解析、AspectJ の Runtime の解析、実行時の Proxy の解析
-  - ADR: [動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする](adr/defer-runtime-call-tracing.md)
+  - ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](adr/fail-on-incomplete-analysis.md)
 - CLI のほかの提供形態: IDE の Plugin、Web UI
+  - CLI に限る前提は、単一のバイナリの配布、プロセスの境界、状態を持たない設計の根拠なので、可視化のために Web Viewer を足す案は採らない。
 - グラフの可視化
   - 形式を決めないまま、将来の課題として残す。解析の精度と永続化を優先する。
-  - ADR: [可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める](adr/defer-graph-visualization.md)
+  - DOT と Mermaid を残して優先度だけ下げる案は、達成する予定のない項目が目標と成功の指標に残り続けるため採らない。
+  - 自己完結した HTML の出力をすぐに採る案は、解析の精度と永続化を進めた後のほうが可視化の対象（グラフの全体か差分か）がはっきりするため採らない。
 
 ## User Stories
 

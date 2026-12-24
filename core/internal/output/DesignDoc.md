@@ -33,7 +33,7 @@ Output Engine は、探索の結果の呼び出しグラフを、人が読む用
 持たないものは次のとおり。
 
 - グラフのビューワと、グラフを図として描く形式（DOT、Mermaid など）
-  - ADR: [可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める](../../../adr/defer-graph-visualization.md)
+  - 理由と採らなかった案は [PRD の Non-Goals](../../../PRD.md#non-goals) にある。
 - 探索の意味
   - [Traversal の Design Doc](../traversal/DesignDoc.md) が持つ。
 - graph が持つ属性の定義

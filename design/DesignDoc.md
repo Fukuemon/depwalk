@@ -40,10 +40,10 @@ ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライ�
 ### Non-Goals
 
 - 実行時の情報に依存する解析。Runtime Trace と APM の計測、Reflection、AspectJ の Runtime、実行時の Proxy の解析を持たない。
-  - ADR: [動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする](../adr/defer-runtime-call-tracing.md)
+  - ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](../adr/fail-on-incomplete-analysis.md)
 - IDE の Plugin と Web UI。提供の形は CLI に限る。
 - グラフの可視化の出力。
-  - ADR: [可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める](../adr/defer-graph-visualization.md)
+  - 理由と採らなかった案は [PRD の Non-Goals](../PRD.md#non-goals) にある。
 
 ## Assumptions and Constraints
 

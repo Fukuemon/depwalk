@@ -68,7 +68,7 @@ Java Analyzer は、[PRD の Success Metrics](../../PRD.md#success-metrics) の�
   - SootUp に任せる範囲は「解析の 3 段」の節にある。
 - Reflection、AspectJ Runtime、実行時の Proxy の動的な解析。
   - 全体の Non-Goals に当たる。
-  - ADR: [動的呼び出しの完全追跡を初期スコープに含めない](../../adr/defer-runtime-call-tracing.md)
+  - ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](../../adr/fail-on-incomplete-analysis.md)
 - CLI の引数の完全な仕様（出力の形式、探索の方向、深さの上限などの flag の体系）。
   - [CLI の Design Doc](../../core/internal/cli/DesignDoc.md) が持つ。
 - CLI の flag と環境変数による起動のコマンドの解決。
@@ -370,7 +370,7 @@ Lombok が生成するコンストラクタ（`@AllArgsConstructor`、`@Required
 Reflection、AspectJ Runtime、実行時の Proxy のように、実行時の状態で初めて確定する呼び出しの完全な追跡は扱わない。  
 静的に候補を導けるときは、候補と根拠を出力する。  
 確定できないときは、候補と未解決の理由を観測できるようにする。  
-ADR: [動的呼び出しの完全追跡を初期スコープに含めない](../../adr/defer-runtime-call-tracing.md)
+ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](../../adr/fail-on-incomplete-analysis.md)
 
 静的に解けない framework の仕組みは、次の 2 つの規則で扱う。
 
