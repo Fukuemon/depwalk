@@ -79,9 +79,10 @@ package の移動に伴う機械的な追随だけは行う。
 - `javaanalyzer` の直下（`protocol`、`io`、`preflight`、`discovery`）はそのままにする。
 - `analysis` の下は段階ごとの package で作る。
 - 実行の順は 2 つに分けて持つ。
-  - `analysis/pipeline` の `AnalysisRunner` は、解析の段（組み立て済みの context を受け取った後の、scope の列挙から完全性の gate まで）の順を持つ。
-  - `Main` は、request の読み取りから、`analysis/context` の `AnalysisContextFactory` による解析の context の組み立てまでの順を持つ。context の組み立ては解析の段に含めない。`Main` はその後に `AnalysisRunner.run` を呼び、各段の失敗を error record と終了コードへ写す。
-  - request の読み取り、pre-flight、discovery は `javaanalyzer` の直下の入出力と起動の package の処理なので、`analysis` の下の段の順に入れない。
+  - `analysis/pipeline` の `AnalysisRunner` は、解析の段階の順を持つ。解析の段階は、組み立て済みの context を受け取った後の、scope の列挙から完全性の gate までを指す。
+  - `Main` は request の読み取りから、`analysis/context` の `AnalysisContextFactory` で解析の context を組み立てるまでの順を持つ。context の組み立ては解析の段階に含めない。
+  - `Main` は context を組み立てた後に `AnalysisRunner.run` を呼び、各段階の失敗を error record と終了コードに変換する。
+  - request の読み取り、pre-flight、discovery は `javaanalyzer` の直下にある入出力と起動の package で行う処理なので、`analysis` の下の段階の順に入れない。
   - `Main` が discovery を呼ぶことで、`analysis` の下が依存する `discovery` の型を `discovery.model` の interface だけに保つ。
   - 出典: [Main.java の run と buildContexts](https://github.com/Fukuemon/depwalk/blob/8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333/analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/Main.java#L62-L164)
   - 出典: [AnalysisRunner.java の run](https://github.com/Fukuemon/depwalk/blob/8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333/analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/pipeline/AnalysisRunner.java#L119-L310)
@@ -131,11 +132,11 @@ package の移動に伴う機械的な追随だけは行う。
 
 ### Java Analyzer の実行の順の持ち主
 
-| 選択肢                                                                                   | 強み                                                                                                                        | 弱み                                                                                                                                                                       |
-| ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **採用:** 解析の段の順は `AnalysisRunner` が、context の組み立てまでの順は `Main` が持つ | 起動の package の処理を `analysis` の下に入れない。`analysis` の下が依存する `discovery` の型を model の interface に保てる | 実行の順を知るには、`Main` と `AnalysisRunner` の 2 か所を読む必要がある                                                                                                   |
-| request の読み取りから `AnalysisRunner` に持たせる                                       | 実行の順を 1 か所で読める                                                                                                   | `analysis/pipeline` が `io`、`preflight`、`discovery` の処理を呼び、`analysis` の下が起動の package に依存する。discovery の失敗を error record へ写す処理も移す必要がある |
-| context の組み立てまでを担う段を、`analysis/pipeline` の中の別の class に持たせる        | 実行の順を `analysis/pipeline` の package に集められる                                                                      | `analysis` の下が `discovery` の型に依存する点は変わらない。`Main` との分担を新たに決める必要がある                                                                        |
+| 選択肢                                                                                     | 強み                                                                                                                        | 弱み                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **採用:** 解析の段階の順は `AnalysisRunner` が、context の組み立てまでの順は `Main` が持つ | 起動の package の処理を `analysis` の下に入れない。`analysis` の下が依存する `discovery` の型を model の interface に保てる | 実行の順を知るには、`Main` と `AnalysisRunner` の 2 か所を読む必要がある                                                                                                       |
+| request の読み取りから `AnalysisRunner` に持たせる                                         | 実行の順を 1 か所で読める                                                                                                   | `analysis/pipeline` が `io`、`preflight`、`discovery` の処理を呼び、`analysis` の下が起動の package に依存する。discovery の失敗を error record に変換する処理も移す必要がある |
+| context の組み立てまでを担う段階を、`analysis/pipeline` の中の別の class に持たせる        | 実行の順を `analysis/pipeline` の package に集められる                                                                      | `analysis` の下が `discovery` の型に依存する点は変わらない。`Main` との分担を新たに決める必要がある                                                                            |
 
 ## Consequences
 
@@ -152,7 +153,7 @@ package の移動に伴う機械的な追随だけは行う。
 
 - `SourceLocation` に当たる型の定義が wire 用と domain 用で重複し、フィールドを足すときに 2 か所の更新と変換の追随が要る。
 - golangci-lint と ArchUnit という dev と test の依存が増え、バージョンの固定の保守が要る。
-- ArchUnit のテストは実行の順の持ち主を確認しないため、`Main` が解析の段を直接呼ぶ変更は、レビューで止める。
+- ArchUnit のテストは実行の順の持ち主を確認しないため、`Main` が解析の段階を直接呼ぶ変更は、レビューで止める。
 - パスを見るだけでは、層の粗い順序を読めない。
   - 生成した図、depguard の `desc` のメッセージ、codebase.md の層と package の対応で補う。
 - 依存図を生成するスクリプトという保守の対象が 1 つ増える。
