@@ -158,9 +158,6 @@ jobs:
 
       # Node.js、pnpm、apm の版は mise.toml にある
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4
-        with:
-          # 文書のチェックが使うツールだけを入れる
-          install_args: node pnpm uv pipx:apm-cli
 
       - run: pnpm install --frozen-lockfile
 
