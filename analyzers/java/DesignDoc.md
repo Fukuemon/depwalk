@@ -189,7 +189,7 @@ flowchart TB
   - `AnalysisRunner.run` を呼ぶまでの順は、`Main` が持つ。
     - 順は、request の読み取り、pre-flight、自動 discovery での language の metadata の拒否、discovery である。
     - その後に、解析の context を `AnalysisContextFactory` で組み立てる。
-    - ADR: [Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる](../../adr/split-execution-order-between-main-and-runner.md)
+    - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../adr/core-analyzer-dependency-boundaries.md)
   - 段階別の package のうち、`graph` と `spring` は互いに import する。
     - `graph` は `spring` の索引（`SpringDiIndex`、`EventListenerIndex`、`EntryPointIndex`）を読む。
     - `spring` の `SpringDiagnosticEmitter` は、`graph` の `GraphAccumulator` へ diagnostic を足す。
