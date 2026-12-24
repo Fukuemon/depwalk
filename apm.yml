@@ -11,7 +11,6 @@ dependencies:
     - Fukuemon/agent-harness/packages/docs#docs-v0.7.1
     - Fukuemon/agent-harness/packages/workflow#workflow-v0.1.2
     - Fukuemon/agent-harness/packages/review#review-v0.3.1
-    - Fukuemon/agent-playbooks/packages/playbooks#playbooks-v0.3.1
 lifecycle:
   post-install:
   - type: command

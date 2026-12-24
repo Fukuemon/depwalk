@@ -39,10 +39,6 @@ apm_modules/
 /.codex/hooks/docs/
 
 node_modules/
-/.agents/skills/design-playbook/
-/.agents/skills/run-playbook/
-/.claude/skills/design-playbook/
-/.claude/skills/run-playbook/
 /.agents/skills/review-by-viewpoints/
 /.agents/skills/run-session/
 /.claude/skills/review-by-viewpoints/
