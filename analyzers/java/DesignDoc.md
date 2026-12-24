@@ -18,7 +18,7 @@ verified_commit: d44c349300a64279c33deec4daf393184b19e42c
 Java Analyzer は、Java/Spring のソースを読み、メソッドの呼び出し関係を抽出する言語別の Analyzer である。  
 Analyzer Protocol の SPI と JSONL のスキーマを実装する最初の言語別 Analyzer で、Core の契約へ JSONL を出力する。  
 全体の構成は [Design Doc の Components](../../design/DesignDoc.md#components) にある。  
-ADR-0001: [Analyzer Protocol を JSONL の process SPI にする](../../adr/0001-analyzer-protocol-jsonl-spi.md)
+ADR: [Analyzer Protocol を JSONL の process SPI にする](../../adr/analyzer-protocol-jsonl-spi.md)
 
 契約の受け側は Core が持つ。  
 Protocol の parser と validator は `core/internal/protocol` が、Analyzer のプロセスの起動は `core/internal/analyzer` が担う。  
@@ -68,7 +68,7 @@ Java Analyzer は、[PRD の Success Metrics](../../PRD.md#success-metrics) の�
   - SootUp に任せる範囲は「解析の 3 段」の節にある。
 - Reflection、AspectJ Runtime、実行時の Proxy の動的な解析。
   - 全体の Non-Goals に当たる。
-  - ADR-0004: [動的呼び出しの完全追跡を初期スコープに含めない](../../adr/0004-defer-runtime-call-tracing.md)
+  - ADR: [動的呼び出しの完全追跡を初期スコープに含めない](../../adr/defer-runtime-call-tracing.md)
 - CLI の引数の完全な仕様（出力の形式、探索の方向、深さの上限などの flag の体系）。
   - [CLI の Design Doc](../../core/internal/cli/DesignDoc.md) が持つ。
 - CLI の flag と環境変数による起動のコマンドの解決。
@@ -93,7 +93,7 @@ Java Analyzer の規則の大半は、2 と 3 をどこまで、どう解くか�
 
 SootUp は、JVM の bytecode を読んで型の階層や call graph を扱う静的解析の基盤である。  
 depwalk は、SootUp を型の階層と、override と interface の実装の候補の索引としてだけ使い、call graph の生成は任せない。  
-ADR-0005: [SootUp と Spring DI の解決を段階導入する](../../adr/0005-adopt-sootup-and-spring-di-resolution.md)
+ADR: [SootUp と Spring DI の解決を段階導入する](../../adr/adopt-sootup-and-spring-di-resolution.md)
 
 ### Java Analyzer の文書で使う語
 
@@ -148,7 +148,7 @@ classpath が欠けると、型の分からない呼び出しが増え、edge �
 - 配布の形は、Gradle の Shadow のプラグインで作る単一の fat jar にする。
   - Core は `java -jar <path>` の 1 つのコマンドで起動できる。
 - 実装の言語は Java にし、Kotlin を採らない。
-  - ADR-0011: [Java Analyzer を Java で実装し、Kotlin を採らない](../../adr/0011-java-analyzer-in-java.md)
+  - ADR: [Java Analyzer を Java で実装し、Kotlin を採らない](../../adr/java-analyzer-in-java.md)
 
 ### 内部の package 構成と外部ライブラリの隔離
 
@@ -189,7 +189,7 @@ flowchart TB
   - `AnalysisRunner.run` を呼ぶまでの順は、`Main` が持つ。
     - 順は、request の読み取り、pre-flight、自動 discovery での language の metadata の拒否、discovery である。
     - その後に、解析の context を `AnalysisContextFactory` で組み立てる。
-    - ADR-0016: [Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる](../../adr/0016-split-execution-order-between-main-and-runner.md)
+    - ADR: [Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる](../../adr/split-execution-order-between-main-and-runner.md)
   - 段階別の package のうち、`graph` と `spring` は互いに import する。
     - `graph` は `spring` の索引（`SpringDiIndex`、`EventListenerIndex`、`EntryPointIndex`）を読む。
     - `spring` の `SpringDiagnosticEmitter` は、`graph` の `GraphAccumulator` へ diagnostic を足す。
@@ -200,7 +200,7 @@ flowchart TB
     - facade が自前の型で公開し、他の package から `sootup.*` を import しない。
   - Gradle Tooling API は `discovery` に完全に隔離する。
   - JavaParser と SymbolSolver は、解析エンジンの中核として `analysis` の下では自由に使い、`analysis` の外へは漏らさない。
-  - ADR-0007: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../adr/0007-layered-architecture-refactor.md)
+  - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../adr/core-analyzer-dependency-boundaries.md)
 - 依存の境界は ArchUnit の JUnit のテストで機械的にチェックする。
   - import してよい範囲とチェックの実行点は [codebase.md の Dependency Rules](../../context/codebase.md#dependency-rules) にある。
 
@@ -370,7 +370,7 @@ Lombok が生成するコンストラクタ（`@AllArgsConstructor`、`@Required
 Reflection、AspectJ Runtime、実行時の Proxy のように、実行時の状態で初めて確定する呼び出しの完全な追跡は扱わない。  
 静的に候補を導けるときは、候補と根拠を出力する。  
 確定できないときは、候補と未解決の理由を観測できるようにする。  
-ADR-0004: [動的呼び出しの完全追跡を初期スコープに含めない](../../adr/0004-defer-runtime-call-tracing.md)
+ADR: [動的呼び出しの完全追跡を初期スコープに含めない](../../adr/defer-runtime-call-tracing.md)
 
 静的に解けない framework の仕組みは、次の 2 つの規則で扱う。
 
@@ -440,7 +440,7 @@ ADR-0004: [動的呼び出しの完全追跡を初期スコープに含めない
 
 Java Analyzer は、Core が解決した起動コマンドで、独立したプロセスとして起動する。  
 起動コマンドを解決する順序と分割の規則は、[CLI の Design Doc の「Analyzer の起動コマンドの解決と分割」](../../core/internal/cli/DesignDoc.md#analyzer-の起動コマンドの解決と分割) にある。  
-ADR-0003: [Analyzer 起動コマンドを言語非依存な文字列として解決する](../../adr/0003-analyzer-command-resolution.md)
+ADR: [Analyzer 起動コマンドを言語非依存な文字列として解決する](../../adr/analyzer-command-resolution.md)
 
 metadata の受け渡しも、同じ言語非依存の原則に従う。  
 Core は `--analyzer-meta key=value` を `analysisRequest.metadata` へ渡すだけで、key と value の意味を解釈しない。  

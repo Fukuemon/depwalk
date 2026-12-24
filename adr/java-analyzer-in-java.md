@@ -1,8 +1,4 @@
-# ADR-0011: Java Analyzer を Java で実装し、Kotlin を採らない
-
-## Status
-
-承認
+# Java Analyzer を Java で実装し、Kotlin を採らない
 
 ## Context
 

@@ -1,18 +1,14 @@
-# ADR-0019: Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する
-
-## Status
-
-承認
+# Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する
 
 ## Context
 
-ADR-0001 は、Core と Analyzer を Protocol だけで結合し、Core は Analyzer の内部と言語のランタイムを知らない、と決めた。  
-ADR-0003 は、Core は `java`、jar、JVM の存在を知らない、と決めた。  
-ADR-0017 は、2 つ目以降の言語の Analyzer を足すときに、Core の変更を `language` の値の追加に限る、と決めた。
+Analyzer の process SPI の ADR は、Core と Analyzer を Protocol だけで結合し、Core は Analyzer の内部と言語のランタイムを知らない、と決めた。  
+起動コマンドの解決の ADR は、Core は `java`、jar、JVM の存在を知らない、と決めた。  
+language の値の追加の ADR は、2 つ目以降の言語の Analyzer を足すときに、Core の変更を `language` の値の追加に限る、と決めた。
 
-- ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](0001-analyzer-protocol-jsonl-spi.md)
-- ADR-0003: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](0003-analyzer-command-resolution.md)
-- ADR-0017: [2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る](0017-limit-core-change-to-language-value.md)
+- ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](analyzer-protocol-jsonl-spi.md)
+- ADR: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](analyzer-command-resolution.md)
+- ADR: [2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る](limit-core-change-to-language-value.md)
 
 大きな workspace を解析すると、Java Analyzer の JVM が heap を使い切り、`java.lang.OutOfMemoryError` で止まることがある。  
 heap を使い切った JVM は、`error` の record を書き出す前に終了することがある。  
@@ -25,7 +21,7 @@ Core の ACL（`core/internal/protocol`）は今、次の 3 つがそろった�
 - stderr に `java.lang.OutOfMemoryError` を含む。
 
 判定したときは、`--analyzer-cmd` の java の起動に `-Xmx` を足すか増やすよう案内する。  
-この stderr の確認は ADR-0001 と ADR-0003 の原則の例外であり、決定として残す必要がある。
+この stderr の確認は Analyzer の process SPI の ADR と起動コマンドの解決の ADR の原則の例外であり、決定として残す必要がある。
 
 ## Decision
 
@@ -33,7 +29,7 @@ Core は、上の 3 つの条件がそろったときに限り、Analyzer の st
 stderr の確認は、終了した後のエラーの表示だけに使い、解析の結果の解釈と graph の構築には使わない。  
 終了コードは、ほかの Analyzer の異常終了と同じく 1 にする。
 
-ADR-0001 と ADR-0003 の「Core は言語のランタイムを知らない」は、この確認を除いた範囲で読む。  
+Analyzer の process SPI の ADR と起動コマンドの解決の ADR の「Core は言語のランタイムを知らない」は、この確認を除いた範囲で読む。  
 ほかの決定は変えない。
 
 例外にする理由は次の 2 つ。
@@ -42,7 +38,7 @@ ADR-0001 と ADR-0003 の「Core は言語のランタイムを知らない」�
 - heap を使い切った JVM は自分で `error` の record を出せないことがあるので、Analyzer の側だけでは案内を出せない。
 
 2 つ目以降の言語の Analyzer を足すときは、その言語のランタイムに固有の確認を Core に足さない。  
-ADR-0017 のとおり、Core の変更は `language` の値の追加に限り、その Analyzer の失敗は `error` の record で報告する。
+language の値の追加の ADR のとおり、Core の変更は `language` の値の追加に限り、その Analyzer の失敗は `error` の record で報告する。
 
 ## Considered Options
 

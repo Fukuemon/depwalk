@@ -96,8 +96,7 @@ JUnit のテストには、日本語の `@DisplayName` を付ける。
 - 目次の各行の説明は、その文書の frontmatter の `description` と同じ文にする。frontmatter を持たない ADR は、題を説明にする。
 - 文書を足すか、`description` を変えたときは、同じ変更で目次を直す。
 
-ADR は、決定した時点の記録として書き換えない。  
-ただし、用語を揃えるための語の置き換えと、移った文書へのリンクの修正は、決定を変えないので行ってよい。  
+ADR は今有効な決定だけを持ち、決定が変わったら、スキル write-design-docs の手順で本文を書き換えるか、古い ADR を消す。  
 対応するバージョンの範囲のように、決定の後に変わる値は、context か Design Doc に書き、ADR からはリンクする。
 
 `context/` の文書、`design/` の文書、コードの隣に置いた Design Doc の frontmatter は、次の規則で書く。

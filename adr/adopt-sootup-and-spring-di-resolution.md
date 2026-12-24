@@ -1,8 +1,4 @@
-# ADR-0005: Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する
-
-## Status
-
-承認
+# Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する
 
 ## Context
 

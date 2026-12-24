@@ -1,8 +1,4 @@
-# ADR-0010: Traversal の結果を誘導部分グラフと SCC の判定で定める
-
-## Status
-
-承認
+# Traversal の結果を誘導部分グラフと SCC の判定で定める
 
 ## Context
 

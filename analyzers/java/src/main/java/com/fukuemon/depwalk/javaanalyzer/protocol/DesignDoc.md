@@ -66,7 +66,7 @@ Java の overload の解決は erasure に基づき、erasure だけで overload
 そのため generics を持たない。  
 `methodId` を hash しないのは、デバッグのしやすさのために JSONL を選んだ判断と揃えるためである。  
 決定性は、文字列を作る規則が決定的であることで満たす。  
-ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../../../../../../../../adr/0001-analyzer-protocol-jsonl-spi.md)
+ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../../../../../../../../adr/analyzer-protocol-jsonl-spi.md)
 
 匿名クラスのメソッドは、宣言型に binary name を採番して扱う。  
 採番は、直近の enclosing class ごとに、1 から始まるソースの出現の順で行う（`com.example.Outer$1`。JVM の binary name と互換がある）。  
@@ -77,7 +77,7 @@ lambda は独立した node にしないため、専用の ID を持たない。
 ### 帰属型の決定規則
 
 帰属型（メソッドが属する型）は、「宣言型を優先し、宣言が scope の外のときだけ、レシーバの静的な型へ引き上げる」。  
-ADR-0012: [呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる](../../../../../../../../../../adr/0012-attribution-by-declaration-site.md)
+ADR: [呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる](../../../../../../../../../../adr/attribution-by-declaration-site.md)
 
 「宣言型」は、SymbolSolver が override の解決まで済ませた後に返す、そのメソッドの宣言の所在の型を指す。  
 本体を持つかは問わず、interface と抽象メソッドの宣言も含む。  
@@ -122,8 +122,8 @@ override されていれば override した先の型、されていなければ�
 
 静的な解決のため、基底の型の変数を経由する呼び出しは、基底の型のメソッドに帰属する。  
 実行時に呼ばれる override した先には、辺が張られない。  
-virtual dispatch の解決の範囲は ADR-0005 が定める。  
-ADR-0005: [SootUp と Spring DI の解決を導入する](../../../../../../../../../../adr/0005-adopt-sootup-and-spring-di-resolution.md)
+virtual dispatch の解決の範囲は SootUp と Spring DI の ADR が定める。  
+ADR: [SootUp と Spring DI の解決を導入する](../../../../../../../../../../adr/adopt-sootup-and-spring-di-resolution.md)
 
 #### node として出すメソッド
 
@@ -172,7 +172,7 @@ DI の解決を行わない場合では、interface と抽象メソッドの呼�
 実装クラスのメソッドへの辺は、Spring DI の解決が足す。  
 interface を越える呼び出しも、宣言型への辺として出す。  
 Spring のプロジェクトでは呼び出しの大半が interface を越えるため、辺を落とすと、呼び出し元と呼び出し先の探索の網羅性が実用にならないためである。  
-ADR-0012: [呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる](../../../../../../../../../../adr/0012-attribution-by-declaration-site.md)
+ADR: [呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる](../../../../../../../../../../adr/attribution-by-declaration-site.md)
 
 `callEdge.metadata.dispatch` に、呼び出しの種別を持たせる。  
 値は次の 4 つ。
@@ -185,7 +185,7 @@ ADR-0012: [呼び出しの帰属型を宣言サイトで決め、宣言が scope
 この標識があると、利用者は「この辺は宣言型で止まっていて、実体ではない」と判別できる。  
 実装の候補の辺を足すときの出発点にもなる。
 
-Spring の DI を経由する呼び出し先を実体まで解決することは、ADR-0005 の範囲で満たす。  
+Spring の DI を経由する呼び出し先を実体まで解決することは、SootUp と Spring DI の ADR の範囲で満たす。  
 DI の解決を行わない場合では、宣言型で止まるのが仕様である。
 
 #### 実装の候補が複数あるとき
@@ -210,7 +210,7 @@ SootUp と Spring DI の両方が同じ候補を挙げた場合は、`provenance
 framework 由来の暗黙の呼び出しは、次の opaque な metadata で標識する。  
 Protocol の schema は変えない。  
 どの呼び出しを暗黙の呼び出しとして解決するかは、[解析エンジンの文書](../analysis/DesignDoc.md#framework-由来の暗黙の呼び出しの解決) にある。  
-ADR-0009: [framework 由来の暗黙の呼び出しと型伝播救済](../../../../../../../../../../adr/0009-implicit-call-resolution-and-type-propagation-rescue.md)
+ADR: [framework 由来の暗黙の呼び出しと型伝播救済](../../../../../../../../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
 
 | key                     | 載る record             | 型       | 意味                                                                                             |
 | ----------------------- | ----------------------- | -------- | ------------------------------------------------------------------------------------------------ |

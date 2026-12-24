@@ -22,7 +22,7 @@ Core を言語非依存に保ち、言語ごとの差を Analyzer の側に閉�
 
 - Core と Analyzer は別のプロセスで動き、STDIN と STDOUT の上の JSONL で通信する。
   - 形式は [Design Doc の Architecture](../design/DesignDoc.md#architecture) と [Analyzer Protocol の Design Doc](../core/internal/protocol/DesignDoc.md) にある。
-  - ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/0001-analyzer-protocol-jsonl-spi.md)
+  - ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/analyzer-protocol-jsonl-spi.md)
 - Core は Go のランタイムで動く CLI のバイナリにする。Analyzer は対象の言語のランタイムで動く。Java Analyzer は JVM で動く。
 - 解析は静的解析だけで行い、実行時の情報と runtime trace に依存しない。
   - 対象外にする範囲は [Design Doc の Non-Goals](../design/DesignDoc.md#non-goals) にある。
@@ -33,7 +33,7 @@ Core を言語非依存に保ち、言語ごとの差を Analyzer の側に閉�
 
 Core の `core/internal` は、責務の名前を付けたフラットな package で作る。  
 層（domain、app、platform）は概念としてだけ持ち、ディレクトリにしない。  
-ADR-0007: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/0007-layered-architecture-refactor.md)
+ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/core-analyzer-dependency-boundaries.md)
 
 - domain: `graph`、`traversal`
 - app: `analyze`。`depwalk analyze` の use case をまとめ、use case が使う port の interface を定義する。
@@ -47,7 +47,7 @@ ADR-0007: [Core と Java Analyzer の依存境界を ACL と機械のチェッ�
 Java Analyzer の `javaanalyzer` の下は、解析の段階ごとの package（`analysis/` の下）と、入出力と起動の package（`protocol`、`io`、`preflight`、`discovery`）で作る。  
 `javaanalyzer` の直下には、どの段階の package にも属さないもの（プロセスを起動する main の class と、Protocol に出す code の定義）だけを置く。  
 解析の段の実行の順は、`analysis/pipeline` の Runner が持つ。Runner を呼ぶまでの順は、解析の context の組み立てを含めて `Main` が持つ。  
-ADR-0016: [Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる](../adr/0016-split-execution-order-between-main-and-runner.md)
+ADR: [Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる](../adr/split-execution-order-between-main-and-runner.md)
 
 package の構成は [Java Analyzer の Design Doc](../analyzers/java/DesignDoc.md#内部の-package-構成と外部ライブラリの隔離) にある。
 

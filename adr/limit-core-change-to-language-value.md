@@ -1,15 +1,11 @@
-# ADR-0017: 2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る
-
-## Status
-
-承認
+# 2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る
 
 ## Context
 
-ADR-0001 と ADR-0003 は、2 つ目以降の言語の Analyzer を足しても Core を変えずに済むことを、成功条件にした。
+Analyzer の process SPI の ADR と起動コマンドの解決の ADR は、2 つ目以降の言語の Analyzer を足しても Core を変えずに済むことを、成功条件にした。
 
-- ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](0001-analyzer-protocol-jsonl-spi.md)
-- ADR-0003: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](0003-analyzer-command-resolution.md)
+- ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](analyzer-protocol-jsonl-spi.md)
+- ADR: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](analyzer-command-resolution.md)
 
 Core の `core/internal/protocol` は、`analysisRequest.language` と `methodSymbol.language` を検証する。  
 Core が受け付ける値は `supportedLanguages` の一覧にあり、今は `java` だけである。  
@@ -21,7 +17,7 @@ Core が受け付ける値は `supportedLanguages` の一覧にあり、今は `
 2 つ目以降の言語の Analyzer を足すとき、Core の変更は `core/internal/protocol` の `supportedLanguages` に値を 1 つ足すことに限る。  
 Core のほかの package は変えない。
 
-ADR-0001 と ADR-0003 の「Core を変更しない」は、この 1 か所の追加を除いた範囲で読む。  
+Analyzer の process SPI の ADR と起動コマンドの解決の ADR の「Core を変更しない」は、この 1 か所の追加を除いた範囲で読む。  
 ほかの決定は変えない。
 
 Core が言語の値を検証するのは、利用者が `--language` を誤ったときに、Analyzer を起動する前に入力の誤りとして返すためである。  

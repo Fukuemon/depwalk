@@ -19,7 +19,7 @@ Analyzer Protocol / SPI は、Core と Analyzer をつなぐ Analyzer SPI、JSON
 Core と Analyzer の唯一の結合点であり、`MethodSymbol`、`CallEdge`、`SourceLocation`、`diagnostic`、`error`、プロセスの契約をここで定義する。  
 Analyzer の実装者が従う共通の契約を提供し、新しい言語の Analyzer を足すときの Core の変更を `language` の値の追加に限る。  
 成功条件は [PRD の Success Metrics](../../../PRD.md#success-metrics) にあり、全体の構成は [Design Doc](../../../design/DesignDoc.md#components) にある。  
-ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../adr/0001-analyzer-protocol-jsonl-spi.md)
+ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../adr/analyzer-protocol-jsonl-spi.md)
 
 ## Scope
 
@@ -42,7 +42,7 @@ ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT 
 - Core の実装の言語、package manager、test framework
 - Reflection、AspectJ の Runtime、実行時の Proxy の動的な解析
 - capability の handshake と negotiation。1 つの request に 1 つのプロセスを起動する形に限る。
-  - ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../adr/0001-analyzer-protocol-jsonl-spi.md)
+  - ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../adr/analyzer-protocol-jsonl-spi.md)
 
 ## Design
 
@@ -102,7 +102,7 @@ Protocol に module や root の ID は足さない。
 Core は、`analysisRequest.language` と `methodSymbol.language` が一覧にない record を invalid にする。  
 新しい言語の Analyzer を足すときは、この一覧に値を 1 つ足す。  
 Core のほかの package は変えない。  
-ADR-0017: [2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る](../../../adr/0017-limit-core-change-to-language-value.md)
+ADR: [2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る](../../../adr/limit-core-change-to-language-value.md)
 
 `entrypoints` の各要素は method selector の object とし、`qualifiedName` を必須、`signature` を任意にする。  
 `entrypoints` が未指定か空の配列のとき、Analyzer は scope 全体の call graph の生成の要求として扱う。  
@@ -173,7 +173,7 @@ graph の node と edge が metadata と `sourceLocation` を持つ境界は、[
 - Output は、JSON の `nodes[].metadata` と `edges[].metadata`（optional、omitempty）として、意味を解釈せずに透過で出す。
 - 唯一の例外は `methodSymbol.metadata` の `entryPoint` の key で、Console が表示のためにだけ意味を解釈する。
   - 表示の規則と例外の範囲は [Output の Design Doc](../output/DesignDoc.md#行の書式) が定める。
-  - ADR-0009: [framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く](../../../adr/0009-implicit-call-resolution-and-type-propagation-rescue.md)
+  - ADR: [framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く](../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
 
 ### SourceLocation
 
@@ -222,7 +222,7 @@ Analyzer の stderr は、Protocol の record として parse しない。
 たとえば `OutOfMemoryError` の pattern を検知して、heap を増やす対処を含むエラーを表示する。  
 ヒントの抽出は終了した後のエラーの表示の補助であり、解析の結果の解釈と graph の構築には使わない。  
 表示の文言と終了コードは [CLI の Design Doc の終了コード](../cli/DesignDoc.md#終了コード) にある。  
-ADR-0019: [Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する](../../../adr/0019-oom-hint-from-analyzer-stderr.md)
+ADR: [Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する](../../../adr/oom-hint-from-analyzer-stderr.md)
 
 ### コンポーネントの構成
 
@@ -290,7 +290,7 @@ flowchart TD
 `schemaVersion` は、record の種類ごとのバージョンではなく、Protocol の全体のバージョンを表す。  
 record の受信者は、対応している major バージョンの record だけを受け付ける。  
 対応していない major バージョンの record を受け取ったら、受信者は schema version mismatch として解析を失敗させる。  
-ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../adr/0001-analyzer-protocol-jsonl-spi.md)
+ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../adr/analyzer-protocol-jsonl-spi.md)
 
 | 変更の種類                             | 互換性 | 扱い                                                                                  |
 | -------------------------------------- | ------ | ------------------------------------------------------------------------------------- |
@@ -308,7 +308,7 @@ Core は、これらの object の中で、field 名の大文字と小文字だ�
 `metadata` の中身は opaque な値なので、Core は中の field を確認しない。  
 `entrypoints[]` は `analysisRequest` にだけあり、受信者の Analyzer は中の未知の field も無視する。  
 Core の parser は `entrypoints[]` の各要素の未知の field も拒否するが、これは Core 自身の検証のためで、互換性の規則に含めない。  
-ADR-0013: [Core は record の最上位の未知の field を無視し、入れ子の object の未知の field を invalid にする](../../../adr/0013-reject-unknown-nested-fields.md)
+ADR: [Core は record の最上位の未知の field を無視し、入れ子の object の未知の field を invalid にする](../../../adr/reject-unknown-nested-fields.md)
 
 ## Interface
 

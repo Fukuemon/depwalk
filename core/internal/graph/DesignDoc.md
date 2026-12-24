@@ -42,7 +42,7 @@ depwalk は Analyzer に解析させてこのグラフを作り、Graph Engine �
 持たないものは次のとおり。
 
 - `MethodSymbol`、`CallEdge`、`SourceLocation` の wire の schema
-  - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md) と ADR-0001 が持つ。
+  - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md) と Analyzer の process SPI の ADR が持つ。
 - 探索の意味
   - [Traversal の Design Doc](../traversal/DesignDoc.md) が持つ。
 - 出力の形式ごとの表示の規則
@@ -77,7 +77,7 @@ graph は、node と edge の ID に加えて、表示に要る属性を graph �
   - graph が wire の表現に結合すると、Protocol のバージョンの更新が Core の内部のモデルへ波及するためである。
 - `SourceLocation` は graph の package が自前の値型として定め、`protocol` の package の型を再利用しない。
   - domain の層から wire の表現への import をなくすためである。wire の型との重複した定義は、境界を隔てるコストとして受け入れる。
-  - ADR-0007: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../../adr/0007-layered-architecture-refactor.md)
+  - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../../adr/core-analyzer-dependency-boundaries.md)
 - `sourceLocation` と `callSite` は Protocol で optional であり、graph でも nil を許す。
   - 表示のときに省く規則は、consumer である [Output の Design Doc](../output/DesignDoc.md) が定める。
 - `methodSymbol.metadata` と `callEdge.metadata` は、入れ子の map と array を含めて deep copy する。
@@ -101,7 +101,7 @@ staging Graph と diagnostic を公開するのは、次の 3 つがすべて揃
 
 - stream の参照の完全性は、ACL（`protocol`）が確認する。wire の record を見る責務であり、結果は port の outcome として返す。
 - その結果とプロセスの状態から公開するかを決めるのは、Analyze Use Case である。
-  - ADR-0007: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../../adr/0007-layered-architecture-refactor.md)
+  - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../../adr/core-analyzer-dependency-boundaries.md)
 
 正しい `error`、非ゼロの終了、stdout の parse と schema のエラーのときは、参照の完全性を求めず、staging Graph と先に受け取った diagnostic をすべて捨てる。  
 Graph Engine の公開の API から、request の部分的な結果は観測できない。

@@ -80,7 +80,7 @@ Traversal は、起点の method ID、方向（`caller` か `callee`）、深さ
 
 呼び出しグラフでは、共有のメソッドが複数の箇所から呼ばれる合流の構造がふつうにある。  
 誘導部分グラフと SCC の判定で定めると、合流の構造でも、探索順序で結果の edge が変わらず、循環していない合流の edge を循環と誤って標識しない。  
-ADR-0010: [Traversal の結果を誘導部分グラフと SCC の判定で定める](../../../adr/0010-traversal-induced-subgraph.md)
+ADR: [Traversal の結果を誘導部分グラフと SCC の判定で定める](../../../adr/traversal-induced-subgraph.md)
 
 訪問済みの node の管理（再展開の抑止）は、無限ループを防ぐ内部の実装の仕組みであり、結果の契約には現れない。
 
