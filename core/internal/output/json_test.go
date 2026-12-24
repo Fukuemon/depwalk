@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Fukuemon/depwalk/core/internal/graph"
@@ -182,6 +183,36 @@ func TestJSONWriteIsDeterministicForMapInput(t *testing.T) {
 		} else if got.String() != want {
 			t.Errorf("Write(json) run %d differs: %q != %q", i, got.String(), want)
 		}
+	}
+}
+
+// 出力を 1 回で書くので、直列化に失敗したときに途中までの JSON が stdout に残らない。
+func TestJSONFormatWritesTheDocumentInOneCall(t *testing.T) {
+	view := jsonGraphView()
+	view.Nodes[0].Metadata = map[string]any{"padding": strings.Repeat("x", 1<<20)}
+
+	var writes [][]byte
+	record := writerFunc(func(p []byte) (int, error) {
+		writes = append(writes, bytes.Clone(p))
+		return len(p), nil
+	})
+	if err := (jsonFormatter{}).Format(record, view); err != nil {
+		t.Fatalf("Format() returned error: %v", err)
+	}
+	if len(writes) != 1 {
+		t.Fatalf("Write calls = %d, want 1", len(writes))
+	}
+	if !bytes.HasSuffix(writes[0], []byte("}\n")) {
+		t.Errorf("output does not end with a newline after the document")
+	}
+
+	view.Nodes[1].Metadata = map[string]any{"unsupported": func() {}}
+	writes = nil
+	if err := (jsonFormatter{}).Format(record, view); err == nil {
+		t.Fatal("Format() error = nil, want an error for a value JSON cannot express")
+	}
+	if len(writes) != 0 {
+		t.Errorf("Write calls = %d after a marshal error, want 0", len(writes))
 	}
 }
 
