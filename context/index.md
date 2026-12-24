@@ -40,7 +40,6 @@
 - [誘導部分グラフ](../adr/traversal-induced-subgraph.md) — Traversal の結果を誘導部分グラフと SCC の判定で定める
 - [Java Analyzer の実装言語](../adr/java-analyzer-in-java.md) — Java Analyzer を Java で実装し、Kotlin を採らない
 - [帰属型](../adr/attribution-by-declaration-site.md) — 呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる
-- [discovery の model の拡張](../adr/extend-discovery-model-with-build-directories.md) — discovery の custom model provider が返す値に、project の directory と included build の root を足す
 - [generics の listener](../adr/ambiguous-generic-event-listeners.md) — イベントの edge で、generics で過剰に一致しうる listener も曖昧として扱う
 - [実行の順](../adr/split-execution-order-between-main-and-runner.md) — Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる
 - [language の値の追加](../adr/limit-core-change-to-language-value.md) — 2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る
