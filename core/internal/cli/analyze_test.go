@@ -2,7 +2,8 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -242,10 +243,10 @@ func TestAnalyzeCommandPassesQueryFlagsAndFiltersInOrder(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 	var document struct {
-		Direction    string            `json:"direction"`
-		Start        string            `json:"start"`
-		Nodes        []json.RawMessage `json:"nodes"`
-		DepthCutoffs []json.RawMessage `json:"depthCutoffs"`
+		Direction    string           `json:"direction"`
+		Start        string           `json:"start"`
+		Nodes        []jsontext.Value `json:"nodes"`
+		DepthCutoffs []jsontext.Value `json:"depthCutoffs"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
 		t.Fatalf("stdout is not query JSON: %v\n%s", err, stdout.String())

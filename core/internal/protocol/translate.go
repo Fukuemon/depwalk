@@ -1,6 +1,10 @@
 package protocol
 
-import "github.com/Fukuemon/depwalk/core/internal/graph"
+import (
+	"encoding/json/jsontext"
+
+	"github.com/Fukuemon/depwalk/core/internal/graph"
+)
 
 // 本ファイルは ACL の Translator 側。wire DTO を graph が所有する domain 値へ
 // 写す。
@@ -69,8 +73,8 @@ func copyMetadataObject(object map[string]any) map[string]any {
 }
 
 // copyMetadataValue は opaque な JSON 値 1 つを deep copy する。
-// スカラー (string / bool / nil、数値表現の json.Number / float64) は不変なので
-// そのまま返す。
+// 数値を持つ [jsontext.Value] は byte 列なので複製する。string、bool、nil、float64 は
+// 不変なのでそのまま返す。
 func copyMetadataValue(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
@@ -81,6 +85,8 @@ func copyMetadataValue(value any) any {
 			copied[i] = copyMetadataValue(element)
 		}
 		return copied
+	case jsontext.Value:
+		return typed.Clone()
 	default:
 		return typed
 	}

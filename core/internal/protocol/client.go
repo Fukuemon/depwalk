@@ -1,7 +1,8 @@
 package protocol
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 
 	"github.com/Fukuemon/depwalk/core/internal/analyzer"
@@ -41,7 +42,14 @@ func (c Client) Run(request AnalysisRequest, onRecord func(Record)) (RunResult, 
 	if err := request.Validate(); err != nil {
 		return RunResult{}, err
 	}
-	requestLine, err := json.Marshal(request)
+	// escape の指定は、要求の行の byte 列を保つためである。workspaceRoot と flag の値は
+	// UTF-8 とは限らないので、不正な byte は U+FFFD にする。
+	requestLine, err := json.Marshal(request,
+		json.Deterministic(true),
+		jsontext.EscapeForHTML(true),
+		jsontext.EscapeForJS(true),
+		jsontext.AllowInvalidUTF8(true),
+	)
 	if err != nil {
 		return RunResult{}, err
 	}

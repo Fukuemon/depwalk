@@ -2,7 +2,8 @@ package output
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -35,17 +36,16 @@ func TestJSONGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read golden: %v", err)
 			}
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, want); err != nil {
+			compact := jsontext.Value(want)
+			if err := compact.Compact(); err != nil {
 				t.Fatalf("compact golden: %v", err)
 			}
-			compact.WriteByte('\n')
-			want = compact.Bytes()
+			want = append(compact, '\n')
 			var got bytes.Buffer
 			if err := formatter.Format(&got, tc.view); err != nil {
 				t.Fatalf("Format() returned error: %v", err)
 			}
-			if !json.Valid(got.Bytes()) {
+			if !jsontext.Value(got.Bytes()).IsValid() {
 				t.Fatalf("Format() returned invalid JSON: %s", got.Bytes())
 			}
 			if !bytes.Equal(got.Bytes(), want) {

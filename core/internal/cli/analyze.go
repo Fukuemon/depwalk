@@ -1,7 +1,8 @@
 package cli
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -246,10 +247,14 @@ func formatSourceLocation(location *graph.SourceLocation) string {
 	return text
 }
 
-// canonicalJSON は opaque な metadata を、object の key を辞書順 (encoding/json が
-// map の key を整列する)、配列を入力順にした compact な JSON として描画する。
+// canonicalJSON は opaque な metadata を、object の key を辞書順、配列を入力順にした
+// compact な JSON として描画する。<、>、&、U+2028、U+2029 は escape する。
 func canonicalJSON(value any) string {
-	encoded, err := json.Marshal(value)
+	encoded, err := json.Marshal(value,
+		json.Deterministic(true),
+		jsontext.EscapeForHTML(true),
+		jsontext.EscapeForJS(true),
+	)
 	if err != nil {
 		return fmt.Sprintf("(unrenderable metadata: %v)", err)
 	}

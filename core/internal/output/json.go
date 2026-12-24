@@ -1,7 +1,8 @@
 package output
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 
 	"github.com/Fukuemon/depwalk/core/internal/graph"
@@ -13,7 +14,16 @@ const jsonSchemaVersion = "1.0"
 type jsonFormatter struct{}
 
 func (jsonFormatter) Format(w io.Writer, view View) error {
-	return json.NewEncoder(w).Encode(newJSONDocument(view))
+	document, err := json.Marshal(newJSONDocument(view),
+		json.Deterministic(true),
+		jsontext.EscapeForHTML(true),
+		jsontext.EscapeForJS(true),
+	)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(document, '\n'))
+	return err
 }
 
 type jsonDocument struct {
