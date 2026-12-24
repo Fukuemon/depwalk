@@ -31,7 +31,7 @@ verified_commit: unverified
   - 成功条件と測り方は [PRD の Success Metrics](../PRD.md#success-metrics) にある。
 - 出力の形式は、Output の unit と golden による比較と、E2E の CLI 層での比較の 2 段で確認する。
 - Analyzer の実装は、Core と Analyzer の間の JSONL の入出力を境界にした Protocol contract に対してテストする。
-  - ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/0001-analyzer-protocol-jsonl-spi.md)
+  - ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/analyzer-protocol-jsonl-spi.md)
 - 公開する API だけを検証するテストは、black-box（`package <pkg>_test`）にする。非公開の関数や seam に触る必要があるときだけ、同じ package に置く。
 
 `core/e2e/` のテストは、fixture の作り方で次の 3 つに分かれる。

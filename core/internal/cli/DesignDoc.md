@@ -43,7 +43,7 @@ CLI は、traversal、output、解析のパイプラインを、`analyze` コマ
 ### コマンドと flag
 
 探索のクエリは、`analyze` コマンドの flag で指定する。  
-ADR-0018: [探索のクエリを、サブコマンドを足さずに analyze コマンドの flag で指定する](../../../adr/0018-query-flags-on-analyze-command.md)
+ADR: [探索のクエリを、サブコマンドを足さずに analyze コマンドの flag で指定する](../../../adr/query-flags-on-analyze-command.md)
 
 ```text
 depwalk analyze [path] --language <lang> [--analyzer-cmd <cmd>] [--analyzer-meta k=v ...]
@@ -63,7 +63,7 @@ depwalk analyze [path] --language <lang> [--analyzer-cmd <cmd>] [--analyzer-meta
 flag は 2 つの群に分かれ、互いに独立している。
 
 - 解析の対象を指定する群: `--analyzer-cmd`、`--language`、`--analyzer-meta`、`--source-root`
-  - ADR-0003: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](../../../adr/0003-analyzer-command-resolution.md)
+  - ADR: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](../../../adr/analyzer-command-resolution.md)
 - 探索を指定する群: `--method`、`--direction`、`--max-depth`、`--format`
 
 CLI は glob と path の意味を解釈せず、値をそのまま渡すだけである。
@@ -102,7 +102,7 @@ Core は `java`、jar、JVM の存在を知らず、言語に固有の分岐と 
 合成ルートは、解決した起動コマンドの文字列を、shell を介さずに次の字句の規則で語に分割する。  
 shell を介さないのは、shell injection を避けるためである。  
 実装と contract test は `resolveAnalyzerCommand` と `splitAnalyzerCommand` にある。  
-ADR-0003: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](../../../adr/0003-analyzer-command-resolution.md)
+ADR: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](../../../adr/analyzer-command-resolution.md)
 
 - 空白（space、tab、newline）を語の区切りとする。
 - single quote と double quote は、語の結合に使える。quote の中の空白は区切りにならない。
@@ -118,7 +118,7 @@ ADR-0003: [Analyzer の起動コマンドを、Core が解釈しない言語非�
 analyze の use case（`analyze.BuildMetadata`）は、`--analyzer-meta key=value` の指定を、指定の順に `analysisRequest.metadata` の JSON へ組み立てる。  
 Core は key と value の意味を解釈しない。  
 Java に固有の key は [Java Analyzer の Protocol への写像の文書](../../../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/protocol/DesignDoc.md#metadata-契約) にある。  
-ADR-0003: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](../../../adr/0003-analyzer-command-resolution.md)
+ADR: [Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する](../../../adr/analyzer-command-resolution.md)
 
 - 値は常に string の JSON の配列に積む。
   - 1 回だけ指定した場合も、要素 1 の配列になる（`--analyzer-meta classpath=/a.jar` → `{"classpath": ["/a.jar"]}`）。

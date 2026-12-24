@@ -33,7 +33,7 @@ verified_commit: 5dad40d699e6c0eb1c9c50dc3de02dabaa2240b4
 - `.github/workflows/ci.yml`: CI の JDK（setup-java の `java-version`）。Java の job は `mise.toml` を読まないので、`mise.toml` と揃える。
 
 Core の実装の基盤は ADR が持つ。  
-ADR-0002: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](../adr/0002-core-implementation-foundation.md)
+ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](../adr/core-implementation-foundation.md)
 
 Core（`core/`）のツールの役割は次のとおり。
 
@@ -49,15 +49,15 @@ Core（`core/`）のツールの役割は次のとおり。
 Java Analyzer（`analyzers/java/`）のツールの役割は次のとおり。
 
 - Java: Java Analyzer を実装する。Kotlin は使わない。
-  - ADR-0011: [Java Analyzer を Java で実装し、Kotlin を採らない](../adr/0011-java-analyzer-in-java.md)
+  - ADR: [Java Analyzer を Java で実装し、Kotlin を採らない](../adr/java-analyzer-in-java.md)
 - Gradle（Kotlin DSL）と `gradlew`: Java Analyzer を build し、テストする。
 - Shadow のプラグイン: Java Analyzer を 1 つの fat jar にする。Core は `java -jar` の 1 つのコマンドで起動する。
 - JavaParser: ソースを構文木にする。
 - SymbolSolver: 呼び出しの型を解決する。
 - SootUp: 型の階層と、override と interface の実装の候補を引く。使う範囲は [Java Analyzer の Design Doc の「解析の 3 段」](../analyzers/java/DesignDoc.md#解析の-3-段) にある。
-  - ADR-0005: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](../adr/0005-adopt-sootup-and-spring-di-resolution.md)
+  - ADR: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](../adr/adopt-sootup-and-spring-di-resolution.md)
 - Gradle Tooling API: source root を自動で discovery するときに、対象の build の model を取得する。
-  - ADR-0006: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](../adr/0006-adopt-gradle-tooling-api-discovery.md)
+  - ADR: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](../adr/adopt-gradle-tooling-api-discovery.md)
 - slf4j-nop: Tooling API が slf4j に出す log を捨て、Analyzer の stdout と stderr に Gradle の log を出さない。
 - foojay のプラグイン: Gradle の toolchain の JDK を取得する。`gradleCompatibilityTest` が daemon の JVM に使う JDK も、これで取得する。
 - Jackson（jackson-databind）: Protocol の JSONL の request を読み、record を書く。
@@ -118,14 +118,14 @@ flag の体系は [CLI の Design Doc](../core/internal/cli/DesignDoc.md) にあ
 
 Gradle の対応範囲、Tooling API、custom model provider のバージョンを変えるときは、次を確認する。
 
-- 対象の Gradle の範囲は、次を同時に直す。ADR-0006 は直さない。
+- 対象の Gradle の範囲は、次を同時に直す。Gradle の discovery の ADR は直さない。
   - [discovery の Design Doc](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/discovery/DesignDoc.md)
   - `GradleVersionSupport` の対象の範囲と、同梱する Gradle のバージョン（`BUNDLED_GRADLE_VERSION`）
   - `GradleCompatibilityMatrixTest` の `@CsvSource` の anchor（Gradle と daemon の JDK の組）
   - `GradleVersionSupportTest` の `@CsvSource`（対象の範囲の境界と、daemon の JVM との互換の判定表）
   - `analyzers/java/build.gradle.kts` の `gradleCompatibilityTest` の `matrixJdkMajors` と `description`
   - `analyzers/java/build.gradle.kts` の `gradle-tooling-api` のバージョン。`BUNDLED_GRADLE_VERSION` と同じ値にする。
-- ADR は決定した時点の記録で、現在の対象の範囲は Design Doc が持つ。
+- 現在の対象の範囲は、ADR ではなく Design Doc が持つ。
 - `cd analyzers/java && ./gradlew gradleCompatibilityTest` で、anchor ごとの Gradle と daemon の JVM の組み合わせを確認する。
   - 確認する観点は、provider が読み込めること、model のフィールド、task を実行しないこと、出力の隔離、固定した Graph である。
 - provider が呼んでよい Gradle API は、対応範囲の下限の Gradle に存在し、上限までの Gradle で削除されていないものに限る。

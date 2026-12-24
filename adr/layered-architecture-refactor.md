@@ -1,18 +1,14 @@
-# ADR-0007: Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ
-
-## Status
-
-承認
+# 依存境界の ADR: Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ
 
 ## Context
 
 depwalk は、Core（Go）と言語ごとの Analyzer を、プロセスと JSONL の Protocol で分けている。  
 この外側の境界は機能している。  
-ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](0001-analyzer-protocol-jsonl-spi.md)
+ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](analyzer-protocol-jsonl-spi.md)
 
 一方で、それぞれの内部は機能ごとの package を並べただけになっている。  
-Core の最初の package 構成は、ADR-0002 で決めた。  
-ADR-0002: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](0002-core-implementation-foundation.md)
+Core の最初の package 構成は、Core の実装基盤の ADR で決めた。  
+ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](core-implementation-foundation.md)
 
 import を測ると、内部に次の 4 つの問題があった。
 
@@ -82,7 +78,7 @@ package の移動に伴う機械的な追随だけは行う。
 
 - `javaanalyzer` の直下（`protocol`、`io`、`preflight`、`discovery`）はそのままにする。
 - `analysis` の下は段階ごとの package で作り、実行の順は `analysis/pipeline` だけが知る。
-  - この判断のうち、実行の順の持ち主は [ADR-0016](0016-split-execution-order-between-main-and-runner.md) で置き換えた。
+  - この判断のうち、実行の順の持ち主は [実行の順の ADR](split-execution-order-between-main-and-runner.md) で置き換えた。
 - 外部ライブラリの隔離は 3 段にする。
   - SootUp は `analysis/sootup`（自前の型で公開する adapter の facade）へ完全に閉じ込める。
   - Gradle Tooling API は `discovery` へ完全に隔離する。

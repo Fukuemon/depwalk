@@ -1,13 +1,9 @@
-# ADR-0002: Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る
-
-## Status
-
-承認
+# Core の実装基盤の ADR: Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る
 
 ## Context
 
 Core と Analyzer は JSONL over STDIN/STDOUT の process SPI で結合すると決めてある。  
-ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](0001-analyzer-protocol-jsonl-spi.md)
+ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](analyzer-protocol-jsonl-spi.md)
 
 Core の実装へ進むには、Core の実装言語、dependency 管理、task runner、test framework、初期の directory / package 構成を固定する必要がある。
 
@@ -55,7 +51,7 @@ Core と Analyzer が共有する決まりは、Analyzer Protocol の Design Doc
 Go package や Java の実装 code を共有境界にしない。
 
 package 間の依存方向と、wire 表現をドメイン側へ持ち込まないための隔離規則は、この ADR では定めない。  
-ADR-0007: [フラットな責務名 package 構成を維持したまま、依存境界を ACL と機械のチェックで固定する](0007-layered-architecture-refactor.md)
+ADR: [フラットな責務名 package 構成を維持したまま、依存境界を ACL と機械のチェックで固定する](layered-architecture-refactor.md)
 
 ## Considered Options
 

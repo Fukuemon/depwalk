@@ -28,22 +28,22 @@
 
 ## ADR
 
-- [ADR-0001](../adr/0001-analyzer-protocol-jsonl-spi.md) — Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する
-- [ADR-0002](../adr/0002-core-implementation-foundation.md) — Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る
-- [ADR-0003](../adr/0003-analyzer-command-resolution.md) — Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する
-- [ADR-0004](../adr/0004-defer-runtime-call-tracing.md) — 動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする
-- [ADR-0005](../adr/0005-adopt-sootup-and-spring-di-resolution.md) — Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する
-- [ADR-0006](../adr/0006-adopt-gradle-tooling-api-discovery.md) — source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する
-- [ADR-0007](../adr/0007-layered-architecture-refactor.md) — Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ
-- [ADR-0008](../adr/0008-defer-graph-visualization.md) — 可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める
-- [ADR-0009](../adr/0009-implicit-call-resolution-and-type-propagation-rescue.md) — framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く
-- [ADR-0010](../adr/0010-traversal-induced-subgraph.md) — Traversal の結果を誘導部分グラフと SCC の判定で定める
-- [ADR-0011](../adr/0011-java-analyzer-in-java.md) — Java Analyzer を Java で実装し、Kotlin を採らない
-- [ADR-0012](../adr/0012-attribution-by-declaration-site.md) — 呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる
-- [ADR-0013](../adr/0013-reject-unknown-nested-fields.md) — Core は record の最上位の未知の field を無視し、入れ子の object の未知の field を invalid にする
-- [ADR-0014](../adr/0014-extend-discovery-model-with-build-directories.md) — discovery の custom model provider が返す値に、project の directory と included build の root を足す
-- [ADR-0015](../adr/0015-ambiguous-generic-event-listeners.md) — イベントの edge で、generics で過剰に一致しうる listener も曖昧として扱う
-- [ADR-0016](../adr/0016-split-execution-order-between-main-and-runner.md) — Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる
-- [ADR-0017](../adr/0017-limit-core-change-to-language-value.md) — 2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る
-- [ADR-0018](../adr/0018-query-flags-on-analyze-command.md) — 探索のクエリを、サブコマンドを足さずに analyze コマンドの flag で指定する
-- [ADR-0019](../adr/0019-oom-hint-from-analyzer-stderr.md) — Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する
+- [Analyzer の process SPI](../adr/analyzer-protocol-jsonl-spi.md) — Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する
+- [Core の実装基盤](../adr/core-implementation-foundation.md) — Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る
+- [起動コマンドの解決](../adr/analyzer-command-resolution.md) — Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する
+- [動的呼び出しの追跡の見送り](../adr/defer-runtime-call-tracing.md) — 動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする
+- [SootUp と Spring DI](../adr/adopt-sootup-and-spring-di-resolution.md) — Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する
+- [Gradle の discovery](../adr/adopt-gradle-tooling-api-discovery.md) — source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する
+- [依存境界](../adr/layered-architecture-refactor.md) — Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ
+- [可視化の見送り](../adr/defer-graph-visualization.md) — 可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める
+- [暗黙の呼び出し](../adr/implicit-call-resolution-and-type-propagation-rescue.md) — framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く
+- [誘導部分グラフ](../adr/traversal-induced-subgraph.md) — Traversal の結果を誘導部分グラフと SCC の判定で定める
+- [Java Analyzer の実装言語](../adr/java-analyzer-in-java.md) — Java Analyzer を Java で実装し、Kotlin を採らない
+- [帰属型](../adr/attribution-by-declaration-site.md) — 呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる
+- [未知の field](../adr/reject-unknown-nested-fields.md) — Core は record の最上位の未知の field を無視し、入れ子の object の未知の field を invalid にする
+- [discovery の model の拡張](../adr/extend-discovery-model-with-build-directories.md) — discovery の custom model provider が返す値に、project の directory と included build の root を足す
+- [generics の listener](../adr/ambiguous-generic-event-listeners.md) — イベントの edge で、generics で過剰に一致しうる listener も曖昧として扱う
+- [実行の順](../adr/split-execution-order-between-main-and-runner.md) — Java Analyzer の実行の順を、解析の段は AnalysisRunner に、context の組み立てまでは Main に持たせる
+- [language の値の追加](../adr/limit-core-change-to-language-value.md) — 2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る
+- [analyze の flag](../adr/query-flags-on-analyze-command.md) — 探索のクエリを、サブコマンドを足さずに analyze コマンドの flag で指定する
+- [OOM の案内](../adr/oom-hint-from-analyzer-stderr.md) — Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する

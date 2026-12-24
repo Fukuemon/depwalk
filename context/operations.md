@@ -31,7 +31,7 @@ Java の source root を自動で discovery するときは、利用者の環境
 - 自動 discovery のときだけ、Gradle Tooling API、対象の build の Gradle daemon、workspace の外に置く一時の custom model provider が動く。
 - 自動 discovery では、Gradle の build logic を利用者の権限で評価する。Gradle の repository、credential provider、network、cache、daemon の JVM を使いうる。
 - 自動 discovery は、信頼できる build を前提にし、任意の build logic の副作用を sandbox に閉じ込めない。Analyzer 自身の読み取り専用の契約と、Gradle のランタイム全体の副作用を分けて扱う。
-  - ADR-0006: [Gradle Tooling API による discovery](../adr/0006-adopt-gradle-tooling-api-discovery.md)
+  - ADR: [Gradle Tooling API による discovery](../adr/adopt-gradle-tooling-api-discovery.md)
 - CLI の help は、自動 discovery の副作用と、source root の明示で Gradle を通らずに済むことを、常に説明する。
 - 自動 discovery を実行するたびに、build を評価する前に、Analyzer の stderr へ決まった文言で通知する。
   - 通知する内容は、次を使いうることである。

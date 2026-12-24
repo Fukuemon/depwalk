@@ -22,11 +22,11 @@ depwalk は、静的解析でメソッド間の呼び出し関係を抽出し、
 呼び出しグラフの構築、探索、出力を担う Core は、言語に依存させない。  
 この分離により、Kotlin、TypeScript、Vue、Go の解析を足すとき、Core では `core/internal/protocol` の許す `language` の値を 1 つ足すだけで済む。
 
-- ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/0001-analyzer-protocol-jsonl-spi.md)
-- ADR-0017: [2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る](../adr/0017-limit-core-change-to-language-value.md)
+- ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/analyzer-protocol-jsonl-spi.md)
+- ADR: [2 つ目以降の言語の Analyzer を足すとき、Core の変更を protocol の許す language の値の追加に限る](../adr/limit-core-change-to-language-value.md)
 
 Core は Go で実装し、Go modules と Go の標準のコマンドで build する。  
-ADR-0002: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](../adr/0002-core-implementation-foundation.md)
+ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](../adr/core-implementation-foundation.md)
 
 ## Goals and Non-Goals
 
@@ -35,15 +35,15 @@ ADR-0002: [Core を Go と Go modules で実装し、依存を Cobra と標準�
 - 呼び出しグラフの構築、caller と callee の探索、Console と JSON の出力を、言語に依存しない Core で提供する。
 - 言語ごとの解析を Analyzer のプロセスに閉じ、Core とは Protocol だけで結合する。
 - Java と Spring Boot の解析では、Spring の DI を経由する呼び出し先を実体まで解決する。
-  - ADR-0005: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](../adr/0005-adopt-sootup-and-spring-di-resolution.md)
+  - ADR: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](../adr/adopt-sootup-and-spring-di-resolution.md)
 
 ### Non-Goals
 
 - 実行時の情報に依存する解析。Runtime Trace と APM の計測、Reflection、AspectJ の Runtime、実行時の Proxy の解析を持たない。
-  - ADR-0004: [動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする](../adr/0004-defer-runtime-call-tracing.md)
+  - ADR: [動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする](../adr/defer-runtime-call-tracing.md)
 - IDE の Plugin と Web UI。提供の形は CLI に限る。
 - グラフの可視化の出力。
-  - ADR-0008: [可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める](../adr/0008-defer-graph-visualization.md)
+  - ADR: [可視化の出力（DOT / Mermaid）をスコープから外し、解析の精度と永続化を先に進める](../adr/defer-graph-visualization.md)
 
 ## Assumptions and Constraints
 
@@ -54,7 +54,7 @@ ADR-0002: [Core を Go と Go modules で実装し、依存を Cobra と標準�
 - Gradle のランタイムは、Java Analyzer が source root を自動で discovery するときだけ使う、条件つきの依存である。
   - 自動 discovery を使う場合も、Core と Analyzer Protocol の言語非依存の境界は変わらず、成功の条件にも影響しない。
   - 動くものと副作用の前提は [context/operations.md の Environments](../context/operations.md#environments) にある。
-  - ADR-0006: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](../adr/0006-adopt-gradle-tooling-api-discovery.md)
+  - ADR: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](../adr/adopt-gradle-tooling-api-discovery.md)
 
 ## Architecture
 
@@ -82,10 +82,10 @@ flowchart TD
 
 Core は Analyzer の内部（使うライブラリと言語のランタイム）を知らない。  
 Core が解析の要求を渡し、Analyzer が graph model（`MethodSymbol`、`CallEdge`）と `diagnostic` と `error` の record を JSONL で 1 行 1 レコードで返す。  
-ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/0001-analyzer-protocol-jsonl-spi.md)
+ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/analyzer-protocol-jsonl-spi.md)
 
 例外は、異常終了した Analyzer の stderr から heap の不足を案内することだけである。  
-ADR-0019: [Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する](../adr/0019-oom-hint-from-analyzer-stderr.md)
+ADR: [Analyzer が error の record を出さずに異常終了したとき、Core は stderr の OutOfMemoryError から heap の不足を案内する](../adr/oom-hint-from-analyzer-stderr.md)
 
 ## Components
 
@@ -124,7 +124,7 @@ Core の `core/internal` の package の間の依存は、次の図のとおり�
 図に出るのは本番のコードの import だけで、テストのコードの import は含まない。  
 再生成して差分が出る状態（図を更新し忘れた状態）は、lefthook の pre-commit と CI が drift として検出する。  
 依存の向きの規則とそのチェックは [context/codebase.md](../context/codebase.md#dependency-rules) にある。  
-ADR-0007: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/0007-layered-architecture-refactor.md)
+ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/layered-architecture-refactor.md)
 
 <!-- BEGIN GENERATED: core-depgraph (scripts/depgraph.sh が更新する。手編集しない) -->
 
@@ -162,13 +162,13 @@ Analyzer を作る人に見える境界は、STDIN と STDOUT の上の JSONL �
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
 | Core は言語非依存                       | 呼び出しグラフの構築、探索、出力は言語によらない。言語の差は Analyzer へ閉じ込める                                                                                                                            | マルチ言語化の容易さ   |
 | Analyzer は独立プロセス                 | Core から各言語のランタイムへの依存を避ける（Java は JVM、TypeScript は Node.js、Go は Go）                                                                                                                   | ランタイムの混在の回避 |
-| Analyzer は共通の Protocol を実装する   | Core は Analyzer の内部を知らず、受け取るのは graph model と `diagnostic` と `error` の record だけ。例外は、異常終了のときの stderr からの heap の不足の案内（ADR-0019）                                     | 結合点の最小化         |
+| Analyzer は共通の Protocol を実装する   | Core は Analyzer の内部を知らず、受け取るのは graph model と `diagnostic` と `error` の record だけ。例外は、異常終了のときの stderr からの heap の不足の案内（OOM の案内の ADR）                             | 結合点の最小化         |
 | Core は Analyzer をプラグインとして扱う | Analyzer を足すときの Core の変更を、`core/internal/protocol` の許す `language` の値 1 つの追加に限る。2 つ目以降の Analyzer の追加が対象で、最初の Analyzer を入れるときの言語に依存しない最初の配線は対象外 | 拡張の変更の局所化     |
 
 Core と Analyzer をプロセスで分ける判断と、Core を Go で実装する判断は、次の ADR にある。
 
-- ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/0001-analyzer-protocol-jsonl-spi.md)
-- ADR-0002: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](../adr/0002-core-implementation-foundation.md)
+- ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/analyzer-protocol-jsonl-spi.md)
+- ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](../adr/core-implementation-foundation.md)
 
 ### 判断の優先順位
 

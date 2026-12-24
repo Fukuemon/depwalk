@@ -1,13 +1,9 @@
-# ADR-0003: Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する
-
-## Status
-
-承認
+# 起動コマンドの解決の ADR: Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する
 
 ## Context
 
 Core と Analyzer は JSONL over STDIN/STDOUT の process SPI で結合すると決めてある。  
-ADR-0001: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](0001-analyzer-protocol-jsonl-spi.md)
+ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](analyzer-protocol-jsonl-spi.md)
 
 Core 側には、どの Analyzer をどう起動するかを決める配線が無かった。  
 Analyzer process の runner は、起動コマンドを呼び出し側から受け取るだけだった。  
@@ -30,7 +26,7 @@ Analyzer の起動コマンドを、Core が意味を解釈しない**言語非�
 - Core は解決した文字列を、shell を介さず shell-word 分割して exec する。
   - shell injection を避けるためである。
   - Core は `java` / jar / JVM の存在を知らない。
-  - この判断のうち、Analyzer を足しても Core を変更しない範囲は [ADR-0017](0017-limit-core-change-to-language-value.md) で、Core が JVM を知らない範囲は [ADR-0019](0019-oom-hint-from-analyzer-stderr.md) で置き換えた。
+  - この判断のうち、Analyzer を足しても Core を変更しない範囲は [language の値の追加の ADR](limit-core-change-to-language-value.md) で、Core が JVM を知らない範囲は [OOM の案内の ADR](oom-hint-from-analyzer-stderr.md) で置き換えた。
 - metadata passthrough (`--analyzer-meta key=value`) も同じ原則に従う。
   - Core は `analysisRequest.metadata` へ素通しするだけで、key と value の意味 (例: Java の `classpath`) を解釈しない。
 - 規約の path によるデフォルトの解決 (binary の隣を探すなど) は Phase1 では導入しない。

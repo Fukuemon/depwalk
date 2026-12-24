@@ -1,8 +1,4 @@
-# ADR-0009: framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く
-
-## Status
-
-承認
+# 暗黙の呼び出しの ADR: framework 由来の暗黙の呼び出しを Protocol の schema を変えずに metadata で表し、receiver の型は型根拠を保つ救済層で導く
 
 ## Context
 
@@ -20,16 +16,16 @@
 関連する判断を個別の ADR に分けない前例は、次の 2 つ。
 
 - SootUp の導入と Spring DI の解決を、1 つの feature として段階的に入れた。
-  - ADR-0005: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](0005-adopt-sootup-and-spring-di-resolution.md)
+  - ADR: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](adopt-sootup-and-spring-di-resolution.md)
 - Core と Java Analyzer の依存境界に関する判断の群を、まとめて記録した。
-  - ADR-0007: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](0007-layered-architecture-refactor.md)
+  - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](layered-architecture-refactor.md)
 
 前提にする決定は次のとおり。
 
 - 動的な呼び出しの完全な追跡は見送っている。
-  - ADR-0004: [動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする](0004-defer-runtime-call-tracing.md)
+  - ADR: [動的呼び出しの完全追跡を初期スコープに含めず、候補と未解決理由を観測可能にする](defer-runtime-call-tracing.md)
 - source root は Gradle Tooling API で discovery する。
-  - ADR-0006: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](0006-adopt-gradle-tooling-api-discovery.md)
+  - ADR: [source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する](adopt-gradle-tooling-api-discovery.md)
 
 ## Decision
 
@@ -38,7 +34,7 @@
    - 擬似の caller の node は合成せず、runtime-provided のマーカーの既存の設計を踏襲する。
 3. **イベントの edge は、broadcast の意味論の専用の規則で表す**。
    - 合致した listener への edge は、複数でも、どれも確定（`resolution: unique`）にする。曖昧として扱うのは、条件つきの listener だけにする。
-     - この判断のうち、曖昧として扱う listener の範囲は [ADR-0015](0015-ambiguous-generic-event-listeners.md) で置き換えた。
+     - この判断のうち、曖昧として扱う listener の範囲は [generics の listener の ADR](ambiguous-generic-event-listeners.md) で置き換えた。
    - Spring DI の「複数の候補は曖昧」とは意味論が違うため、流用しない。
 4. **callable の invocation の edge は、method reference なら参照先のメソッドへ、lambda なら定義した側の囲むメソッド（標識つき）へ張る**。
    - lambda の本体を独立した node にしない既存の決定を保ち、囲むメソッドへの edge を「invoker はそのメソッドの中で定義されたコードを実行する」の意味で使う。
