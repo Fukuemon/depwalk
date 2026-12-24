@@ -39,7 +39,7 @@ Protocol の実装は、duplicate key、invalid UTF-8、Protocol field 名の大
 
 `encoding/json/v2` と `encoding/json/jsontext` は採用していない。  
 この 2 つの package は Go 1.27 で標準になった。  
-strict な JSONL parser の実装をこの 2 つへ置き換えることは、未評価である。
+strict な JSONL parser の実装をこの 2 つへ置き換えるかは、評価していない。
 
 ### 初期の directory / package 構成
 
@@ -62,7 +62,7 @@ ADR: [フラットな責務名 package 構成を維持したまま、依存境�
 | TypeScript (Node.js) で Core を実装する                                                                      | JSONL と CLI は実装しやすい                                                                                                                        | Core の配布時に Node.js runtime 前提が残り、local / CI で単体 binary として扱う方針に合わない                                                                                       |
 | Kotlin または JVM 言語で Core を実装する                                                                     | Phase1 の Java Analyzer との統合は容易になる                                                                                                       | Core が JVM 前提になり、Analyzer runtime から独立させる設計原則と CLI 配布の軽さに反する                                                                                            |
 | Protocol schema から各言語の型を生成する                                                                     | —                                                                                                                                                  | 初期段階では schema generator と生成 code の保守が増える。Phase1 は Go struct と `Validate()`、JSONL fixture、contract test で互換性を検証する                                      |
-| `encoding/json/v2` または `encoding/json/jsontext` を採用する                                                | duplicate key や invalid UTF-8 を拒否する default が Protocol 境界に合う                                                                           | Go 1.27 で標準になったが、置き換えは未評価である                                                                                                                                    |
+| `encoding/json/v2` または `encoding/json/jsontext` を採用する                                                | duplicate key や invalid UTF-8 を拒否する default が Protocol 境界に合う                                                                           | Go 1.27 で標準になったが、置き換えは評価していない                                                                                                                                  |
 | `testify`、mock generator、`go-cmp` を初期に導入する                                                         | —                                                                                                                                                  | 初期の test 対象は、小さい package 境界と fixture との比較で表現できる。Assertion DSL、生成 mock、deep diff library は、失敗差分や fake の重複が実害になった時点で追加を判断する    |
 
 ## Consequences
@@ -74,7 +74,7 @@ ADR: [フラットな責務名 package 構成を維持したまま、依存境�
 - Core が Java Analyzer の JVM runtime や Java 解析 library に依存しない。
 - 初期の dependency を Cobra に限定し、restore 時間と supply chain risk を小さく保てる。
 - `go test`、`go vet`、`go fmt`、`go mod tidy` を local と CI の共通 command として使える。
-- 安定版の `encoding/json` の上の strict validation で、実装できる。
+- 安定版の `encoding/json` に strict validation を重ねて実装できる。
   - Protocol の厳格性は、contract test と Protocol の実装の validation で保証する。
 
 ### Negative
