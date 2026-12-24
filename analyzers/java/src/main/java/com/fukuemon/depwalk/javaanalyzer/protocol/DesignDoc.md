@@ -210,7 +210,7 @@ SootUp と Spring DI の両方が同じ候補を挙げた場合は、`provenance
 framework 由来の暗黙の呼び出しは、次の opaque な metadata で標識する。  
 Protocol の schema は変えない。  
 どの呼び出しを暗黙の呼び出しとして解決するかは、[解析エンジンの文書](../analysis/DesignDoc.md#framework-由来の暗黙の呼び出しの解決) にある。  
-ADR: [framework 由来の暗黙の呼び出しと型伝播救済](../../../../../../../../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
+ADR: [framework 由来の暗黙の呼び出しを、Protocol の schema を変えずに metadata で表す](../../../../../../../../../../adr/framework-implicit-calls-in-metadata.md)
 
 | key                     | 載る record             | 型       | 意味                                                                                             |
 | ----------------------- | ----------------------- | -------- | ------------------------------------------------------------------------------------------------ |

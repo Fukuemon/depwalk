@@ -8,6 +8,7 @@
 - filesystem の convention を走査する方法は、build が定義した source set と依存関係を推測するため、不完全な Graph を成功の結果として返す危険がある。
 - すべての利用者に source root、classpath、language level の列挙を求めると、通常の利用の負担が大きい。
 - 自動 discovery と、Gradle の build を評価したくない利用者のための明示の override の両方が要る。
+- Gradle daemon の JVM に互換性がないときは、解析を実行できない。
 
 ## Decision
 
@@ -20,7 +21,7 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 ### 2. model は custom tooling model provider で、必要な項目だけを取る
 
 - workspace の外の一時の init script から、同梱の custom tooling model provider を注入する。
-- provider が返す項目は、次の 7 つに限る。
+- provider が返す項目は、次の 12 に限る。
   - project の identifier
   - `main` の source root
   - compile classpath
@@ -28,7 +29,21 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
   - project の依存
   - 実効の source language level
   - preview の有無
-- provider が返す項目を 7 つに限る判断は、[discovery の model の拡張の ADR](extend-discovery-model-with-build-directories.md) で置き換えた。
+  - project ごとの project の directory
+  - build 全体の included build の root の directory
+  - root build の root の directory
+  - 解析の対象に含めなかった source set の名前
+  - 解析の対象に含めなかった source set の件数
+- project の directory と included build の root の directory は、除外の判定と報告に使う。
+  - 決定 3 の「報告せずに除外することはしない」を、model の値から直接満たすため。
+  - workspace の外の project を source root の検証より前に外すため、その project で request の全体が fatal になることもない。
+  - project の directory と root build の root の directory のどちらかを返さない model は、fatal にする。
+    - code は `JAVA_GRADLE_MODEL_ERROR`、reason は `provider-incompatible` にする。
+- 解析の対象に含めなかった source set の件数は、discovery の終わりに stderr へ出す行で `excludedSourceSets` の値として使う。
+  - source set の名前は要約を表示するために返す。Analyzer は、いまは名前を使わない。
+- 出典: [DepwalkModelBuilder.java の buildAll と buildProjectModel](https://github.com/Fukuemon/depwalk/blob/8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333/analyzers/java/model-provider/src/main/java/com/fukuemon/depwalk/gradleprovider/DepwalkModelBuilder.java#L68-L120)
+- 出典: [DepwalkGradleModel.java](https://github.com/Fukuemon/depwalk/blob/8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333/analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/discovery/model/DepwalkGradleModel.java#L13-L23)
+- 出典: [GradleModelDiscovery.java の validateModel](https://github.com/Fukuemon/depwalk/blob/8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333/analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/discovery/GradleModelDiscovery.java#L134-L154)
 - Gradle の task と source の生成は実行しない。
 - `test` と名前付きの source set は、自動 discovery の対象にしない。
 - 各 project の `main` ごとに解析 context を作り、project の依存で到達できる context と classpath だけを型解決へつなぐ。
@@ -36,8 +51,15 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 ### 3. 解析するのは root build の project 階層だけにし、除外を観測できるようにする
 
 - composite build と included build の project は model の対象にせず、root build の project 階層だけを解析する。
-  - この判断のうち、解析する root build の project の範囲は [discovery の model の拡張の ADR](extend-discovery-model-with-build-directories.md) で置き換えた。
+- workspace の外にある root build の project は、source root の検証の前に scope から外す。
+  - project の directory の realpath が、workspace の root の realpath の下にない project を外す。
+  - realpath を解決できない project も外す。
 - 除外した build と project は warning で報告し、報告せずに除外することはしない。
+  - 外した、workspace の外の project は、件数を run あたり 1 件の `JAVA_SOURCE_ROOT_EXCLUDED` の warning にまとめる。project ごとの値は属する build を示さないため、build ごとには分けない。
+  - included build には、1 件につき 1 件の `JAVA_SOURCE_ROOT_EXCLUDED` の warning を出す。
+  - included build の warning の message には、root の directory の名前を含める。
+  - message には、`--source-root` で source を明示して解析する案内も含める。
+  - 出典: [AnalysisContextFactory.java の discoveredContexts](https://github.com/Fukuemon/depwalk/blob/8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333/analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/context/AnalysisContextFactory.java#L122-L185)
 - 解決済みの artifact は、外部の依存として使ってよい。
 - 採用した source root と file の realpath が workspace の外へ出るときは、fatal にする。
 
@@ -77,6 +99,11 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 - provider の load の途中で Gradle の側に現れた失敗は、原因を特定できない。
   - この失敗は model の要求か接続の失敗として報告し、詳細を raw の例外から推測しない。
 
+### 9. daemon JVM は、`metadata.gradleJavaHome` による明示の override だけを提供する
+
+互換のある JDK を暗黙に自動で探すことはしない。  
+discovery を明示的に保つ方針を守るため。
+
 ## Considered Options
 
 | 選択肢                                                                                                             | 強み                                                                                                                                                                                                                             | 弱み                                                                                                                                              |
@@ -86,6 +113,15 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 | 標準の Tooling API の model だけを使う                                                                             | —                                                                                                                                                                                                                                | project ごとの compile classpath、classes output、language level と preview を、1 つの安定した contract として取るには足りない                    |
 | filesystem の convention（`src/main/java`）を走査する                                                              | —                                                                                                                                                                                                                                | custom の layout と、build が除外した source を誤認する。project の依存と language level を復元できない                                           |
 | 明示の `sourceRoots` だけを提供する                                                                                | 正確                                                                                                                                                                                                                             | multi-project の通常の利用で入力の負担が大きい。build model と設定を二重に管理することになる                                                      |
+| daemon の JVM は、互換のある JDK を自動で探して代わりに使う                                                        | —                                                                                                                                                                                                                                | JVM を暗黙に選ぶことは、利用者が信頼する build logic を利用者の権限で評価するという、discovery を明示的に保つ方針と合わない                       |
+
+### provider が返す項目と、除外の判定
+
+| 選択肢                                                                                       | 強み                                                                                                         | 弱み                                                                                                                          |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| **採用:** project の directory と included build の root の directory を返す                 | model の値から直接、除外を判定して warning を出せる。workspace の外の project で request が fatal にならない | provider と Analyzer の間の model の契約が広がり、互換を保つ範囲が広がる                                                      |
+| 解析の入力の 7 項目だけを返し、source root の realpath から workspace の外にあるかを推測する | provider の契約が小さい                                                                                      | workspace の外の project と、誤って構成された source root を区別できない。included build を知る手段がなく、報告せずに除外する |
+| included build の project も model に入れて解析する                                          | included build の source も自動で解析できる                                                                  | 解析の範囲（root build の project 階層だけ）が変わる。build をまたぐ project の依存の扱いを新たに決める必要がある             |
 
 ## Consequences
 
@@ -100,3 +136,4 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 - 自動 discovery は、Gradle daemon の起動と build の評価の時間、メモリ、副作用を伴う。
 - Tooling API の client、provider の binary、対象の Gradle、daemon JVM の互換の matrix を保守し続ける必要がある。
 - trusted でない build logic を安全に実行する sandbox は提供しない。
+- workspace の外の project の warning は件数だけを持ち、どの build のどの project を外したかを示さない。

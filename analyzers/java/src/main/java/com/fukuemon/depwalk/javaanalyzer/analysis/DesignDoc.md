@@ -132,7 +132,7 @@ solver を経由する合成は、TypeSolver を通らない解決の流れに�
 実環境で最も多い未解決は、「entity 自身のメソッドの中から、自分の class の生成 getter を呼ぶ」形である。  
 そこで、生成 member の宣言そのものを、parse した後の AST へ注入して補う。  
 注入する先は、解析の対象の parse の結果と、solver の内部の parse の結果の両方である。  
-ADR: [framework 由来の暗黙の呼び出しと型伝播救済](../../../../../../../../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
+ADR: [receiver の型は、型根拠を保つ型伝播の救済層で導く](../../../../../../../../../../adr/type-propagation-receiver-rescue.md)
 
 注入の対象と除外は次のとおり。
 
@@ -312,7 +312,7 @@ SAM の arity を推論できない method reference は、救済せず diagnost
 
 型伝播救済層は、「呼び出し元の型が分からないとき」の分類の規則を広げ、solver が失敗したときに receiver の式の型を段階的に導いて、bytecode の救済へつなぐ。  
 導く手段は次の 3 つで、どれも classfile と確定した AST を根拠にし、推測による型付けは行わない。  
-ADR: [framework 由来の暗黙の呼び出しと型伝播救済](../../../../../../../../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
+ADR: [receiver の型は、型根拠を保つ型伝播の救済層で導く](../../../../../../../../../../adr/type-propagation-receiver-rescue.md)
 
 1. **local 変数の宣言と初期化子**: receiver が local 変数（var の宣言を含む）のとき、宣言の型か初期化子の式の解決した型から、receiver の型を導く。
    - 宣言は、規則 1 の initializer と同じく、使う位置から外へスコープを辿って最初に見えるものを採る。
@@ -390,7 +390,7 @@ flowchart TD
 
 framework が実行時に起動する呼び出しを、ソースの上の根拠（アノテーション、型、AST）がある範囲で解決する。  
 解決できないものは diagnostic に残し、`silentOmission == 0` を保つ。  
-ADR: [framework 由来の暗黙の呼び出しと型伝播救済](../../../../../../../../../../adr/implicit-call-resolution-and-type-propagation-rescue.md)
+ADR: [framework 由来の暗黙の呼び出しを、Protocol の schema を変えずに metadata で表す](../../../../../../../../../../adr/framework-implicit-calls-in-metadata.md)
 
 #### entry point の分類
 
@@ -437,7 +437,7 @@ caller は call site を囲むメソッドにし、`provenance` には `spring-e
 - generics を使うイベントの型の突合で、過剰に一致しうる listener（型変数、型引数の付いた parameter）。
   - 突合を raw type の一致で近似するための制約である。
   - 実行時の条件ではないため、`conditional` と `conditionTypes` は付けない。
-  - ADR: [イベントの edge で、generics で過剰に一致しうる listener も曖昧として扱う](../../../../../../../../../../adr/ambiguous-generic-event-listeners.md)
+  - ADR: [framework 由来の暗黙の呼び出しを、Protocol の schema を変えずに metadata で表す](../../../../../../../../../../adr/framework-implicit-calls-in-metadata.md)
 - listener の annotation の `condition`（SpEL）属性を持つ listener と、`@TransactionalEventListener` の transaction phase への依存。
   - broadcast の確定性が成り立たないため実行時の条件として扱い、`conditional: true` と `conditionTypes` を付ける。
 
