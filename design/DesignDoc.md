@@ -124,7 +124,7 @@ Core の `core/internal` の package の間の依存は、次の図のとおり�
 図に出るのは本番のコードの import だけで、テストのコードの import は含まない。  
 再生成して差分が出る状態（図を更新し忘れた状態）は、lefthook の pre-commit と CI が drift として検出する。  
 依存の向きの規則とそのチェックは [context/codebase.md](../context/codebase.md#dependency-rules) にある。  
-ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/layered-architecture-refactor.md)
+ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/core-analyzer-dependency-boundaries.md)
 
 <!-- BEGIN GENERATED: core-depgraph (scripts/depgraph.sh が更新する。手編集しない) -->
 

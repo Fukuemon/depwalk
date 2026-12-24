@@ -18,7 +18,7 @@
 - SootUp の導入と Spring DI の解決を、1 つの feature として段階的に入れた。
   - ADR: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](adopt-sootup-and-spring-di-resolution.md)
 - Core と Java Analyzer の依存境界に関する判断の群を、まとめて記録した。
-  - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](layered-architecture-refactor.md)
+  - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](core-analyzer-dependency-boundaries.md)
 
 前提にする決定は次のとおり。
 

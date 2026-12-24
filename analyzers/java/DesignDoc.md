@@ -200,7 +200,7 @@ flowchart TB
     - facade が自前の型で公開し、他の package から `sootup.*` を import しない。
   - Gradle Tooling API は `discovery` に完全に隔離する。
   - JavaParser と SymbolSolver は、解析エンジンの中核として `analysis` の下では自由に使い、`analysis` の外へは漏らさない。
-  - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../adr/layered-architecture-refactor.md)
+  - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../adr/core-analyzer-dependency-boundaries.md)
 - 依存の境界は ArchUnit の JUnit のテストで機械的にチェックする。
   - import してよい範囲とチェックの実行点は [codebase.md の Dependency Rules](../../context/codebase.md#dependency-rules) にある。
 

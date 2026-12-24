@@ -51,7 +51,7 @@ Core と Analyzer が共有する決まりは、Analyzer Protocol の Design Doc
 Go package や Java の実装 code を共有境界にしない。
 
 package 間の依存方向と、wire 表現をドメイン側へ持ち込まないための隔離規則は、この ADR では定めない。  
-ADR: [フラットな責務名 package 構成を維持したまま、依存境界を ACL と機械のチェックで固定する](layered-architecture-refactor.md)
+ADR: [フラットな責務名 package 構成を維持したまま、依存境界を ACL と機械のチェックで固定する](core-analyzer-dependency-boundaries.md)
 
 ## Considered Options
 

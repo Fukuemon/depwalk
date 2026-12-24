@@ -4,7 +4,7 @@
 
 依存境界の ADR の決定 4 は、Java Analyzer の `analysis` の下を段階ごとの package で作り、実行の順は `analysis/pipeline` だけが知ると決めた。  
 同じ決定は、`javaanalyzer` の直下の `protocol`、`io`、`preflight`、`discovery` をそのままにし、Gradle Tooling API を `discovery` へ完全に隔離するとも決めた。  
-ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](layered-architecture-refactor.md)
+ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](core-analyzer-dependency-boundaries.md)
 
 実装では、実行の順を `Main` と `AnalysisRunner` の 2 つが持つ。
 

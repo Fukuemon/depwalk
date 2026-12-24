@@ -33,7 +33,7 @@ Core を言語非依存に保ち、言語ごとの差を Analyzer の側に閉�
 
 Core の `core/internal` は、責務の名前を付けたフラットな package で作る。  
 層（domain、app、platform）は概念としてだけ持ち、ディレクトリにしない。  
-ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/layered-architecture-refactor.md)
+ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../adr/core-analyzer-dependency-boundaries.md)
 
 - domain: `graph`、`traversal`
 - app: `analyze`。`depwalk analyze` の use case をまとめ、use case が使う port の interface を定義する。
