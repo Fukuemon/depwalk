@@ -2,7 +2,7 @@
 
 ## Context
 
-depwalk は、Java / Spring Boot プロジェクトの変更影響調査に使う caller / callee の関係を静的解析で抽出する。  
+depwalk は Java / Spring Boot プロジェクトの変更影響調査に使う caller / callee の関係を静的解析で抽出する。  
 通常のメソッド呼び出し、型階層、Spring Bean の定義は、ソースや bytecode から候補を導ける。  
 一方、次の仕組みは実行時の状態によって呼び出し先が変わる。
 
@@ -21,12 +21,12 @@ depwalk は、Java / Spring Boot プロジェクトの変更影響調査に使�
 
 - ソース、bytecode、annotation、設定として静的に確認できる情報から候補を導ける場合は、候補 edge と解決根拠を出力する。
 - 一意に確定できない場合は、根拠なく 1 つへ絞らず、候補と未解決理由を `metadata` / `diagnostic` で観測可能にする。
-- 動的機構の存在を検出できる場合は、その事実を diagnostic として残し、edge が何の記録も無く欠落する状態を作らない。
+- 動的機構の存在を検出できる場合は、その事実を diagnostic として残し、edge が何の記録もなく欠落する状態を作らない。
 - 「実際に実行された呼び出し」が必要になった場合は、静的解析の拡張ではなく Runtime Trace feature として別に設計する。
 
 ### 未解決理由の観測粒度
 
-未解決理由は、要因のクラスへ機械的に分類できる粒度まで具体化する。  
+未解決理由は要因のクラスへ機械的に分類できる粒度まで具体化する。  
 具体化した診断の項目、出力先、sanitize の制約は、Java Analyzer の Protocol への写像の Design Doc が持つ。  
 Java Analyzer の Protocol への写像: [DesignDoc.md](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/protocol/DesignDoc.md)
 
@@ -37,10 +37,11 @@ Java Analyzer の Protocol への写像: [DesignDoc.md](../analyzers/java/src/ma
 
 この gate には opt-in の緩和を持たせる。  
 `metadata.allowIncompleteAnalysis` のデフォルトは `false` とする。  
-この値が `true` のとき、primary diagnostic が残っても request を fatal にせず、解決済みの edge と明示除外を含む graph を成功として公開する。  
-残った分は診断としてそのまま見え、`silentOmission == 0` を維持する。  
+この値が `true` のとき、primary diagnostic が残っても request を fatal にせず、解決済みの edge と明示除外を含む Graph を成功として公開する。  
+残った分は診断としてそのまま見え、`silentOmission == 0` が維持される。  
 根拠のない型推測や実行時の観測は一切追加しない。  
-この緩和は未解決を隠して精度を偽装するものではなく、「候補と未解決理由を観測可能にする」方針を fatal ではなく advisory として運用する選択肢である。  
+この緩和は、「候補と未解決理由を観測可能にする」方針を fatal ではなく advisory として運用する選択肢である。  
+未解決を隠して精度を偽装するものではない。  
 緩和時の診断出力と不変条件は、Java Analyzer の解析エンジンの Design Doc が持つ。  
 Java Analyzer の解析エンジン: [DesignDoc.md](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md)
 
