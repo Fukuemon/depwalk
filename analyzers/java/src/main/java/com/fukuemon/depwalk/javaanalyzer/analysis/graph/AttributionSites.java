@@ -63,8 +63,13 @@ final class AttributionSites {
             if (resolved.isStatic() && !declaringTypeInEnclosingHierarchy(enclosingTypeNode, resolved.declaringType())) {
                 return declaringSite;
             }
+            // JavaParser は enum 定数の本体でも囲む enum として解決するため、解決に成功した経路の
+            // 無修飾呼び出しも this を付けた呼び出しと揃えて囲む enum を receiver にする。
+            Node receiverTypeNode = enclosingTypeNode instanceof EnumConstantDeclaration constant
+                    ? constant.getParentNode().orElse(enclosingTypeNode)
+                    : enclosingTypeNode;
             return new TypeSite(
-                    BinaryNames.forTypeLikeNode(enclosingTypeNode), SourceLocations.filePathOf(enclosingTypeNode));
+                    BinaryNames.forTypeLikeNode(receiverTypeNode), SourceLocations.filePathOf(receiverTypeNode));
         }
         return typeSiteOfExpression(mce.getScope().get());
     }

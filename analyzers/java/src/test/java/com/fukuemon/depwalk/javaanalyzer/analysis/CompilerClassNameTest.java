@@ -486,6 +486,67 @@ class CompilerClassNameTest {
     }
 
     @Test
+    @DisplayName("外部 interface の default メソッドを定数の本体から this なしの f() で呼ぶとき、宣言順によらず E への引き上げと位置のある E$1 の候補が出る")
+    void unqualifiedCallToExternalDefaultMethodPreservesOverrideLocationAndCandidate(
+            @TempDir Path temp) throws Exception {
+        Path apiJar = buildExternalApiJar(temp);
+        assertExternalDefaultMethodResult(temp.resolve("run-first"), apiJar, """
+                package com.example;
+                public enum E implements api.I {
+                    A {
+                        void run() { f(); }
+                        public void f() {}
+                    }
+                }
+                """);
+        assertExternalDefaultMethodResult(temp.resolve("override-first"), apiJar, """
+                package com.example;
+                public enum E implements api.I {
+                    A {
+                        public void f() {}
+                        void run() { f(); }
+                    }
+                }
+                """);
+    }
+
+    @Test
+    @DisplayName("本体に宣言が無い定数から外部 interface の default メソッドを this なしで呼ぶとき、this.f() と同じく E へ帰属する")
+    void unqualifiedCallToExternalDefaultMethodWithoutOverrideAttributesToEnum(
+            @TempDir Path temp) throws Exception {
+        Path apiJar = buildExternalApiJar(temp);
+        String source = """
+                package com.example;
+                public enum E implements api.I {
+                    A {
+                        void run() {
+                            f();
+                            this.f();
+                        }
+                    }
+                }
+                """;
+        Path workspace = temp.resolve("workspace");
+        Path classes = temp.resolve("classes");
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(apiJar),
+                Map.of("com/example/E.java", source));
+        Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata(apiJar.toString(), classes.toString());
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        long liftedEdgesToEnum = ran.byType("callEdge").stream()
+                .filter(edge -> "java:com.example.E$1#run()".equals(edge.get("callerMethodId"))
+                        && "java:com.example.E#f()".equals(edge.get("calleeMethodId")))
+                .count();
+        assertEquals(2, liftedEdgesToEnum, () -> ran.byType("callEdge").toString());
+        assertTrue(ran.byType("methodSymbol").stream()
+                        .noneMatch(sym -> "java:com.example.E$1#f()".equals(sym.get("methodId"))),
+                () -> ran.byType("methodSymbol").toString());
+    }
+
+    @Test
     @DisplayName("定数の本体の this::f を local 実行と引数渡しに使うとき、viaMethodReference と viaCallableInvocation の edge が出る")
     void explicitThisMethodReferenceProducesMethodReferenceAndCallableInvocationEdges(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {

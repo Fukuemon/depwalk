@@ -306,7 +306,7 @@ method reference では edge に `viaMethodReference: true` も付ける。
 
 enum の定数の本体にある修飾のない `this`（括弧で囲んだ式を含む）は、JavaParser の解決が失敗した後の救済と型の復元に限り、囲む enum ではなく定数の匿名クラスとして扱う。  
 `this` の呼び出し、`this::method`、`this.field` を対象にし、`E.this` と入れ子の匿名クラスやローカルクラスの `this` は対象外にする。  
-JavaParser の解決に成功したときは、`this` を付けない呼び出しと同じく JavaParser の結果をそのまま使う。  
+JavaParser の解決に成功したときは、`this` の有無にかかわらず、囲む enum を receiver の型にして JavaParser の結果をそのまま使う。  
 そのため、定数の本体が enum にある同じ名前の method か field を引数の型や field の型を変えて宣言している場合、`this` の有無にかかわらず enum の側に結び付くことがある（制約）。
 
 名前付きのクラスの救済は変えない。  
