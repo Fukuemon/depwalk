@@ -106,6 +106,16 @@ public final class AnalysisRunner {
             String callSiteSummary) {
     }
 
+    @FunctionalInterface
+    interface HintDiagnoser {
+        List<String> diagnose(
+                Path workspaceRoot,
+                List<SourceSetAnalysisContext> contexts,
+                ContextScope.Scope scope,
+                Map<String, Set<String>> reachableDependencies,
+                boolean discovered);
+    }
+
     /**
      * 解析要求を実行し、method symbol、call edge、diagnostic を writer へ出力する。
      *
@@ -119,16 +129,6 @@ public final class AnalysisRunner {
      *     全救済後も primary diagnostic として残る in-scope call site か、resolve できない宣言か、
      *     Spring DI の索引を見送った file があった場合 (完全性 gate)
      */
-    @FunctionalInterface
-    interface HintDiagnoser {
-        List<String> diagnose(
-                Path workspaceRoot,
-                List<SourceSetAnalysisContext> contexts,
-                ContextScope.Scope scope,
-                Map<String, Set<String>> reachableDependencies,
-                boolean discovered);
-    }
-
     public static RunStats run(
             AnalysisRequest request,
             AnalysisContextFactory.Result contextResult,
