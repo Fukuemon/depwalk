@@ -147,13 +147,20 @@ public final class BinaryNames {
      * method を宣言する型の binary name を返す。
      *
      * <p>シンボルソルバは、enum の定数の本体にある method の宣言型を enum 自身として返すため、
-     * AST から定数を辿る。
+     * AST から定数を辿る。修飾式付き匿名クラスの本体にある method では {@code declaringType()} が
+     * JavaParser 内部で {@link StackOverflowError} を起こすため、匿名クラス直下の method も
+     * AST から匿名クラスを辿る。
      */
     public static String declaringTypeOf(ResolvedMethodDeclaration method) {
         Node ast = method.toAst().orElse(null);
-        if (ast instanceof MethodDeclaration declaration
-                && declaration.getParentNode().orElse(null) instanceof EnumConstantDeclaration constant) {
-            return forTypeLikeNode(constant);
+        if (ast instanceof MethodDeclaration declaration) {
+            Node parent = declaration.getParentNode().orElse(null);
+            if (parent instanceof EnumConstantDeclaration constant) {
+                return forTypeLikeNode(constant);
+            }
+            if (parent instanceof ObjectCreationExpr creation && creation.getAnonymousClassBody().isPresent()) {
+                return forTypeLikeNode(creation);
+            }
         }
         return forResolvedDeclaration(method.declaringType());
     }

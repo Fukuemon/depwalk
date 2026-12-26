@@ -121,7 +121,8 @@ final class MethodReferenceResolver {
             ResolutionFailures.rethrowUnlessIsolable(e);
             recorder.recordResolutionFailure(
                     mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
-                    unresolvedCallClassifier.classifyMethodReference(mre, () -> inferFunctionalInterfaceArity(mre)),
+                    unresolvedCallClassifier.classifyMethodReference(
+                            mre, () -> inferFunctionalInterfaceArity(mre), e instanceof StackOverflowError),
                     new PendingDiagnostic(
                             "unresolved-method-reference", mre.getIdentifier(),
                             () -> diagnostics.metadataOf(

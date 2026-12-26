@@ -48,4 +48,28 @@ class ResolutionFailuresTest {
         assertThrows(StackOverflowError.class, () -> ResolutionFailures.rethrowUnlessIsolable((Throwable) error));
         assertThrows(StackOverflowError.class, () -> ResolutionFailures.rethrowIfUnisolableStackOverflow(error));
     }
+
+    @Test
+    @DisplayName("スタックトレースが空の StackOverflowError のとき、隔離せず再送出する")
+    void emptyStackTraceStackOverflowIsRethrown() {
+        StackOverflowError error = new StackOverflowError();
+        error.setStackTrace(new StackTraceElement[0]);
+
+        assertThrows(StackOverflowError.class, () -> ResolutionFailures.rethrowUnlessIsolable((Throwable) error));
+        assertThrows(StackOverflowError.class, () -> ResolutionFailures.rethrowIfUnisolableStackOverflow(error));
+    }
+
+    @Test
+    @DisplayName("JDK のフレームだけの StackOverflowError のとき、隔離せず再送出する")
+    void jdkOnlyStackTraceStackOverflowIsRethrown() {
+        StackOverflowError error = new StackOverflowError();
+        error.setStackTrace(new StackTraceElement[] {
+            new StackTraceElement("java.util.UUID", "randomUUID", "UUID.java", 151),
+            new StackTraceElement("sun.security.provider.NativePRNG", "engineNextBytes", "NativePRNG.java", 530),
+            new StackTraceElement("jdk.internal.misc.Unsafe", "allocateInstance", "Unsafe.java", 100)
+        });
+
+        assertThrows(StackOverflowError.class, () -> ResolutionFailures.rethrowUnlessIsolable((Throwable) error));
+        assertThrows(StackOverflowError.class, () -> ResolutionFailures.rethrowIfUnisolableStackOverflow(error));
+    }
 }

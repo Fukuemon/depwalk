@@ -43,8 +43,8 @@ final class UnresolvedCallClassifier {
         this.bytecodeRescue = bytecodeRescue;
     }
 
-    Classification classifyMethodCall(MethodCallExpr mce, Node enclosingTypeNode) {
-        BytecodeRescue.Rescue rescue = bytecodeRescue.methodRescue(mce, enclosingTypeNode);
+    Classification classifyMethodCall(MethodCallExpr mce, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
+        BytecodeRescue.Rescue rescue = bytecodeRescue.methodRescue(mce, enclosingTypeNode, verifySupertypeOverloads);
         if (rescue != null) {
             return new Rescued(rescue);
         }
@@ -65,7 +65,8 @@ final class UnresolvedCallClassifier {
                 if (bytecodeRescue.isOutsideScope(forwardOwner)) {
                     return EXTERNAL;
                 }
-                BytecodeRescue.Rescue forwardRescue = bytecodeRescue.methodRescueWithOwner(mce, forwardOwner);
+                BytecodeRescue.Rescue forwardRescue =
+                        bytecodeRescue.methodRescueWithOwner(mce, forwardOwner, verifySupertypeOverloads);
                 if (forwardRescue != null) {
                     return new Rescued(forwardRescue);
                 }
@@ -103,8 +104,9 @@ final class UnresolvedCallClassifier {
     /**
      * @param samArity 参照先の functional interface の SAM の引数の数。救済の候補を選ぶときだけ評価する
      */
-    Classification classifyMethodReference(MethodReferenceExpr mre, IntSupplier samArity) {
-        BytecodeRescue.Rescue rescue = bytecodeRescue.methodReferenceRescue(mre, samArity);
+    Classification classifyMethodReference(
+            MethodReferenceExpr mre, IntSupplier samArity, boolean verifySupertypeOverloads) {
+        BytecodeRescue.Rescue rescue = bytecodeRescue.methodReferenceRescue(mre, samArity, verifySupertypeOverloads);
         if (rescue != null) {
             return new Rescued(rescue);
         }

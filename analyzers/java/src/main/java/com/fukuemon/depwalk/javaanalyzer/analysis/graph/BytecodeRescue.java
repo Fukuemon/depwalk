@@ -138,24 +138,34 @@ final class BytecodeRescue {
     /**
      * 解決失敗した method call を、scope 内 source type の到達可能な project
      * bytecode の一意 member へ generator 非依存で救済する。
+     *
+     * @param verifySupertypeOverloads true のとき、owner の継承階層に同名・同引数数 (または可変長) の
+     *     別型 overload があれば救済しない (StackOverflowError 隔離後の source 宣言呼び出しで
+     *     継承メソッドとの取り違えを防ぐ)
      */
-    Rescue methodRescue(MethodCallExpr mce, Node enclosingTypeNode) {
+    Rescue methodRescue(MethodCallExpr mce, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
         String ownerBinaryName = bytecodeRescueOwner(mce, enclosingTypeNode);
-        return ownerBinaryName != null ? methodRescueWithOwner(mce, ownerBinaryName) : null;
+        return ownerBinaryName != null
+                ? methodRescueWithOwner(mce, ownerBinaryName, verifySupertypeOverloads)
+                : null;
     }
 
     /**
      * 確定済み owner を使う method call の bytecode 救済。receiver の静的型を owner とする
      * 通常経路 ({@link #methodRescue}) と、chain 前進解決で復元した owner を使う経路の共通実体。
      */
-    Rescue methodRescueWithOwner(MethodCallExpr mce, String ownerBinaryName) {
+    Rescue methodRescueWithOwner(MethodCallExpr mce, String ownerBinaryName, boolean verifySupertypeOverloads) {
         WorkspaceSourceDeclarationIndex.TypeLocation owner = reachableOwners.find(ownerBinaryName).orElse(null);
         if (owner == null) {
             return null;
         }
-        var candidate = uniqueRescuableMethod(ownerBinaryName, mce.getNameAsString(), mce.getArguments().size())
+        int arity = mce.getArguments().size();
+        var candidate = uniqueRescuableMethod(ownerBinaryName, mce.getNameAsString(), arity)
                 .orElse(null);
         if (candidate == null) {
+            return null;
+        }
+        if (verifySupertypeOverloads && sootUpIndex.hasRivalOverloadInHierarchy(ownerBinaryName, candidate, arity)) {
             return null;
         }
         // 型名 scope の static call を instance member で救済しない (偽 edge 防止)。
@@ -204,7 +214,7 @@ final class BytecodeRescue {
      * @param samArity 参照先 functional interface の SAM 引数数。owner の到達可能性を
      *     確認できた場合のみ評価する
      */
-    Rescue methodReferenceRescue(MethodReferenceExpr mre, IntSupplier samArity) {
+    Rescue methodReferenceRescue(MethodReferenceExpr mre, IntSupplier samArity, boolean verifySupertypeOverloads) {
         String ownerBinaryName = methodReferenceOwner(mre);
         if (ownerBinaryName == null) {
             return null;
@@ -215,7 +225,7 @@ final class BytecodeRescue {
         }
         boolean typeNameScope = mre.getScope() instanceof TypeExpr;
         var candidate = selectMethodReferenceCandidate(
-                ownerBinaryName, mre.getIdentifier(), typeNameScope, samArity.getAsInt());
+                ownerBinaryName, mre.getIdentifier(), typeNameScope, samArity.getAsInt(), verifySupertypeOverloads);
         if (candidate == null) {
             return null;
         }
@@ -237,26 +247,36 @@ final class BytecodeRescue {
      * 一意の根拠にできないため、曖昧として diagnostic に残す。
      */
     private SootUpTypeHierarchyIndex.MethodCandidate selectMethodReferenceCandidate(
-            String ownerBinaryName, String methodName, boolean typeNameScope, int samArity) {
+            String ownerBinaryName,
+            String methodName,
+            boolean typeNameScope,
+            int samArity,
+            boolean verifySupertypeOverloads) {
         if (samArity < 0) {
             return null;
         }
         if (typeNameScope) {
-            var staticCandidate = uniqueMethodByArityAndStatic(ownerBinaryName, methodName, samArity, true);
+            var staticCandidate = uniqueMethodByArityAndStatic(
+                    ownerBinaryName, methodName, samArity, true, verifySupertypeOverloads);
             var instanceCandidate = samArity >= 1
-                    ? uniqueMethodByArityAndStatic(ownerBinaryName, methodName, samArity - 1, false)
+                    ? uniqueMethodByArityAndStatic(
+                            ownerBinaryName, methodName, samArity - 1, false, verifySupertypeOverloads)
                     : null;
             if (staticCandidate != null && instanceCandidate != null) {
                 return null;
             }
             return staticCandidate != null ? staticCandidate : instanceCandidate;
         }
-        return uniqueMethodByArityAndStatic(ownerBinaryName, methodName, samArity, false);
+        return uniqueMethodByArityAndStatic(ownerBinaryName, methodName, samArity, false, verifySupertypeOverloads);
     }
 
     /** 名前・arity・static 性が一致する owner classfile 上の一意 member。 */
     private SootUpTypeHierarchyIndex.MethodCandidate uniqueMethodByArityAndStatic(
-            String ownerBinaryName, String methodName, int arity, boolean wantStatic) {
+            String ownerBinaryName,
+            String methodName,
+            int arity,
+            boolean wantStatic,
+            boolean verifySupertypeOverloads) {
         var matches = bytecodeIndex.declaredCallableMethods(ownerBinaryName).stream()
                 .filter(method -> method.methodName().equals(methodName))
                 .filter(method -> method.parameterTypes().size() == arity)
@@ -266,7 +286,13 @@ final class BytecodeRescue {
             return null;
         }
         SootUpTypeHierarchyIndex.MethodCandidate candidate = matches.get(0);
-        return isRescuableMethodCandidate(ownerBinaryName, candidate) ? candidate : null;
+        if (!isRescuableMethodCandidate(ownerBinaryName, candidate)) {
+            return null;
+        }
+        if (verifySupertypeOverloads && sootUpIndex.hasRivalOverloadInHierarchy(ownerBinaryName, candidate, arity)) {
+            return null;
+        }
+        return candidate;
     }
 
     /**

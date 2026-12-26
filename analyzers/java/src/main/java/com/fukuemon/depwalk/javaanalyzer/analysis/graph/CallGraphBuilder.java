@@ -389,7 +389,8 @@ public final class CallGraphBuilder {
             ResolutionFailures.rethrowUnlessIsolable(e);
             recordResolutionFailure(
                     mce, CallSiteId.CallKind.METHOD_CALL, ctx,
-                    unresolvedCallClassifier.classifyMethodCall(mce, ctx.enclosingTypeNode()),
+                    unresolvedCallClassifier.classifyMethodCall(
+                            mce, ctx.enclosingTypeNode(), e instanceof StackOverflowError),
                     new PendingDiagnostic(
                             "unresolved-method-call", mce.getNameAsString(),
                             () -> diagnostics.metadataOf(
