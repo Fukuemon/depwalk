@@ -16,7 +16,7 @@ func (consoleFormatter) Format(w io.Writer, view View) error {
 	if err := writeConsoleTree(w, view); err != nil {
 		return err
 	}
-	return writeOmissionNotice(w, view.Omissions)
+	return writeOmissionNotice(w, view.Omissions, omissionMoreHintQuery)
 }
 
 func writeConsoleTree(w io.Writer, view View) error {

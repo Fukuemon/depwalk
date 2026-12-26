@@ -202,7 +202,9 @@ func runAnalyze(cmd *cobra.Command, input analyzeInput) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "diagnostic [%s] %s: %s\n", diagnostic.Severity, diagnostic.Code, diagnostic.Message)
 	}
 	if input.options.Method == "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "analyzed %d method(s), %d call edge(s)\n", result.MethodCount, result.CallEdgeCount)
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "analyzed %d method(s), %d call edge(s)\n", result.MethodCount, result.CallEdgeCount); err != nil {
+			return fmt.Errorf("write summary: %w", err)
+		}
 		if err := output.WriteOmissionNotice(cmd.OutOrStdout(), omissionsOf(result.Diagnostics)); err != nil {
 			return fmt.Errorf("write omission notice: %w", err)
 		}

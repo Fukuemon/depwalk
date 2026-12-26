@@ -636,6 +636,11 @@ func TestFakeAnalyzerHelperProcess(t *testing.T) {
 			`{"schemaVersion":"1","recordType":"diagnostic","severity":"warning","code":"OPAQUE","message":"lost","sourceLocation":{"path":"src/A.java","startLine":12},"omission":"call"}` + "\n" +
 			diagnosticJSONL())
 		os.Exit(0)
+	case "omissions-multiple":
+		fmt.Print(methodSymbolWithSignatureJSONL("opaque-target", "com.example.Service.find", "com.example.Service#find()") +
+			`{"schemaVersion":"1","recordType":"diagnostic","severity":"warning","code":"OPAQUE","message":"lost2","sourceLocation":{"path":"src/B.java","startLine":20},"omission":"call"}` + "\n" +
+			`{"schemaVersion":"1","recordType":"diagnostic","severity":"warning","code":"OPAQUE","message":"lost1","sourceLocation":{"path":"src/A.java","startLine":12},"omission":"call"}` + "\n")
+		os.Exit(0)
 	case "analyzer-error":
 		fmt.Print(`{"schemaVersion":"1","recordType":"error","code":"JAVA_FATAL","message":"boom"}` + "\n")
 		os.Exit(1)

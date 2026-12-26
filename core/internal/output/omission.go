@@ -19,46 +19,70 @@ type Omission struct {
 	Location *graph.SourceLocation
 }
 
-const omissionKindCall = "call"
+const (
+	omissionKindCall        = "call"
+	omissionMoreHintQuery   = "全件は --format json"
+	omissionMoreHintSummary = "全件は --method と --format json を指定"
+)
 
-// sortedOmissions は path、行、種類の順に並べた copy を返す。位置の無い項目は先頭になる。
+// sortedOmissions は path、開始行、種類の順に並べた copy を返す。位置の無い項目は先頭になる。
 func sortedOmissions(omissions []Omission) []Omission {
 	sorted := slices.Clone(omissions)
 	slices.SortStableFunc(sorted, func(a, b Omission) int {
-		aPath, aLine, aColumn := omissionPosition(a)
-		bPath, bLine, bColumn := omissionPosition(b)
+		aPos := omissionPositionOf(a)
+		bPos := omissionPositionOf(b)
 		return cmp.Or(
-			cmp.Compare(aPath, bPath),
-			cmp.Compare(aLine, bLine),
+			cmp.Compare(aPos.path, bPos.path),
+			cmp.Compare(aPos.startLine, bPos.startLine),
 			cmp.Compare(a.Kind, b.Kind),
-			cmp.Compare(aColumn, bColumn),
+			cmp.Compare(aPos.startColumn, bPos.startColumn),
 			cmp.Compare(a.RelatedMethodID, b.RelatedMethodID),
 			cmp.Compare(a.Message, b.Message),
+			cmp.Compare(aPos.endLine, bPos.endLine),
+			cmp.Compare(aPos.endColumn, bPos.endColumn),
 		)
 	})
 	return sorted
 }
 
-func omissionPosition(omission Omission) (path string, line, column int) {
-	if omission.Location == nil {
-		return "", 0, 0
-	}
-	if omission.Location.StartColumn != nil {
-		column = *omission.Location.StartColumn
-	}
-	return omission.Location.Path, omission.Location.StartLine, column
+type omissionPosition struct {
+	path        string
+	startLine   int
+	startColumn int
+	endLine     int
+	endColumn   int
 }
 
-// WriteOmissionNotice は抜けの件数と、位置を持つ最初の 1 件の場所を人が読む形で
-// 書き出す。抜けが無ければ何も書かない。
+func omissionPositionOf(omission Omission) omissionPosition {
+	if omission.Location == nil {
+		return omissionPosition{}
+	}
+	pos := omissionPosition{
+		path:      omission.Location.Path,
+		startLine: omission.Location.StartLine,
+	}
+	if omission.Location.StartColumn != nil {
+		pos.startColumn = *omission.Location.StartColumn
+	}
+	if omission.Location.EndLine != nil {
+		pos.endLine = *omission.Location.EndLine
+	}
+	if omission.Location.EndColumn != nil {
+		pos.endColumn = *omission.Location.EndColumn
+	}
+	return pos
+}
+
+// WriteOmissionNotice は --method を省いた実行の要約向けに、抜けの件数と位置を持つ
+// 最初の 1 件の場所を人が読む形で書き出す。抜けが無ければ何も書かない。
 func WriteOmissionNotice(w io.Writer, omissions []Omission) error {
 	if len(omissions) == 0 {
 		return nil
 	}
-	return writeOmissionNotice(w, sortedOmissions(omissions))
+	return writeOmissionNotice(w, sortedOmissions(omissions), omissionMoreHintSummary)
 }
 
-func writeOmissionNotice(w io.Writer, sorted []Omission) error {
+func writeOmissionNotice(w io.Writer, sorted []Omission, moreHint string) error {
 	if len(sorted) == 0 {
 		return nil
 	}
@@ -80,6 +104,6 @@ func writeOmissionNotice(w io.Writer, sorted []Omission) error {
 	if len(sorted) == 1 {
 		return nil
 	}
-	_, err := fmt.Fprintf(w, "  ほか %d 件（全件は --format json）\n", len(sorted)-1)
+	_, err := fmt.Fprintf(w, "  ほか %d 件（%s）\n", len(sorted)-1, moreHint)
 	return err
 }
