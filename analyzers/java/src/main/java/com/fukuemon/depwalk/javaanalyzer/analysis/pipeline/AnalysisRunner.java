@@ -15,6 +15,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.AnalysisGapLedger
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteOutcomeLedger;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteId;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisException;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisHints;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory;
@@ -297,7 +298,14 @@ public final class AnalysisRunner {
             long sootUpUnavailableContexts = contexts.stream()
                     .filter(SourceSetAnalysisContext::sootUpUnavailable)
                     .count();
-            throw incompleteAnalysis(primary, gaps, sootUpUnavailableContexts);
+            IncompleteAnalysisException failure = incompleteAnalysis(primary, gaps, sootUpUnavailableContexts);
+            List<String> hints = IncompleteAnalysisHints.diagnose(
+                    workspaceRoot,
+                    contexts,
+                    scope,
+                    reachableDependencies,
+                    request.sourceRoots() == null);
+            throw failure.withHints(hints);
         }
         // allowIncompleteAnalysis=true: primary diagnostic が残っても
         // request を fatal にせず success として完了する。解決済み edge / 明示除外は
