@@ -322,6 +322,29 @@ class IncompleteAnalysisTest {
     }
 
     @Test
+    @DisplayName("複数の constructor の先頭が解決できず後ろに解決できる constructor があるとき、relatedMethodId には実在の ID が残る")
+    void firstResolvedCallerIdIsUsedWhenLeadingConstructorIsUnresolvable() throws Exception {
+        write("com/example/MixedConstructors.java", """
+                package com.example;
+                public class MixedConstructors {
+                    Object value = MissingOne.go();
+                    MixedConstructors(Missing param) {}
+                    MixedConstructors(int size) {}
+                }
+                """);
+
+        AnalysisTestSupport.Ran ran = runAllowingIncomplete();
+
+        assertEquals(0, ran.exitCode(), ran.stderr());
+        List<Map<String, Object>> callOmissions = ran.byType("diagnostic").stream()
+                .filter(d -> "call".equals(d.get("omission")))
+                .toList();
+        assertEquals(1, callOmissions.size(), () -> "expected 1 call omission: " + ran.byType("diagnostic"));
+        assertEquals("java:com.example.MixedConstructors#<init>(int)", callOmissions.get(0).get("relatedMethodId"),
+                () -> "expected the resolved constructor id as relatedMethodId: " + callOmissions.get(0));
+    }
+
+    @Test
     @DisplayName("複数の constructor が呼び出し元になる呼び出しは、明細が呼び出し元ごとでも、件数は箇所の数にする")
     void fieldInitializerCallIsCountedOncePerPlace() throws Exception {
         write("com/example/F.java", """
