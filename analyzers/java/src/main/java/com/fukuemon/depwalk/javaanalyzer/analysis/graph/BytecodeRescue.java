@@ -180,8 +180,8 @@ final class BytecodeRescue {
         }
         try {
             if (scope instanceof NameExpr nameExpr) {
-                nameExpr.resolve();
-                return false;
+                // NameExpr#resolve() は型名にも ResolvedTypeDeclaration を返すため、値宣言かどうかで判定する。
+                return !(nameExpr.resolve() instanceof ResolvedValueDeclaration);
             }
             if (scope instanceof FieldAccessExpr fieldAccess) {
                 fieldAccess.resolve();
@@ -407,7 +407,9 @@ final class BytecodeRescue {
             // var の変数や、解決に失敗した chain を代入した変数は、変数の型を取れない。
             // 型を推測せず、initializer の式を classfile の根拠で前進解決する。
             try {
-                ResolvedValueDeclaration value = nameExpr.resolve();
+                if (!(nameExpr.resolve() instanceof ResolvedValueDeclaration value)) {
+                    return null;
+                }
                 Node ast = value.toAst().orElse(null);
                 if (ast instanceof VariableDeclarator declarator) {
                     Expression initializer = declarator.getInitializer().orElse(null);
@@ -625,7 +627,9 @@ final class BytecodeRescue {
     /** NameExpr の宣言 (resolve か、使う位置から見える local の宣言) の initializer。 */
     private static Expression declaredInitializerOf(NameExpr nameExpr) {
         try {
-            ResolvedValueDeclaration value = nameExpr.resolve();
+            if (!(nameExpr.resolve() instanceof ResolvedValueDeclaration value)) {
+                return null;
+            }
             Node ast = value.toAst().orElse(null);
             if (ast instanceof VariableDeclarator declarator) {
                 return declarator.getInitializer().orElse(null);
