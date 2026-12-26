@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.spring.SpringDiIndex;
 
@@ -57,7 +58,8 @@ final class SpringInjectionMatcher {
                     return null;
                 }
                 declaration = value;
-            } catch (RuntimeException | LinkageError ignored) {
+            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
                 return null;
             }
             if (!declaration.isField() && !declaration.isParameter()) {
@@ -78,7 +80,8 @@ final class SpringInjectionMatcher {
         if (declaration == null) {
             try {
                 declaration = ((FieldAccessExpr) scope).resolve();
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return null;
             }
         }

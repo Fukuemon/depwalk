@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.spring;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -76,7 +77,8 @@ public final class EventListenerIndex {
                                 List.of(eventType),
                                 List.copyOf(conditions),
                                 rawApproximation));
-            } catch (RuntimeException | LinkageError ignored) {
+            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
                 // 解決できない listener はここで診断せず索引から漏らす。listener 宣言
                 // 自身の解決失敗は second pass の通常診断 (JAVA_UNRESOLVED_SYMBOL)
                 // として現れる (JAVA_EVENT_UNRESOLVED は publish 引数型の解決失敗専用)。

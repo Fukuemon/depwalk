@@ -8,6 +8,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteInventory
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.InjectedDeclarations;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteOutcomeLedger;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResult;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
@@ -323,7 +324,8 @@ public final class CallGraphBuilder {
         MethodSymbol symbol;
         try {
             symbol = symbolFactory.get();
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             reportUnresolvedDeclaration(node, declarationName, failureMessage, e);
             recurseChildren(node, ctx.withCaller(List.of(fallbackCallerId.get())));
             return;
@@ -379,15 +381,32 @@ public final class CallGraphBuilder {
         // ledger の外で emit される。
         eventEdges.emit(mce, ctx);
         ResolvedMethodDeclaration resolved;
+        SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly;
+        TypeSite receiverSite = null;
+        AttributionResult attribution = null;
+        MethodSymbol calleeSymbol = null;
+        String dispatch = null;
         try {
             resolved = mce.resolve();
-        } catch (RuntimeException e) {
-            // resolve に失敗した call は callable invocation 追跡の対象外
+            bytecodeOnly = BytecodeOnlyDeclarations.methodCandidate(resolved);
+            if (bytecodeOnly == null) {
+                TypeSite declaringSite = AttributionSites.typeSiteOf(resolved.declaringType());
+                receiverSite =
+                        AttributionSites.receiverSiteOf(mce, ctx.enclosingTypeNode(), resolved, declaringSite);
+                attribution = attributionResolver.resolveMethod(declaringSite, receiverSite);
+                if (!attribution.isOmitted()) {
+                    calleeSymbol = methodSymbols.buildMethodSymbol(attribution, resolved);
+                    dispatch = AttributionSites.dispatchOf(resolved);
+                }
+            }
+        } catch (RuntimeException | StackOverflowError e) {
+            // resolve やシンボル構築に失敗した call は callable invocation 追跡の対象外
             // (CallableInvocationEdgeEmitter は解決済み宣言を前提とする)。
             ResolutionFailures.rethrowUnlessIsolable(e);
             recordResolutionFailure(
                     mce, CallSiteId.CallKind.METHOD_CALL, ctx,
-                    unresolvedCallClassifier.classifyMethodCall(mce, ctx.enclosingTypeNode()),
+                    unresolvedCallClassifier.classifyMethodCall(
+                            mce, ctx.enclosingTypeNode(), e instanceof StackOverflowError),
                     new PendingDiagnostic(
                             "unresolved-method-call", mce.getNameAsString(),
                             () -> diagnostics.metadataOf(
@@ -397,7 +416,6 @@ public final class CallGraphBuilder {
         }
         callableInvocations.emit(mce, ctx, resolved);
 
-        SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly = BytecodeOnlyDeclarations.methodCandidate(resolved);
         if (bytecodeOnly != null) {
             // 型名 scope の static call を instance の合成 / 注入 member で解決しない
             // (usage 経路は staticOnly を持たず、JavaParser は AST member の static 性を
@@ -415,18 +433,11 @@ public final class CallGraphBuilder {
                     bytecodeOnly, bytecodeOnly.methodName(), "method");
             return;
         }
-
-        TypeSite declaringSite = AttributionSites.typeSiteOf(resolved.declaringType());
-        TypeSite receiverSite =
-                AttributionSites.receiverSiteOf(mce, ctx.enclosingTypeNode(), resolved, declaringSite);
-        AttributionResult attribution = attributionResolver.resolveMethod(declaringSite, receiverSite);
         if (attribution.isOmitted()) {
             commitExcluded(mce, CallSiteId.CallKind.METHOD_CALL, ctx, attribution);
             return;
         }
 
-        MethodSymbol calleeSymbol = methodSymbols.buildMethodSymbol(attribution, resolved);
-        String dispatch = AttributionSites.dispatchOf(resolved);
         SourceLocation callSite = emitResolvedEdge(
                 mce, CallSiteId.CallKind.METHOD_CALL, ctx, calleeSymbol,
                 CallEdgeMetadata.forCall(dispatch, ctx.viaLambda()));
@@ -440,60 +451,77 @@ public final class CallGraphBuilder {
                 calleeSymbol.methodId());
     }
 
+    private record PreparedConstructorCall(
+            AttributionResult attribution,
+            SootUpTypeHierarchyIndex.MethodCandidate injectedCtor,
+            MethodSymbol calleeSymbol) {
+    }
+
     private void processObjectCreation(ObjectCreationExpr oce, WalkContext ctx) {
-        ResolvedConstructorDeclaration resolved;
+        PreparedConstructorCall prepared;
         try {
-            resolved = oce.resolve();
-        } catch (RuntimeException e) {
+            prepared = prepareConstructorCall(oce.resolve());
+        } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
             recordResolutionFailure(
                     oce, CallSiteId.CallKind.OBJECT_CREATION, ctx,
-                    unresolvedCallClassifier.classifyObjectCreation(oce),
+                    unresolvedCallClassifier.classifyObjectCreation(oce, e instanceof StackOverflowError),
                     new PendingDiagnostic(
                             "unresolved-constructor-call", oce.getTypeAsString(),
                             () -> diagnostics.metadataOf(
                                     UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, oce.getScope().orElse(null), "none")));
             return;
         }
-        emitConstructorCall(resolved, oce, ctx, CallSiteId.CallKind.OBJECT_CREATION);
+        emitConstructorCall(prepared, oce, ctx, CallSiteId.CallKind.OBJECT_CREATION);
     }
 
     private void processExplicitConstructorInvocation(ExplicitConstructorInvocationStmt ecis, WalkContext ctx) {
-        ResolvedConstructorDeclaration resolved;
+        PreparedConstructorCall prepared;
         try {
-            resolved = ecis.resolve();
-        } catch (RuntimeException e) {
+            prepared = prepareConstructorCall(ecis.resolve());
+        } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
             recordResolutionFailure(
                     ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx,
-                    unresolvedCallClassifier.classifyExplicitConstructorInvocation(ecis, ctx.enclosingTypeNode()),
+                    unresolvedCallClassifier.classifyExplicitConstructorInvocation(
+                            ecis, ctx.enclosingTypeNode(), e instanceof StackOverflowError),
                     new PendingDiagnostic(
                             "unresolved-constructor-call", ecis.isThis() ? "this" : "super",
                             () -> diagnostics.metadataOf(
                                     UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, null, ecis.isThis() ? "this" : "super")));
             return;
         }
-        emitConstructorCall(resolved, ecis, ctx, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION);
+        emitConstructorCall(prepared, ecis, ctx, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION);
     }
 
-    private void emitConstructorCall(
-            ResolvedConstructorDeclaration resolved, Node callNode, WalkContext ctx, CallSiteId.CallKind kind) {
+    private PreparedConstructorCall prepareConstructorCall(ResolvedConstructorDeclaration resolved) {
         // 注入 constructor でも attribution (scope 除外の理由分類) は通常経路と同じに
         // 保ち、除外理由が注入の有無で変わらないようにする。
         TypeSite declaringSite = AttributionSites.typeSiteOf(resolved.declaringType());
         AttributionResult attribution = attributionResolver.resolveConstructor(declaringSite);
         if (attribution.isOmitted()) {
-            commitExcluded(callNode, kind, ctx, attribution);
-            return;
+            return new PreparedConstructorCall(attribution, null, null);
         }
         SootUpTypeHierarchyIndex.MethodCandidate injectedCtor = BytecodeOnlyDeclarations.constructorCandidate(resolved);
         if (injectedCtor != null) {
-            emitBytecodeOnlyMember(
-                    callNode, kind, ctx, injectedCtor, MethodIds.CONSTRUCTOR_TOKEN, "constructor");
-            return;
+            return new PreparedConstructorCall(attribution, injectedCtor, null);
         }
         MethodSymbol calleeSymbol = methodSymbols.buildConstructorSymbol(attribution, resolved);
-        emitResolvedEdge(callNode, kind, ctx, calleeSymbol, CallEdgeMetadata.forCall(null, ctx.viaLambda()));
+        return new PreparedConstructorCall(attribution, null, calleeSymbol);
+    }
+
+    private void emitConstructorCall(
+            PreparedConstructorCall prepared, Node callNode, WalkContext ctx, CallSiteId.CallKind kind) {
+        if (prepared.attribution().isOmitted()) {
+            commitExcluded(callNode, kind, ctx, prepared.attribution());
+            return;
+        }
+        if (prepared.injectedCtor() != null) {
+            emitBytecodeOnlyMember(
+                    callNode, kind, ctx, prepared.injectedCtor(), MethodIds.CONSTRUCTOR_TOKEN, "constructor");
+            return;
+        }
+        emitResolvedEdge(callNode, kind, ctx, prepared.calleeSymbol(), CallEdgeMetadata.forCall(null, ctx.viaLambda()));
     }
 
     /** ledger 用の実効 caller (caller 不在の site は <clinit> / placeholder へ帰着)。 */
@@ -787,7 +815,8 @@ public final class CallGraphBuilder {
                 List<String> paramTypes = AttributionSites.paramBinaryNames(cd.resolve());
                 String signature = MethodIds.signature(declaringBinaryName, MethodIds.CONSTRUCTOR_TOKEN, paramTypes);
                 ids.add(MethodIds.methodId(signature));
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 reportUnresolvedDeclaration(
                         cd, cd.getNameAsString(), "failed to resolve constructor declaration: " + cd.getNameAsString(), e);
                 ids.add(CallSiteInventory.CallerIdentities.constructorCallerId(enclosingType, cd, currentPath));

@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.RelativePaths;
@@ -96,7 +97,8 @@ public final class SourceMethodIndex {
                 if (!annotationFqns.isEmpty()) {
                     annotationFqnsByMethodId.putIfAbsent(methodId, annotationFqns);
                 }
-            } catch (RuntimeException | LinkageError ignored) {
+            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
                 // 解決できない宣言は、CallGraphBuilder が second pass で unresolved declaration として診断する。
                 continue;
             }
@@ -156,7 +158,7 @@ public final class SourceMethodIndex {
                     other.getName().equals(resolved.getName())
                             && (other.getNumberOfParams() == parameterTypes.size() || other.hasVariadicParameter())
                             && !AttributionSites.paramBinaryNames(other).equals(parameterTypes));
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
             return true;
         }
