@@ -1,6 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.normalize;
 
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.BodyDeclaration;
@@ -23,9 +24,15 @@ import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclar
 import com.github.javaparser.resolution.types.ResolvedType;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 型名を JVM binary name、generics erasure、配列・varargs の規則で正規化する。
@@ -50,6 +57,14 @@ import java.util.Optional;
  */
 public final class BinaryNames {
 
+    /** CompilationUnit 内の名前付き型 (ローカルクラスを除く) の binary name (package 部を除く)。 */
+    private static final DataKey<Set<String>> RESERVED_NAMES_KEY = new DataKey<>() {
+    };
+
+    /** enclosing class に直接属する匿名クラス・ローカルクラスごとの binary name segment。 */
+    private static final DataKey<IdentityHashMap<Node, String>> CHILD_SEGMENTS_KEY = new DataKey<>() {
+    };
+
     private BinaryNames() {
     }
 
@@ -67,18 +82,35 @@ public final class BinaryNames {
                 .map(pd -> pd.getNameAsString())
                 .orElse("");
 
-        List<String> segments = new ArrayList<>();
+        List<Node> chain = new ArrayList<>();
         Node current = isTypeLike(typeLikeNode) ? typeLikeNode : enclosingClass(typeLikeNode).orElse(null);
         while (current != null) {
-            Optional<Node> enclosing = enclosingClass(current);
-            segments.add(0, segmentOf(current, enclosing.orElse(null)));
-            current = enclosing.orElse(null);
+            chain.add(current);
+            current = enclosingClass(current).orElse(null);
         }
-        if (segments.isEmpty()) {
+        if (chain.isEmpty()) {
             throw new IllegalArgumentException("node is not a type declaration or anonymous class: " + typeLikeNode);
         }
-        String joined = String.join("$", segments);
-        return packageName.isEmpty() ? joined : packageName + "." + joined;
+        Collections.reverse(chain);
+        StringBuilder joined = new StringBuilder();
+        Node enclosing = null;
+        for (Node node : chain) {
+            String segment = segmentOf(node, enclosing, cu, joined.toString());
+            if (!joined.isEmpty()) {
+                joined.append('$');
+            }
+            joined.append(segment);
+            enclosing = node;
+        }
+        return packageName.isEmpty() ? joined.toString() : packageName + "." + joined;
+    }
+
+    /**
+     * node の直近の enclosing class (型宣言、匿名クラス、本体を持つ enum の定数) を返す。
+     * 匿名クラスと enum の定数の引数の中の node は、本体の外にあるため外側の class を返す。
+     */
+    public static Optional<Node> enclosingClassOf(Node node) {
+        return enclosingClass(node);
     }
 
     /** 型宣言、匿名クラス、本体を持つ enum の定数のどれかであるかを返す。 */
@@ -174,44 +206,80 @@ public final class BinaryNames {
     }
 
     /** 型 1 つ分の binary name segment。 */
-    private static String segmentOf(Node typeLikeNode, Node enclosing) {
-        if (typeLikeNode instanceof TypeDeclaration<?> type) {
-            return isLocalClass(type)
-                    ? localOrdinal(type, enclosing) + type.getNameAsString()
-                    : type.getNameAsString();
+    private static String segmentOf(Node typeLikeNode, Node enclosing, CompilationUnit cu, String enclosingPrefix) {
+        if (typeLikeNode instanceof TypeDeclaration<?> type && !isLocalClass(type)) {
+            return type.getNameAsString();
         }
-        return String.valueOf(anonymousOrdinal(typeLikeNode, enclosing));
+        if (enclosing == null) {
+            throw new IllegalStateException("anonymous or local class has no enclosing class: " + typeLikeNode);
+        }
+        String segment = childSegmentsOf(enclosing, cu, enclosingPrefix).get(typeLikeNode);
+        if (segment == null) {
+            throw new IllegalStateException("class not found within its enclosing class: " + typeLikeNode);
+        }
+        return segment;
     }
 
     private static boolean isLocalClass(Node node) {
         return node instanceof ClassOrInterfaceDeclaration cid && cid.isLocalClassDeclaration();
     }
 
-    private static int anonymousOrdinal(Node target, Node enclosing) {
-        int ordinal = 0;
-        for (Node candidate : classesInCompilerOrder(enclosing)) {
+    /**
+     * enclosing class に直接属する匿名クラス・ローカルクラスの segment を 1 回だけ計算し、
+     * AST node 上に {@link IdentityHashMap} として保持する (AST の破棄とともに解放される)。
+     */
+    private static IdentityHashMap<Node, String> childSegmentsOf(
+            Node enclosing, CompilationUnit cu, String enclosingPrefix) {
+        if (enclosing.containsData(CHILD_SEGMENTS_KEY)) {
+            return enclosing.getData(CHILD_SEGMENTS_KEY);
+        }
+        Set<String> reservedNames = reservedNamesIn(cu);
+        List<Node> classes = classesInCompilerOrder(enclosing);
+        IdentityHashMap<Node, String> segments = new IdentityHashMap<>();
+        int anonymousOrdinal = 0;
+        Map<String, Integer> localOrdinals = new HashMap<>();
+        for (Node candidate : classes) {
             if (isAnonymousClass(candidate)) {
-                ordinal++;
-            }
-            if (candidate == target) {
-                return ordinal;
+                do {
+                    anonymousOrdinal++;
+                } while (reservedNames.contains(enclosingPrefix + "$" + anonymousOrdinal));
+                segments.putIfAbsent(candidate, String.valueOf(anonymousOrdinal));
+            } else if (isLocalClass(candidate)) {
+                String name = ((ClassOrInterfaceDeclaration) candidate).getNameAsString();
+                int ordinal = localOrdinals.getOrDefault(name, 0);
+                do {
+                    ordinal++;
+                } while (reservedNames.contains(enclosingPrefix + "$" + ordinal + name));
+                localOrdinals.put(name, ordinal);
+                segments.putIfAbsent(candidate, ordinal + name);
             }
         }
-        throw new IllegalStateException("anonymous class not found within its enclosing class: " + target);
+        enclosing.setData(CHILD_SEGMENTS_KEY, segments);
+        return segments;
     }
 
-    private static int localOrdinal(TypeDeclaration<?> target, Node enclosing) {
-        int ordinal = 0;
-        for (Node candidate : classesInCompilerOrder(enclosing)) {
-            if (isLocalClass(candidate)
-                    && target.getNameAsString().equals(((ClassOrInterfaceDeclaration) candidate).getNameAsString())) {
-                ordinal++;
-            }
-            if (candidate == target) {
-                return ordinal;
+    /** 同じ CompilationUnit にある名前付きの型 (ローカルクラスを除く) の binary name を先に予約する。 */
+    private static Set<String> reservedNamesIn(CompilationUnit cu) {
+        if (cu.containsData(RESERVED_NAMES_KEY)) {
+            return cu.getData(RESERVED_NAMES_KEY);
+        }
+        Set<String> reserved = new HashSet<>();
+        for (TypeDeclaration<?> type : cu.getTypes()) {
+            collectNamedTypes(type, "", reserved);
+        }
+        Set<String> immutable = Set.copyOf(reserved);
+        cu.setData(RESERVED_NAMES_KEY, immutable);
+        return immutable;
+    }
+
+    private static void collectNamedTypes(TypeDeclaration<?> type, String prefix, Set<String> reserved) {
+        String name = prefix.isEmpty() ? type.getNameAsString() : prefix + "$" + type.getNameAsString();
+        reserved.add(name);
+        for (BodyDeclaration<?> member : type.getMembers()) {
+            if (member instanceof TypeDeclaration<?> nested) {
+                collectNamedTypes(nested, name, reserved);
             }
         }
-        throw new IllegalStateException("local class not found within its enclosing class: " + target);
     }
 
     /**
@@ -240,71 +308,73 @@ public final class BinaryNames {
         List<Node> classes = new ArrayList<>();
         if (enclosing instanceof EnumDeclaration enumDeclaration) {
             // JavaParser の子の順は member が定数より先になるため、定数を先に辿る。
-            enumDeclaration.getEntries().forEach(constant -> collect(constant, classes));
+            enumDeclaration.getEntries().forEach(constant -> collect(constant, classes, false));
         }
-        membersOf(enclosing).forEach(member -> collect(member, classes));
+        membersOf(enclosing).forEach(member -> collect(member, classes, false));
         return classes;
     }
 
-    private static void collect(Node node, List<Node> classes) {
+    private static void collect(Node node, List<Node> classes, boolean stripDiamondBody) {
         switch (node) {
             case TypeDeclaration<?> type -> {
                 if (isLocalClass(type)) {
                     classes.add(type);
                 }
             }
-            case MethodCallExpr call -> collectInvocation(call.getArguments(), call.getScope().orElse(null), classes);
+            case MethodCallExpr call -> collectInvocation(
+                    call.getArguments(), call.getScope().orElse(null), classes, stripDiamondBody);
             case ExplicitConstructorInvocationStmt invocation -> collectInvocation(
-                    invocation.getArguments(), invocation.getExpression().orElse(null), classes);
+                    invocation.getArguments(), invocation.getExpression().orElse(null), classes, stripDiamondBody);
             case ObjectCreationExpr creation -> {
-                creation.getScope().ifPresent(scope -> collect(scope, classes));
-                boolean anonymous = creation.getAnonymousClassBody().isPresent();
+                creation.getScope().ifPresent(scope -> collect(scope, classes, stripDiamondBody));
                 boolean diamond = creation.getType().isUsingDiamondOperator();
-                collectImmediate(creation.getArguments(), classes);
+                boolean anonymous = creation.getAnonymousClassBody().isPresent() && !(stripDiamondBody && diamond);
+                collectImmediate(creation.getArguments(), classes, stripDiamondBody);
                 if (anonymous && !diamond) {
                     classes.add(creation);
                 }
-                collectDeferred(creation.getArguments(), classes);
+                collectDeferred(creation.getArguments(), classes, stripDiamondBody);
                 if (anonymous && diamond) {
                     classes.add(creation);
-                    // constraint: javac は diamond の匿名クラスの後で後回しの引数にもう一度型を付け、
-                    // その中の匿名クラスの数だけ番号を飛ばす。
-                    collectDeferred(creation.getArguments(), classes);
+                    // constraint: javac は diamond の匿名クラスの後で後回しの引数に型を付け直す。
+                    // その際、引数の中にある diamond の匿名クラスは本体を外して引数と scope だけを辿る。
+                    collectDeferred(creation.getArguments(), classes, true);
                 }
             }
             case EnumConstantDeclaration constant -> {
-                collectImmediate(constant.getArguments(), classes);
+                collectImmediate(constant.getArguments(), classes, stripDiamondBody);
                 if (hasClassBody(constant)) {
                     classes.add(constant);
                 }
-                collectDeferred(constant.getArguments(), classes);
+                collectDeferred(constant.getArguments(), classes, stripDiamondBody);
             }
             default -> node.getChildNodes().stream()
                     .sorted(Comparator.comparing(
                             (Node child) -> child.getBegin().orElse(null),
                             Comparator.nullsLast(Comparator.naturalOrder())))
-                    .forEach(child -> collect(child, classes));
+                    .forEach(child -> collect(child, classes, stripDiamondBody));
         }
     }
 
-    private static void collectInvocation(NodeList<Expression> arguments, Expression receiver, List<Node> classes) {
-        collectImmediate(arguments, classes);
+    private static void collectInvocation(
+            NodeList<Expression> arguments, Expression receiver, List<Node> classes, boolean stripDiamondBody) {
+        collectImmediate(arguments, classes, stripDiamondBody);
         if (receiver != null) {
-            collect(receiver, classes);
+            collect(receiver, classes, stripDiamondBody);
         }
-        collectDeferred(arguments, classes);
+        collectDeferred(arguments, classes, stripDiamondBody);
     }
 
-    private static void collectImmediate(NodeList<Expression> arguments, List<Node> classes) {
+    private static void collectImmediate(NodeList<Expression> arguments, List<Node> classes, boolean stripDiamondBody) {
         arguments.stream()
                 .filter(argument -> !isDeferredArgument(argument))
-                .forEach(argument -> collect(argument, classes));
+                .forEach(argument -> collect(argument, classes, stripDiamondBody));
     }
 
-    private static void collectDeferred(NodeList<Expression> arguments, List<Node> classes) {
+    private static void collectDeferred(NodeList<Expression> arguments, List<Node> classes, boolean stripDiamondBody) {
         arguments.stream()
                 .filter(BinaryNames::isDeferredArgument)
-                .forEach(argument -> collect(argument, classes));
+                .forEach(argument -> collect(argument, classes, stripDiamondBody));
     }
 
     /** javac が、呼び出し先を選んだ後に型を付ける形の引数かを返す。 */

@@ -180,4 +180,102 @@ class Deferred {
             }
         }
     }
+
+    static class DiamondNested2<T> {
+        DiamondNested2(Object o) {}
+
+        void method() {
+            new DiamondNested2<>(new DiamondNested2<>(null) {
+                private void inner() {}
+            }) {
+                private void outer() {}
+            };
+            new Object() {
+                void tail() {}
+            };
+        }
+    }
+
+    static class DiamondNested2WithDeferred<T> {
+        DiamondNested2WithDeferred(Object o) {}
+
+        void method() {
+            new DiamondNested2WithDeferred<>(id(new Object() {
+                void inner() {}
+            })) {
+                private void outer() {}
+            };
+            new Object() {
+                void tail() {}
+            };
+        }
+    }
+
+    static class DiamondNested3<T> {
+        DiamondNested3(Object o) {}
+
+        void method() {
+            new DiamondNested3<>(new DiamondNested3<>(new DiamondNested3<>(null) {
+                private void level1() {}
+            }) {
+                private void level2() {}
+            }) {
+                private void level3() {}
+            };
+            new Object() {
+                void tail() {}
+            };
+        }
+    }
+
+    static class DiamondNested3WithDeferred<T> {
+        DiamondNested3WithDeferred(Object o) {}
+
+        void method() {
+            new DiamondNested3WithDeferred<>(new DiamondNested3WithDeferred<>(id(new Object() {
+                void inner() {}
+            })) {
+                private void mid() {}
+            }) {
+                private void outer() {}
+            };
+            new Object() {
+                void tail() {}
+            };
+        }
+    }
+}
+
+class CollidedEnum$1 {
+    void namedTop() {}
+}
+
+enum CollidedEnum {
+    A {
+        void constantA() {}
+    }
+}
+
+class CollidedLocal$1Loc {
+    void namedTop() {}
+}
+
+class CollidedLocal {
+    void method() {
+        class Loc {
+            void localMethod() {}
+        }
+    }
+}
+
+class CollidedNested$1$1 {
+    void namedTop() {}
+}
+
+class CollidedNested {
+    Object outer = new Object() {
+        Object inner = new Object() {
+            void nestedMethod() {}
+        };
+    };
 }
