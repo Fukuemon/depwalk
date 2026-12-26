@@ -15,7 +15,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - **併用と解決の順序**: JavaParser の AST 走査と symbol 解決を継続し、JavaParser が呼び出しを解決できないときに既存のバイトコード救済より先に javac の呼び出し先索引を引く。
 - **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
   - `ArchitectureTest`（ArchUnit）で隔離を機械的にチェックする。
-- **対象コード非実行の境界**: javac は常に `-proc:none` で起動し、annotation processor を一切実行しない。
+- **対象コード非実行の境界**: javac は常に `-proc:none` と空ディレクトリの `-processorpath` で起動し、annotation processor と javac plugin を実行しない。
+  - `ForwardingJavaFileManager` の `getClassLoader` でも対象 classpath のクラスローダーを返さず、生成 member スタブ化時の parse でも同じ制約を適用する。
   - 言語レベルは解析 context の設定から `--release` 相当へ写像する。
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member（同名・同引数数の overload を含む）は、自 context と到達可能な依存 context の `classesOutputs` から読む。
   - `.class` から宣言を組み立て、メモリ上の `JavaFileObject` に差し込んで javac に渡す。
@@ -23,7 +24,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - **宣言位置による結び付けと帰属規則の維持**: 呼び出し先が実ソースにあるときは宣言位置で `SourceMethodIndex` と結び付け、`methodId` は `BinaryNames` の規則を維持する。
   - 外部の型を継承する匿名クラスの constructor は親型の constructor を `AttributionResolver` へ通し、edge を出さない規則を維持する。
 - **フォールバックと観測性**: javac が使えない環境（JRE、非対応の言語レベル、実行時の例外）では fatal にせず、`JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して既存の解決で継続する。
-  - 位置が一致しない call site は既存の解決へフォールバックし、stderr の `callSites=` 行に不一致件数を出力する。
+  - `OutOfMemoryError` が実行時の例外に包まれて返った場合は、ラップを外して再送出し Core の heap 不足案内へ届ける。
+  - 位置が一致しない call site は既存の解決へフォールバックし、stderr の `callSites=` 行に不一致件数（利用不可時は `unavailable`）を出力する。
 - **SootUp の範囲**: SootUp は型階層と実装候補の索引のまま変えない。
 
 ## Considered Options
