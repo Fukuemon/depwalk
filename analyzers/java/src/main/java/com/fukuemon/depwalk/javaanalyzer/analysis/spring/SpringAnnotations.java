@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.spring;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.github.javaparser.ast.ImportDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
@@ -156,7 +157,8 @@ final class SpringAnnotations {
     static String fqn(AnnotationExpr annotation) {
         try {
             return annotation.resolve().getQualifiedName();
-        } catch (RuntimeException | LinkageError ignored) {
+        } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
             String writtenName = annotation.getNameAsString();
             if (writtenName.contains(".")) {
                 return writtenName;

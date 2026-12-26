@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
@@ -193,7 +194,8 @@ final class DispatchCandidateEdgeEmitter {
             LinkedHashSet<String> constraints = new LinkedHashSet<>();
             collectReceiverTypeConstraints(receiverType, constraints, new LinkedHashSet<>());
             return constraints.isEmpty() ? List.of(fallback) : List.copyOf(constraints);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return List.of(fallback);
         }
     }

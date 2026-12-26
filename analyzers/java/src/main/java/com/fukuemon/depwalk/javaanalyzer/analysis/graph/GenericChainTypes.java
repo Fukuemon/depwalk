@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.GenericSignatureReader;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
@@ -27,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.BiPredicate;
 
 /**
  * JavaParser の generic 推論が失敗した式の型を、確定した根拠だけで前進導出する。
@@ -92,22 +92,32 @@ final class GenericChainTypes {
             "map", "flatMap", "filter", "peek", "forEach", "forEachOrdered", "anyMatch",
             "allMatch", "noneMatch", "removeIf", "takeWhile", "dropWhile", "ifPresent");
 
+    @FunctionalInterface
+    interface CandidateFilter {
+        boolean test(
+                String owner,
+                SootUpTypeHierarchyIndex.MethodCandidate candidate,
+                int arity,
+                boolean verifySupertypeOverloads);
+    }
+
     private final ProjectBytecodeMemberIndex bytecodeIndex;
-    private final BiPredicate<String, SootUpTypeHierarchyIndex.MethodCandidate> candidateFilter;
+    private final CandidateFilter candidateFilter;
 
     GenericChainTypes(
             ProjectBytecodeMemberIndex bytecodeIndex,
-            BiPredicate<String, SootUpTypeHierarchyIndex.MethodCandidate> candidateFilter) {
+            CandidateFilter candidateFilter) {
         this.bytecodeIndex = bytecodeIndex;
         this.candidateFilter = candidateFilter;
     }
 
     /** 式の型 model。導出できなければ null。 */
-    Model typeOf(Expression expression) {
-        return typeOf(expression, new HashMap<>(), 0);
+    Model typeOf(Expression expression, boolean[] sawStackOverflow) {
+        return typeOf(expression, new HashMap<>(), 0, sawStackOverflow);
     }
 
-    private Model typeOf(Expression expression, Map<String, Model> lambdaBindings, int depth) {
+    private Model typeOf(
+            Expression expression, Map<String, Model> lambdaBindings, int depth, boolean[] sawStackOverflow) {
         if (expression == null || depth > MAX_DEPTH) {
             return null;
         }
@@ -115,23 +125,24 @@ final class GenericChainTypes {
         // 返すことがある (部分成功)。Object へ落ちた型引数を持つ場合だけ自前導出と
         // マージして補う。raw (型引数 0 個) は劣化と扱わずそのまま採用する。全ての
         // 型引数なし型で導出を走らせるコストを避けるため。
-        Model solved = trySolvedModel(expression);
+        Model solved = trySolvedModel(expression, sawStackOverflow);
         if (solved != null && solved.args().stream().noneMatch(Model.OBJECT::equals)) {
             return solved;
         }
-        Model derived = derive(expression, lambdaBindings, depth);
+        Model derived = derive(expression, lambdaBindings, depth, sawStackOverflow);
         return merge(solved, derived);
     }
 
-    private Model derive(Expression expression, Map<String, Model> lambdaBindings, int depth) {
+    private Model derive(
+            Expression expression, Map<String, Model> lambdaBindings, int depth, boolean[] sawStackOverflow) {
         if (expression instanceof EnclosedExpr enclosed) {
-            return typeOf(enclosed.getInner(), lambdaBindings, depth + 1);
+            return typeOf(enclosed.getInner(), lambdaBindings, depth + 1, sawStackOverflow);
         }
         if (expression instanceof NameExpr name) {
-            return nameModel(name, lambdaBindings, depth);
+            return nameModel(name, lambdaBindings, depth, sawStackOverflow);
         }
         if (expression instanceof MethodCallExpr call) {
-            return callModel(call, lambdaBindings, depth);
+            return callModel(call, lambdaBindings, depth, sawStackOverflow);
         }
         return null;
     }
@@ -153,7 +164,7 @@ final class GenericChainTypes {
     }
 
     /** JavaParser 自身が解決できる式はその結果を正とする (前進導出は fallback)。 */
-    private static Model trySolvedModel(Expression expression) {
+    private static Model trySolvedModel(Expression expression, boolean[] sawStackOverflow) {
         Optional<EnumConstantDeclaration> constant = AttributionSites.enumConstantForUnqualifiedThis(expression);
         if (constant.isPresent()) {
             return new Model(BinaryNames.forTypeLikeNode(constant.get()), List.of());
@@ -162,13 +173,17 @@ final class GenericChainTypes {
             return null;
         }
         try {
-            return toModel(expression.calculateResolvedType(), 0);
-        } catch (RuntimeException | LinkageError e) {
+            return toModel(expression.calculateResolvedType(), 0, sawStackOverflow);
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            if (e instanceof StackOverflowError) {
+                sawStackOverflow[0] = true;
+            }
             return null;
         }
     }
 
-    private static Model toModel(ResolvedType type, int depth) {
+    private static Model toModel(ResolvedType type, int depth, boolean[] sawStackOverflow) {
         if (type == null || depth > MAX_DEPTH || !type.isReferenceType()) {
             return null;
         }
@@ -180,91 +195,108 @@ final class GenericChainTypes {
                 if (argument.isWildcard()) {
                     // wildcard は境界の型へ丸める (要素型としての member 解決には十分)。
                     model = argument.asWildcard().isBounded()
-                            ? toModel(argument.asWildcard().getBoundedType(), depth + 1)
+                            ? toModel(argument.asWildcard().getBoundedType(), depth + 1, sawStackOverflow)
                             : Model.OBJECT;
                 } else if (argument.isTypeVariable()) {
                     model = Model.OBJECT;
                 } else {
-                    model = toModel(argument, depth + 1);
+                    model = toModel(argument, depth + 1, sawStackOverflow);
                 }
                 args.add(model != null ? model : Model.OBJECT);
             }
             return new Model(BinaryNames.erasureOf(reference.erasure()), List.copyOf(args));
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            if (e instanceof StackOverflowError) {
+                sawStackOverflow[0] = true;
+            }
             return null;
         }
     }
 
-    private Model nameModel(NameExpr name, Map<String, Model> lambdaBindings, int depth) {
+    private Model nameModel(
+            NameExpr name, Map<String, Model> lambdaBindings, int depth, boolean[] sawStackOverflow) {
         Model bound = lambdaBindings.get(name.getNameAsString());
         if (bound != null) {
             return bound;
         }
         LambdaExpr lambda = declaringLambda(name);
         if (lambda != null) {
-            return lambdaParamModel(lambda, name.getNameAsString(), lambdaBindings, depth);
+            return lambdaParamModel(lambda, name.getNameAsString(), lambdaBindings, depth, sawStackOverflow);
         }
         VariableDeclarator declarator = LocalDeclarations.visibleAt(name, name.getNameAsString());
         if (declarator != null) {
-            Model declared = declaredTypeModel(declarator.getType());
+            Model declared = declaredTypeModel(declarator.getType(), sawStackOverflow);
             if (declared != null) {
                 return declared;
             }
-            return typeOf(declarator.getInitializer().orElse(null), lambdaBindings, depth + 1);
+            return typeOf(declarator.getInitializer().orElse(null), lambdaBindings, depth + 1, sawStackOverflow);
         }
         Parameter parameter = enclosingCallableParameter(name, name.getNameAsString());
         if (parameter != null) {
-            return declaredTypeModel(parameter.getType());
+            return declaredTypeModel(parameter.getType(), sawStackOverflow);
         }
         return null;
     }
 
     /** 明示宣言型 (var 以外) の model。解決できなければ null。 */
-    private static Model declaredTypeModel(Type type) {
+    private static Model declaredTypeModel(Type type, boolean[] sawStackOverflow) {
         if (type.isVarType()) {
             return null;
         }
         try {
-            return toModel(type.resolve(), 0);
-        } catch (RuntimeException | LinkageError e) {
+            return toModel(type.resolve(), 0, sawStackOverflow);
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            if (e instanceof StackOverflowError) {
+                sawStackOverflow[0] = true;
+            }
             return null;
         }
     }
 
-    private Model callModel(MethodCallExpr call, Map<String, Model> lambdaBindings, int depth) {
+    private Model callModel(
+            MethodCallExpr call, Map<String, Model> lambdaBindings, int depth, boolean[] sawStackOverflow) {
         Expression scope = call.getScope().orElse(null);
         if (scope == null) {
             return null;
         }
-        Model receiver = typeOf(scope, lambdaBindings, depth + 1);
+        Model receiver = typeOf(scope, lambdaBindings, depth + 1, sawStackOverflow);
         if (receiver == null) {
             return null;
         }
-        return memberResultModel(receiver, call, lambdaBindings, depth);
+        return memberResultModel(receiver, call, lambdaBindings, depth, sawStackOverflow);
     }
 
     /** receiver model 上の member 呼び出しの戻り値 model。 */
     private Model memberResultModel(
-            Model receiver, MethodCallExpr call, Map<String, Model> lambdaBindings, int depth) {
-        Model jdk = jdkResultModel(receiver, call, lambdaBindings, depth);
+            Model receiver,
+            MethodCallExpr call,
+            Map<String, Model> lambdaBindings,
+            int depth,
+            boolean[] sawStackOverflow) {
+        Model jdk = jdkResultModel(receiver, call, lambdaBindings, depth, sawStackOverflow);
         if (jdk != null) {
             return jdk;
         }
-        return bytecodeReturnModel(receiver.binaryName(), call.getNameAsString(), call.getArguments().size());
+        return bytecodeReturnModel(
+                receiver.binaryName(), call.getNameAsString(), call.getArguments().size(), sawStackOverflow[0]);
     }
 
     /** project bytecode の一意 instance member に限る戻り値 model (method reference 用)。 */
-    private Model instanceBytecodeReturnModel(String owner, String methodName, int arity) {
+    private Model instanceBytecodeReturnModel(
+            String owner, String methodName, int arity, boolean verifySupertypeOverloads) {
         var candidate = bytecodeIndex.uniqueMethod(owner, methodName, arity)
-                .filter(found -> candidateFilter.test(owner, found))
+                .filter(found -> candidateFilter.test(owner, found, arity, verifySupertypeOverloads))
                 .orElse(null);
         return candidate != null && !candidate.isStatic() ? candidateReturnModel(candidate) : null;
     }
 
     /** project bytecode の一意 member の generic 戻り値 (Signature が無ければ erasure)。 */
-    private Model bytecodeReturnModel(String owner, String methodName, int arity) {
+    private Model bytecodeReturnModel(
+            String owner, String methodName, int arity, boolean verifySupertypeOverloads) {
         var candidate = bytecodeIndex.uniqueMethod(owner, methodName, arity)
-                .filter(found -> candidateFilter.test(owner, found))
+                .filter(found -> candidateFilter.test(owner, found, arity, verifySupertypeOverloads))
                 .orElse(null);
         return candidate != null ? candidateReturnModel(candidate) : null;
     }
@@ -306,7 +338,11 @@ final class GenericChainTypes {
      * 戻り値 model を返す。固定表に無い member は null。
      */
     private Model jdkResultModel(
-            Model receiver, MethodCallExpr call, Map<String, Model> lambdaBindings, int depth) {
+            Model receiver,
+            MethodCallExpr call,
+            Map<String, Model> lambdaBindings,
+            int depth,
+            boolean[] sawStackOverflow) {
         String owner = receiver.binaryName();
         String method = call.getNameAsString();
         int arity = call.getArguments().size();
@@ -329,10 +365,12 @@ final class GenericChainTypes {
             }
             return switch (method) {
                 case "map" -> arity == 1
-                        ? wrapIfPresent(owner, functionResultModel(call.getArgument(0), element, lambdaBindings, depth))
+                        ? wrapIfPresent(owner, functionResultModel(
+                                call.getArgument(0), element, lambdaBindings, depth, sawStackOverflow))
                         : null;
                 case "flatMap" -> {
-                    Model mapped = functionResultModel(call.getArgument(0), element, lambdaBindings, depth);
+                    Model mapped = functionResultModel(
+                            call.getArgument(0), element, lambdaBindings, depth, sawStackOverflow);
                     yield mapped != null && "java.util.stream.Stream".equals(mapped.binaryName())
                             ? mapped
                             : null;
@@ -341,7 +379,7 @@ final class GenericChainTypes {
                 case "findFirst", "findAny" -> arity == 0 ? new Model("java.util.Optional", List.of(element)) : null;
                 case "min", "max" -> arity == 1 ? new Model("java.util.Optional", List.of(element)) : null;
                 case "collect" -> arity == 1
-                        ? collectorResultModel(call.getArgument(0), element, lambdaBindings, depth)
+                        ? collectorResultModel(call.getArgument(0), element, lambdaBindings, depth, sawStackOverflow)
                         : null;
                 default -> null;
             };
@@ -354,7 +392,8 @@ final class GenericChainTypes {
                 case "orElse", "orElseGet" -> arity == 1 ? element : null;
                 case "filter" -> arity == 1 ? new Model(owner, List.of(element)) : null;
                 case "map" -> arity == 1
-                        ? wrapIfPresent(owner, functionResultModel(call.getArgument(0), element, lambdaBindings, depth))
+                        ? wrapIfPresent(owner, functionResultModel(
+                                call.getArgument(0), element, lambdaBindings, depth, sawStackOverflow))
                         : null;
                 case "stream" -> new Model("java.util.stream.Stream", List.of(element));
                 default -> null;
@@ -394,14 +433,18 @@ final class GenericChainTypes {
 
     /** Collectors.toList / toSet / toMap / groupingBy の結果 model。 */
     private Model collectorResultModel(
-            Expression collector, Model element, Map<String, Model> lambdaBindings, int depth) {
+            Expression collector,
+            Model element,
+            Map<String, Model> lambdaBindings,
+            int depth,
+            boolean[] sawStackOverflow) {
         if (!(collector instanceof MethodCallExpr factory)) {
             return null;
         }
         // 固定表は java.util.stream.Collectors の意味論なので、宣言型を解決して
         // 出所を確かめる。名前が一致するだけの自作 factory へ適用すると、戻り値を
         // 誤った型として扱い誤った edge を作る。解決できない場合は適用しない。
-        if (!isJdkCollectorsFactory(factory)) {
+        if (!isJdkCollectorsFactory(factory, sawStackOverflow)) {
             return null;
         }
         String name = factory.getNameAsString();
@@ -412,8 +455,10 @@ final class GenericChainTypes {
                 if (factory.getArguments().size() < 2) {
                     yield null;
                 }
-                Model key = functionResultModel(factory.getArgument(0), element, lambdaBindings, depth);
-                Model value = functionResultModel(factory.getArgument(1), element, lambdaBindings, depth);
+                Model key = functionResultModel(
+                        factory.getArgument(0), element, lambdaBindings, depth, sawStackOverflow);
+                Model value = functionResultModel(
+                        factory.getArgument(1), element, lambdaBindings, depth, sawStackOverflow);
                 yield key != null && value != null
                         ? new Model("java.util.Map", List.of(key, value))
                         : null;
@@ -424,7 +469,8 @@ final class GenericChainTypes {
                 if (factory.getArguments().size() != 1) {
                     yield null;
                 }
-                Model key = functionResultModel(factory.getArgument(0), element, lambdaBindings, depth);
+                Model key = functionResultModel(
+                        factory.getArgument(0), element, lambdaBindings, depth, sawStackOverflow);
                 yield key != null
                         ? new Model("java.util.Map",
                                 List.of(key, new Model("java.util.List", List.of(element))))
@@ -435,10 +481,14 @@ final class GenericChainTypes {
     }
 
     /** factory 呼び出しが java.util.stream.Collectors の member かを宣言型で確かめる。 */
-    private static boolean isJdkCollectorsFactory(MethodCallExpr factory) {
+    private static boolean isJdkCollectorsFactory(MethodCallExpr factory, boolean[] sawStackOverflow) {
         try {
             return COLLECTORS.equals(BinaryNames.forResolvedDeclaration(factory.resolve().declaringType()));
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            if (e instanceof StackOverflowError) {
+                sawStackOverflow[0] = true;
+            }
             return false;
         }
     }
@@ -448,7 +498,11 @@ final class GenericChainTypes {
      * lambda は式 body のみを対象とし、parameter を入力 model に束縛して評価する。
      */
     private Model functionResultModel(
-            Expression function, Model input, Map<String, Model> lambdaBindings, int depth) {
+            Expression function,
+            Model input,
+            Map<String, Model> lambdaBindings,
+            int depth,
+            boolean[] sawStackOverflow) {
         if (depth > MAX_DEPTH || input == null) {
             return null;
         }
@@ -464,7 +518,7 @@ final class GenericChainTypes {
             }
             Map<String, Model> nested = new HashMap<>(lambdaBindings);
             nested.put(lambda.getParameter(0).getNameAsString(), input);
-            return typeOf(body, nested, depth + 1);
+            return typeOf(body, nested, depth + 1, sawStackOverflow);
         }
         if (function instanceof MethodReferenceExpr reference) {
             Expression scope = reference.getScope();
@@ -473,9 +527,9 @@ final class GenericChainTypes {
                 // するため、構文では bound / unbound を区別できない。JLS の名前解決と
                 // 同じく値 (local / parameter) を先に探し、見つかれば bound として
                 // receiver model に入力 1 個を適用する。
-                Model receiver = valueScopeModel(reference, typeExpr, lambdaBindings, depth);
+                Model receiver = valueScopeModel(reference, typeExpr, lambdaBindings, depth, sawStackOverflow);
                 if (receiver != null) {
-                    return boundReferenceResult(receiver, reference, lambdaBindings, depth);
+                    return boundReferenceResult(receiver, reference, lambdaBindings, depth, sawStackOverflow);
                 }
                 // unbound instance method reference (`X::getY`): 要素型上の 0 引数
                 // instance member。scope の型が解決できなければ導出しない
@@ -483,23 +537,31 @@ final class GenericChainTypes {
                 String owner;
                 try {
                     owner = BinaryNames.erasureOf(typeExpr.getType().resolve());
-                } catch (RuntimeException | LinkageError e) {
+                } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                    ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+                    if (e instanceof StackOverflowError) {
+                        sawStackOverflow[0] = true;
+                    }
                     return null;
                 }
-                return instanceBytecodeReturnModel(owner, reference.getIdentifier(), 0);
+                return instanceBytecodeReturnModel(owner, reference.getIdentifier(), 0, sawStackOverflow[0]);
             }
-            Model receiver = typeOf(scope, lambdaBindings, depth + 1);
+            Model receiver = typeOf(scope, lambdaBindings, depth + 1, sawStackOverflow);
             if (receiver == null) {
                 return null;
             }
-            return boundReferenceResult(receiver, reference, lambdaBindings, depth);
+            return boundReferenceResult(receiver, reference, lambdaBindings, depth, sawStackOverflow);
         }
         return null;
     }
 
     /** 単純名 scope を値 (lambda 束縛 / local / parameter) として解決した model。 */
     private Model valueScopeModel(
-            MethodReferenceExpr reference, TypeExpr typeExpr, Map<String, Model> lambdaBindings, int depth) {
+            MethodReferenceExpr reference,
+            TypeExpr typeExpr,
+            Map<String, Model> lambdaBindings,
+            int depth,
+            boolean[] sawStackOverflow) {
         String name = typeExpr.getType().toString();
         if (name.indexOf('.') >= 0 || name.indexOf('<') >= 0) {
             return null;
@@ -510,21 +572,25 @@ final class GenericChainTypes {
         }
         VariableDeclarator declarator = LocalDeclarations.visibleAt(reference, name);
         if (declarator != null) {
-            Model declared = declaredTypeModel(declarator.getType());
+            Model declared = declaredTypeModel(declarator.getType(), sawStackOverflow);
             if (declared != null) {
                 return declared;
             }
-            return typeOf(declarator.getInitializer().orElse(null), lambdaBindings, depth + 1);
+            return typeOf(declarator.getInitializer().orElse(null), lambdaBindings, depth + 1, sawStackOverflow);
         }
         Parameter parameter = enclosingCallableParameter(reference, name);
-        return parameter != null ? declaredTypeModel(parameter.getType()) : null;
+        return parameter != null ? declaredTypeModel(parameter.getType(), sawStackOverflow) : null;
     }
 
     private Model boundReferenceResult(
-            Model receiver, MethodReferenceExpr reference, Map<String, Model> lambdaBindings, int depth) {
+            Model receiver,
+            MethodReferenceExpr reference,
+            Map<String, Model> lambdaBindings,
+            int depth,
+            boolean[] sawStackOverflow) {
         // この関数は Function 適用 (入力 1 個) の文脈からしか呼ばれないため、probe は常に 1 引数で足りる。
         MethodCallExpr probe = new MethodCallExpr(reference.getIdentifier(), new NameExpr("arg0"));
-        return memberResultModel(receiver, probe, lambdaBindings, depth + 1);
+        return memberResultModel(receiver, probe, lambdaBindings, depth + 1, sawStackOverflow);
     }
 
     /** 名前を parameter として宣言している最内の lambda。無ければ null。 */
@@ -541,7 +607,11 @@ final class GenericChainTypes {
 
     /** lambda parameter の型を、lambda を受ける呼び出しの receiver 要素型から導出する。 */
     private Model lambdaParamModel(
-            LambdaExpr lambda, String paramName, Map<String, Model> lambdaBindings, int depth) {
+            LambdaExpr lambda,
+            String paramName,
+            Map<String, Model> lambdaBindings,
+            int depth,
+            boolean[] sawStackOverflow) {
         if (lambda.getParameters().size() != 1
                 || !lambda.getParameter(0).getNameAsString().equals(paramName)) {
             return null;
@@ -554,7 +624,7 @@ final class GenericChainTypes {
         if (scope == null) {
             return null;
         }
-        Model receiver = typeOf(scope, lambdaBindings, depth + 1);
+        Model receiver = typeOf(scope, lambdaBindings, depth + 1, sawStackOverflow);
         if (receiver == null) {
             return null;
         }

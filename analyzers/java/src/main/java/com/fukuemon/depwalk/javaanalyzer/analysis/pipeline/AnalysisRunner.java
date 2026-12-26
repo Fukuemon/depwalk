@@ -16,6 +16,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteOutcomeLe
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteId;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisException;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.ContextScope;
@@ -223,8 +224,8 @@ public final class AnalysisRunner {
             // inventory / 宣言索引の不変条件違反は diagnostic へ降格せず internal fatal のまま伝播させる。
             inventory.accept(unit);
             declIndex.accept(unit, contextByFile.get(file).id());
-            // アノテーション解決の失敗は SpringAnnotations.fqn の内部で握られるため、
-            // この accept は新しい fatal 経路を作らない (try/catch 不要)。
+            // アノテーション解決の失敗 (JavaParser 内部の StackOverflowError を含む) は
+            // SpringAnnotations.fqn の内部で隔離されるため、この accept は新しい fatal 経路を作らない (try/catch 不要)。
             entryPointIndex.accept(unit);
             // 解決できない listener 宣言は accept 内で索引から漏れる (宣言自身の解決
             // 失敗は second pass の通常診断として現れる)。
@@ -232,7 +233,8 @@ public final class AnalysisRunner {
             callablePassIndex.accept(unit);
             try {
                 springDiIndex.accept(unit);
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 String recordPath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
                 accumulator.incrementUnresolved();
                 accumulator.addDiagnostic(Diagnostic.of(

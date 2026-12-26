@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.spring;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
 import com.github.javaparser.ast.CompilationUnit;
@@ -322,7 +323,8 @@ public final class SpringDiIndex {
             if (returnStmt.getExpression().get() instanceof ObjectCreationExpr creation) {
                 try {
                     returnedTypes.add(BinaryNames.erasureOf(creation.calculateResolvedType()));
-                } catch (RuntimeException | LinkageError ignored) {
+                } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                    ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
                     // 動的・未解決 factory は宣言戻り値のまま扱い、実装型を推測しない。
                 }
             }
@@ -567,7 +569,8 @@ public final class SpringDiIndex {
         }
         try {
             return name.resolve().toAst().map(parameter::equals).orElse(false);
-        } catch (RuntimeException | LinkageError ignored) {
+        } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
             return false;
         }
     }
@@ -582,7 +585,8 @@ public final class SpringDiIndex {
         if (expression instanceof NameExpr name) {
             try {
                 return name.resolve().isField() ? Optional.of(name.getNameAsString()) : Optional.empty();
-            } catch (RuntimeException | LinkageError ignored) {
+            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
                 return Optional.empty();
             }
         }
@@ -649,7 +653,8 @@ public final class SpringDiIndex {
         types.add(BinaryNames.forTypeLikeNode(type));
         try {
             addAncestorTypes(type.resolve(), types);
-        } catch (RuntimeException | LinkageError ignored) {
+        } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
             // 未解決 ancestor は候補にせず、解決できた型だけを中間索引へ保持する。
         }
         return Set.copyOf(types);
@@ -664,7 +669,8 @@ public final class SpringDiIndex {
                 if (declaration != null) {
                     addAncestorTypes(declaration, types);
                 }
-            } catch (RuntimeException | LinkageError ignored) {
+            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
                 // return type 自体は保持済み。未解決 ancestor だけを除外する。
             }
         }
@@ -687,14 +693,16 @@ public final class SpringDiIndex {
             List<com.github.javaparser.resolution.types.ResolvedReferenceType> direct;
             try {
                 direct = current.getAncestors(true);
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 continue;
             }
             for (var ancestor : direct) {
                 ResolvedReferenceTypeDeclaration ancestorDeclaration;
                 try {
                     ancestorDeclaration = ancestor.getTypeDeclaration().orElse(null);
-                } catch (RuntimeException | LinkageError e) {
+                } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                    ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                     continue;
                 }
                 if (ancestorDeclaration == null) {

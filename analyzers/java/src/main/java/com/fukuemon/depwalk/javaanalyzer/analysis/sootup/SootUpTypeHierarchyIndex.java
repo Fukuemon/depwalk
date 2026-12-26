@@ -13,12 +13,15 @@ import sootup.java.core.JavaSootMethod;
 import sootup.java.core.views.JavaView;
 
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -326,6 +329,125 @@ public final class SootUpTypeHierarchyIndex {
      */
     public Resolution resolveDeclaredCallableMethods(String declaringType, String methodName) {
         return declaredCallableMethods(declaringType, methodName);
+    }
+
+    /**
+     * owner とその継承階層 (superclass・interface を推移的に辿る) に、指定 candidate 以外の
+     * 同名で呼び出し候補になりうる overload (同引数数で引数型が異なるもの、または可変長引数で
+     * 引数数に合致しうるもの) が存在するかを返す。
+     *
+     * <p>{@code java.lang.Object} 以外の継承先を classpath から引けない場合や走査で例外が起きた場合は、
+     * 競合が無いと証明できないため保守的に {@code true} を返す。
+     */
+    public boolean hasRivalOverloadInHierarchy(String ownerBinaryName, MethodCandidate candidate, int arity) {
+        try {
+            ArrayDeque<String> queue = new ArrayDeque<>();
+            Set<String> visited = new LinkedHashSet<>();
+            queue.add(ownerBinaryName);
+            visited.add(ownerBinaryName);
+            while (!queue.isEmpty()) {
+                String currentName = queue.poll();
+                if ("java.lang.Object".equals(currentName)) {
+                    if (hasRivalObjectMethod(candidate, arity)) {
+                        return true;
+                    }
+                    continue;
+                }
+                ClassType classType = view().getIdentifierFactory().getClassType(currentName);
+                Optional<JavaSootClass> sootClass = view().getClass(classType);
+                if (sootClass.isEmpty()) {
+                    return true;
+                }
+                boolean isOwner = currentName.equals(ownerBinaryName);
+                for (JavaSootMethod method : sootClass.get().getMethodsByName(candidate.methodName())) {
+                    var modifiers = method.getModifiers();
+                    if (MethodModifier.isBridge(modifiers) || MethodModifier.isSynthetic(modifiers)) {
+                        continue;
+                    }
+                    if (!isOwner && method.isPrivate()) {
+                        continue;
+                    }
+                    List<String> paramTypes = parameterTypesOf(method);
+                    boolean arityMatches = paramTypes.size() == arity
+                            || (MethodModifier.isVarargs(modifiers) && paramTypes.size() - 1 <= arity);
+                    if (arityMatches && !paramTypes.equals(candidate.parameterTypes())) {
+                        return true;
+                    }
+                }
+                sootClass.get().getSuperclass().ifPresent(superClass -> {
+                    String superName = superClass.getFullyQualifiedName();
+                    if (visited.add(superName)) {
+                        queue.add(superName);
+                    }
+                });
+                for (ClassType iface : sootClass.get().getInterfaces()) {
+                    String ifaceName = iface.getFullyQualifiedName();
+                    if (visited.add(ifaceName)) {
+                        queue.add(ifaceName);
+                    }
+                }
+            }
+            return false;
+        } catch (RuntimeException | LinkageError e) {
+            return true;
+        }
+    }
+
+    private static boolean hasRivalObjectMethod(MethodCandidate candidate, int arity) {
+        for (java.lang.reflect.Method method : Object.class.getDeclaredMethods()) {
+            if (!method.getName().equals(candidate.methodName()) || method.isBridge() || method.isSynthetic()) {
+                continue;
+            }
+            List<String> paramTypes = java.util.Arrays.stream(method.getParameterTypes())
+                    .map(SootUpTypeHierarchyIndex::reflectionBinaryName)
+                    .toList();
+            boolean arityMatches = paramTypes.size() == arity
+                    || (method.isVarArgs() && paramTypes.size() - 1 <= arity);
+            if (arityMatches && !paramTypes.equals(candidate.parameterTypes())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String reflectionBinaryName(Class<?> type) {
+        if (type.isArray()) {
+            return reflectionBinaryName(type.getComponentType()) + "[]";
+        }
+        return type.getName();
+    }
+
+    /**
+     * owner 自身に、指定 constructor candidate 以外の呼び出し候補になりうる overload
+     * (同引数数で引数型が異なるもの、または可変長引数で引数数に合致しうるもの) が存在するかを返す。
+     * constructor は継承されないため、owner の宣言のみを調べる。
+     *
+     * <p>owner を classpath から引けない場合や走査で例外が起きた場合は、競合が無いと証明できないため
+     * 保守的に {@code true} を返す。
+     */
+    public boolean hasRivalConstructorOverload(String ownerBinaryName, MethodCandidate candidate, int arity) {
+        try {
+            ClassType classType = view().getIdentifierFactory().getClassType(ownerBinaryName);
+            Optional<JavaSootClass> sootClass = view().getClass(classType);
+            if (sootClass.isEmpty()) {
+                return true;
+            }
+            for (JavaSootMethod method : sootClass.get().getMethodsByName("<init>")) {
+                var modifiers = method.getModifiers();
+                if (MethodModifier.isBridge(modifiers) || MethodModifier.isSynthetic(modifiers)) {
+                    continue;
+                }
+                List<String> paramTypes = parameterTypesOf(method);
+                boolean arityMatches = paramTypes.size() == arity
+                        || (MethodModifier.isVarargs(modifiers) && paramTypes.size() - 1 <= arity);
+                if (arityMatches && !paramTypes.equals(candidate.parameterTypes())) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException | LinkageError e) {
+            return true;
+        }
     }
 
     /** 宣言 class 自身の全 callable method (bridge / synthetic 除外)。 */

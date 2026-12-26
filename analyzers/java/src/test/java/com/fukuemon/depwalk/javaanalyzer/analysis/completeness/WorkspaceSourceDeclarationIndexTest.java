@@ -3,6 +3,7 @@ package com.fukuemon.depwalk.javaanalyzer.analysis.completeness;
 import com.fukuemon.depwalk.javaanalyzer.JavaErrorCode;
 import com.fukuemon.depwalk.javaanalyzer.preflight.AnalyzerFatalException;
 import com.github.javaparser.JavaParser;
+import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.CompilationUnit;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -51,6 +53,76 @@ class WorkspaceSourceDeclarationIndexTest {
         assertEquals("a|main", index.find("com.example.Same").get().contextId());
     }
 
+    @Test
+    @DisplayName("classfile に隠れたコンストラクタ引数を持ちうる型（非 static 内部・ローカル・匿名・enum）と暗黙 static / 最上位型を区別する")
+    void distinguishesTypesWithHiddenConstructorParameters() throws Exception {
+        String source = """
+                package com.example;
+                interface Iface {
+                    class IfaceMember {}
+                    enum IfaceEnum { A; }
+                }
+                @interface Anno {
+                    class AnnoMember {}
+                }
+                enum TopEnum {
+                    C { void f() {} };
+                    class EnumInner {}
+                    static class EnumStatic {}
+                }
+                record TopRecord(String s) {
+                    class RecordInner {}
+                    static class RecordStatic {}
+                }
+                public class Outer {
+                    class Inner {}
+                    static class StaticNested {
+                        class NonStaticInsideStatic {}
+                    }
+                    record NestedRecord(String s) {}
+                    enum NestedEnum { A; }
+                    void instanceMethod() {
+                        class LocalInInstance {}
+                        record LocalRecord(String s) {}
+                        enum LocalEnum { A; }
+                        Object anon = new Object() {};
+                    }
+                    static void staticMethod() {
+                        class LocalInStatic {}
+                    }
+                }
+                """;
+        CompilationUnit cu = parse(write("src/main/java/com/example/Outer.java", source));
+        WorkspaceSourceDeclarationIndex index = new WorkspaceSourceDeclarationIndex(workspace);
+        index.accept(cu, "a|main");
+
+        // 隠れた引数を持たない型（救済対象を維持）
+        assertFalse(index.find("com.example.Outer").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertFalse(index.find("com.example.Outer$StaticNested").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertFalse(index.find("com.example.Iface$IfaceMember").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertFalse(index.find("com.example.Anno$AnnoMember").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertFalse(index.find("com.example.TopRecord").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertFalse(index.find("com.example.TopRecord$RecordStatic").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertFalse(index.find("com.example.TopEnum$EnumStatic").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertFalse(index.find("com.example.Outer$NestedRecord").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertFalse(index.find("com.example.Outer$1LocalRecord").orElseThrow().mayHaveHiddenConstructorParameters());
+
+        // 隠れた引数を持ちうる型（コンストラクタ救済の対象外）
+        assertTrue(index.find("com.example.Outer$Inner").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.Outer$StaticNested$NonStaticInsideStatic")
+                .orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.TopEnum$EnumInner").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.TopRecord$RecordInner").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.Outer$1LocalInInstance").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.Outer$1LocalInStatic").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.Outer$1").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.TopEnum").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.TopEnum$1").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.Iface$IfaceEnum").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.Outer$NestedEnum").orElseThrow().mayHaveHiddenConstructorParameters());
+        assertTrue(index.find("com.example.Outer$1LocalEnum").orElseThrow().mayHaveHiddenConstructorParameters());
+    }
+
     private Path write(String relative, String source) throws Exception {
         Path file = workspace.resolve(relative);
         Files.createDirectories(file.getParent());
@@ -59,6 +131,7 @@ class WorkspaceSourceDeclarationIndexTest {
     }
 
     private static CompilationUnit parse(Path file) throws Exception {
-        return new JavaParser().parse(file).getResult().orElseThrow();
+        return new JavaParser(new ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
+                .parse(file).getResult().orElseThrow();
     }
 }

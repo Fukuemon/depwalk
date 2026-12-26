@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.augment.SynthesizedBytecodeMethodDeclaration;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
@@ -83,10 +84,23 @@ final class BytecodeRescue {
         return true;
     }
 
+    private boolean isRescuableMethodCandidate(
+            String ownerBinaryName,
+            SootUpTypeHierarchyIndex.MethodCandidate candidate,
+            int arity,
+            boolean verifySupertypeOverloads) {
+        if (!isRescuableMethodCandidate(ownerBinaryName, candidate)) {
+            return false;
+        }
+        return !verifySupertypeOverloads
+                || !sootUpIndex.hasRivalOverloadInHierarchy(ownerBinaryName, candidate, arity);
+    }
+
     private Optional<SootUpTypeHierarchyIndex.MethodCandidate> uniqueRescuableMethod(
-            String ownerBinaryName, String methodName, int arity) {
+            String ownerBinaryName, String methodName, int arity, boolean verifySupertypeOverloads) {
         return bytecodeIndex.uniqueMethod(ownerBinaryName, methodName, arity)
-                .filter(candidate -> isRescuableMethodCandidate(ownerBinaryName, candidate));
+                .filter(candidate -> isRescuableMethodCandidate(
+                        ownerBinaryName, candidate, arity, verifySupertypeOverloads));
     }
 
     /** owner の型が workspace の source 宣言の索引に無ければ、scope の外にあるとみなす。 */
@@ -100,8 +114,8 @@ final class BytecodeRescue {
      * lambda parameter を、宣言型・classfile Signature・JDK の宣言済み generic
      * 意味論の固定表で導出する。導出できなければ null。
      */
-    String genericChainOwner(Expression scope) {
-        GenericChainTypes.Model model = genericChainTypes.typeOf(scope);
+    String genericChainOwner(Expression scope, boolean[] sawStackOverflow) {
+        GenericChainTypes.Model model = genericChainTypes.typeOf(scope, sawStackOverflow);
         if (model == null || ERASED_TYPE_VARIABLE_BOUND.equals(model.binaryName())) {
             // Object は「型変数 / raw / 欠落の erasure」の可能性があり owner の根拠に
             // ならない。owner にすると false exclusion を生むので、chain の前進検証と同じくここで打ち切る。
@@ -137,22 +151,29 @@ final class BytecodeRescue {
     /**
      * 解決失敗した method call を、scope 内 source type の到達可能な project
      * bytecode の一意 member へ generator 非依存で救済する。
+     *
+     * @param verifySupertypeOverloads true のとき、owner の継承階層に同名・同引数数 (または可変長) の
+     *     別型 overload があれば救済しない (StackOverflowError 隔離後の source 宣言呼び出しで
+     *     継承メソッドとの取り違えを防ぐ)
      */
-    Rescue methodRescue(MethodCallExpr mce, Node enclosingTypeNode) {
+    Rescue methodRescue(MethodCallExpr mce, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
         String ownerBinaryName = bytecodeRescueOwner(mce, enclosingTypeNode);
-        return ownerBinaryName != null ? methodRescueWithOwner(mce, ownerBinaryName) : null;
+        return ownerBinaryName != null
+                ? methodRescueWithOwner(mce, ownerBinaryName, verifySupertypeOverloads)
+                : null;
     }
 
     /**
      * 確定済み owner を使う method call の bytecode 救済。receiver の静的型を owner とする
      * 通常経路 ({@link #methodRescue}) と、chain 前進解決で復元した owner を使う経路の共通実体。
      */
-    Rescue methodRescueWithOwner(MethodCallExpr mce, String ownerBinaryName) {
+    Rescue methodRescueWithOwner(MethodCallExpr mce, String ownerBinaryName, boolean verifySupertypeOverloads) {
         WorkspaceSourceDeclarationIndex.TypeLocation owner = reachableOwners.find(ownerBinaryName).orElse(null);
         if (owner == null) {
             return null;
         }
-        var candidate = uniqueRescuableMethod(ownerBinaryName, mce.getNameAsString(), mce.getArguments().size())
+        int arity = mce.getArguments().size();
+        var candidate = uniqueRescuableMethod(ownerBinaryName, mce.getNameAsString(), arity, verifySupertypeOverloads)
                 .orElse(null);
         if (candidate == null) {
             return null;
@@ -175,7 +196,8 @@ final class BytecodeRescue {
     static boolean isTypeNameScope(Expression scope) {
         try {
             scope.calculateResolvedType();
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
         }
         try {
@@ -187,7 +209,8 @@ final class BytecodeRescue {
                 fieldAccess.resolve();
                 return false;
             }
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return true;
         }
         return false;
@@ -201,7 +224,7 @@ final class BytecodeRescue {
      * @param samArity 参照先 functional interface の SAM 引数数。owner の到達可能性を
      *     確認できた場合のみ評価する
      */
-    Rescue methodReferenceRescue(MethodReferenceExpr mre, IntSupplier samArity) {
+    Rescue methodReferenceRescue(MethodReferenceExpr mre, IntSupplier samArity, boolean verifySupertypeOverloads) {
         String ownerBinaryName = methodReferenceOwner(mre);
         if (ownerBinaryName == null) {
             return null;
@@ -212,7 +235,7 @@ final class BytecodeRescue {
         }
         boolean typeNameScope = mre.getScope() instanceof TypeExpr;
         var candidate = selectMethodReferenceCandidate(
-                ownerBinaryName, mre.getIdentifier(), typeNameScope, samArity.getAsInt());
+                ownerBinaryName, mre.getIdentifier(), typeNameScope, samArity.getAsInt(), verifySupertypeOverloads);
         if (candidate == null) {
             return null;
         }
@@ -234,26 +257,36 @@ final class BytecodeRescue {
      * 一意の根拠にできないため、曖昧として diagnostic に残す。
      */
     private SootUpTypeHierarchyIndex.MethodCandidate selectMethodReferenceCandidate(
-            String ownerBinaryName, String methodName, boolean typeNameScope, int samArity) {
+            String ownerBinaryName,
+            String methodName,
+            boolean typeNameScope,
+            int samArity,
+            boolean verifySupertypeOverloads) {
         if (samArity < 0) {
             return null;
         }
         if (typeNameScope) {
-            var staticCandidate = uniqueMethodByArityAndStatic(ownerBinaryName, methodName, samArity, true);
+            var staticCandidate = uniqueMethodByArityAndStatic(
+                    ownerBinaryName, methodName, samArity, true, verifySupertypeOverloads);
             var instanceCandidate = samArity >= 1
-                    ? uniqueMethodByArityAndStatic(ownerBinaryName, methodName, samArity - 1, false)
+                    ? uniqueMethodByArityAndStatic(
+                            ownerBinaryName, methodName, samArity - 1, false, verifySupertypeOverloads)
                     : null;
             if (staticCandidate != null && instanceCandidate != null) {
                 return null;
             }
             return staticCandidate != null ? staticCandidate : instanceCandidate;
         }
-        return uniqueMethodByArityAndStatic(ownerBinaryName, methodName, samArity, false);
+        return uniqueMethodByArityAndStatic(ownerBinaryName, methodName, samArity, false, verifySupertypeOverloads);
     }
 
     /** 名前・arity・static 性が一致する owner classfile 上の一意 member。 */
     private SootUpTypeHierarchyIndex.MethodCandidate uniqueMethodByArityAndStatic(
-            String ownerBinaryName, String methodName, int arity, boolean wantStatic) {
+            String ownerBinaryName,
+            String methodName,
+            int arity,
+            boolean wantStatic,
+            boolean verifySupertypeOverloads) {
         var matches = bytecodeIndex.declaredCallableMethods(ownerBinaryName).stream()
                 .filter(method -> method.methodName().equals(methodName))
                 .filter(method -> method.parameterTypes().size() == arity)
@@ -263,7 +296,13 @@ final class BytecodeRescue {
             return null;
         }
         SootUpTypeHierarchyIndex.MethodCandidate candidate = matches.get(0);
-        return isRescuableMethodCandidate(ownerBinaryName, candidate) ? candidate : null;
+        if (!isRescuableMethodCandidate(ownerBinaryName, candidate)) {
+            return null;
+        }
+        if (verifySupertypeOverloads && sootUpIndex.hasRivalOverloadInHierarchy(ownerBinaryName, candidate, arity)) {
+            return null;
+        }
+        return candidate;
     }
 
     /**
@@ -271,25 +310,35 @@ final class BytecodeRescue {
      * bytecode-only constructor 救済。SAM arity の一意 constructor
      * だけを採用する。
      */
-    Rescue constructorReferenceRescue(ResolvedReferenceTypeDeclaration scopeDecl, IntSupplier samArity) {
-        return constructorRescueWithOwner(BinaryNames.forResolvedDeclaration(scopeDecl), samArity);
+    Rescue constructorReferenceRescue(
+            ResolvedReferenceTypeDeclaration scopeDecl, IntSupplier samArity, boolean verifyVarargsOverloads) {
+        return constructorRescueWithOwner(
+                BinaryNames.forResolvedDeclaration(scopeDecl), samArity, verifyVarargsOverloads);
     }
 
     /**
      * 確定済み owner の一意 bytecode constructor による救済 (object creation / 明示 constructor
      * invocation / constructor reference の共通実体)。owner が到達可能な scope 内 source 型で、
-     * かつ {@code arity} の constructor が classfile 上で一意なときだけ採用する。
+     * 隠れた constructor 引数を持たない型であり、かつ {@code arity} の constructor が classfile 上で
+     * 一意なときだけ採用する。
+     *
+     * <p>非 static 内部クラス・ローカルクラス・匿名クラス・enum は classfile の constructor に
+     * enclosing instance・捕捉変数・enum の name / ordinal といった隠れた引数が入り、
+     * ソースの呼び出し引数数と比較すると別の constructor に誤って一致するため、失敗の種類を問わず
+     * 救済せず診断に残す。
      *
      * @param ownerBinaryName 救済先 owner。特定できていない場合は {@code null}
      * @param arity 引数個数。owner の到達可能性を確認できた場合のみ評価する。負値は「推論不能」を表し
      *     救済しない
+     * @param verifyVarargsOverloads true のとき、owner に可変長引数の競合 constructor があれば救済しない
      */
-    private Rescue constructorRescueWithOwner(String ownerBinaryName, IntSupplier arity) {
+    private Rescue constructorRescueWithOwner(
+            String ownerBinaryName, IntSupplier arity, boolean verifyVarargsOverloads) {
         if (ownerBinaryName == null) {
             return null;
         }
         WorkspaceSourceDeclarationIndex.TypeLocation owner = reachableOwners.find(ownerBinaryName).orElse(null);
-        if (owner == null) {
+        if (owner == null || owner.mayHaveHiddenConstructorParameters()) {
             return null;
         }
         int argumentCount = arity.getAsInt();
@@ -298,6 +347,10 @@ final class BytecodeRescue {
         }
         var candidate = bytecodeIndex.uniqueConstructor(ownerBinaryName, argumentCount).orElse(null);
         if (candidate == null) {
+            return null;
+        }
+        if (verifyVarargsOverloads
+                && sootUpIndex.hasRivalConstructorOverload(ownerBinaryName, candidate, argumentCount)) {
             return null;
         }
         return new Rescue(owner,
@@ -320,7 +373,8 @@ final class BytecodeRescue {
                 return null;
             }
             return BinaryNames.erasureOf(scopeType);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return enumConstantThisFieldType(scope);
         }
     }
@@ -342,9 +396,12 @@ final class BytecodeRescue {
      * this(...) は囲み型、super(...) は extends 節を resolve した
      * 親型を owner とする。
      */
-    Rescue explicitCtorRescue(ExplicitConstructorInvocationStmt ecis, Node enclosingTypeNode) {
+    Rescue explicitCtorRescue(
+            ExplicitConstructorInvocationStmt ecis, Node enclosingTypeNode, boolean verifyVarargsOverloads) {
         return constructorRescueWithOwner(
-                explicitCtorOwner(ecis, enclosingTypeNode), () -> ecis.getArguments().size());
+                explicitCtorOwner(ecis, enclosingTypeNode),
+                () -> ecis.getArguments().size(),
+                verifyVarargsOverloads);
     }
 
     /** 明示 constructor invocation の解決先 owner 型 (this は囲み型、super は親型)。 */
@@ -355,7 +412,8 @@ final class BytecodeRescue {
         if (ecis.isThis()) {
             try {
                 return BinaryNames.forTypeLikeNode(enclosingTypeNode);
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return null;
             }
         }
@@ -363,7 +421,8 @@ final class BytecodeRescue {
                 && !cid.getExtendedTypes().isEmpty()) {
             try {
                 return BinaryNames.erasureOf(cid.getExtendedTypes().get(0).resolve());
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return null;
             }
         }
@@ -371,14 +430,15 @@ final class BytecodeRescue {
     }
 
     /** 解決失敗した object creation の bytecode-only constructor 救済。 */
-    Rescue constructorRescue(ObjectCreationExpr oce) {
+    Rescue constructorRescue(ObjectCreationExpr oce, boolean verifyVarargsOverloads) {
         String ownerBinaryName;
         try {
             ownerBinaryName = BinaryNames.erasureOf(oce.getType().resolve());
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
-        return constructorRescueWithOwner(ownerBinaryName, () -> oce.getArguments().size());
+        return constructorRescueWithOwner(ownerBinaryName, () -> oce.getArguments().size(), verifyVarargsOverloads);
     }
 
     /**
@@ -388,20 +448,21 @@ final class BytecodeRescue {
      * call の owner 型を復元する。候補が一意でない・classfile に根拠が無い
      * link があれば null (推測しない)。
      */
-    String chainForwardOwner(Expression expr, Node enclosingTypeNode) {
-        return chainForwardOwner(expr, enclosingTypeNode, 0);
+    String chainForwardOwner(Expression expr, Node enclosingTypeNode, boolean[] sawStackOverflow) {
+        return chainForwardOwner(expr, enclosingTypeNode, 0, sawStackOverflow);
     }
 
-    private String chainForwardOwner(Expression expr, Node enclosingTypeNode, int depth) {
+    private String chainForwardOwner(
+            Expression expr, Node enclosingTypeNode, int depth, boolean[] sawStackOverflow) {
         if (expr == null || depth > 16) {
             return null;
         }
-        String direct = tryTypeErasureOf(expr);
+        String direct = tryTypeErasureOf(expr, sawStackOverflow);
         if (direct != null) {
             return direct;
         }
         if (expr instanceof EnclosedExpr enclosed) {
-            return chainForwardOwner(enclosed.getInner(), enclosingTypeNode, depth + 1);
+            return chainForwardOwner(enclosed.getInner(), enclosingTypeNode, depth + 1, sawStackOverflow);
         }
         if (expr instanceof NameExpr nameExpr) {
             // var の変数や、解決に失敗した chain を代入した変数は、変数の型を取れない。
@@ -414,11 +475,15 @@ final class BytecodeRescue {
                 if (ast instanceof VariableDeclarator declarator) {
                     Expression initializer = declarator.getInitializer().orElse(null);
                     if (initializer != null) {
-                        return chainForwardOwner(initializer, enclosingTypeNode, depth + 1);
+                        return chainForwardOwner(initializer, enclosingTypeNode, depth + 1, sawStackOverflow);
                     }
                 }
                 return null;
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+                if (e instanceof StackOverflowError) {
+                    sawStackOverflow[0] = true;
+                }
                 // `var` の型推論が壊れていると resolve() 自体が失敗するので、AST 上で
                 // 見つかる local の宣言の initializer を確定 AST として前進解決する。
                 // local に該当が無ければ囲み型の bytecode field 型で補完する
@@ -426,7 +491,7 @@ final class BytecodeRescue {
                 Expression initializer =
                         LocalDeclarations.initializerOf(LocalDeclarations.visibleAt(nameExpr, nameExpr.getNameAsString()));
                 if (initializer != null) {
-                    return chainForwardOwner(initializer, enclosingTypeNode, depth + 1);
+                    return chainForwardOwner(initializer, enclosingTypeNode, depth + 1, sawStackOverflow);
                 }
                 if (LocalDeclarations.sameNameDeclaredInMember(nameExpr)) {
                     return null;
@@ -448,12 +513,13 @@ final class BytecodeRescue {
             // 継承した member を呼ぶ link は前進できず null になる。
             receiverOwner = enclosingTypeNode != null ? tryBinaryNameOfEnclosing(enclosingTypeNode) : null;
         } else {
-            receiverOwner = chainForwardOwner(scope, enclosingTypeNode, depth + 1);
+            receiverOwner = chainForwardOwner(scope, enclosingTypeNode, depth + 1, sawStackOverflow);
         }
         if (receiverOwner == null) {
             return null;
         }
-        var candidate = uniqueRescuableMethod(receiverOwner, link.getNameAsString(), link.getArguments().size())
+        var candidate = uniqueRescuableMethod(
+                        receiverOwner, link.getNameAsString(), link.getArguments().size(), sawStackOverflow[0])
                 .orElse(null);
         if (candidate == null) {
             return null;
@@ -486,7 +552,8 @@ final class BytecodeRescue {
     private static String tryBinaryNameOfEnclosing(Node enclosingTypeNode) {
         try {
             return BinaryNames.forTypeLikeNode(enclosingTypeNode);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
     }
@@ -507,24 +574,26 @@ final class BytecodeRescue {
      * 起点の型も取れない場合、または中間 link を検証できない場合は false
      * (diagnostic に残す、保守側)。
      */
-    boolean chainRootIsExternal(MethodCallExpr mce, Node enclosingTypeNode) {
-        return rootIsExternal(mce.getScope().orElse(null), enclosingTypeNode);
+    boolean chainRootIsExternal(MethodCallExpr mce, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
+        return rootIsExternal(mce.getScope().orElse(null), enclosingTypeNode, verifySupertypeOverloads);
     }
 
     /**
      * 式の起点型を遡及し、根拠を伴って scope 外と判定できる場合だけ true。
      */
-    private boolean rootIsExternal(Expression start, Node enclosingTypeNode) {
+    private boolean rootIsExternal(
+            Expression start, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
         List<MethodCallExpr> links = new ArrayList<>();
+        boolean[] sawStackOverflow = {verifySupertypeOverloads};
         Expression cursor = start;
         int guard = 0;
         while (cursor != null && guard++ < 64) {
-            String erasure = tryTypeErasureOf(cursor);
+            String erasure = tryTypeErasureOf(cursor, sawStackOverflow);
             if (erasure != null) {
                 if (!isOutsideScope(erasure)) {
                     return false;
                 }
-                return forwardVerifyExternalChain(erasure, links);
+                return forwardVerifyExternalChain(erasure, links, sawStackOverflow[0]);
             }
             if (cursor instanceof EnclosedExpr enclosed) {
                 cursor = enclosed.getInner();
@@ -542,7 +611,7 @@ final class BytecodeRescue {
                 continue;
             }
             if (cursor instanceof NameExpr nameExpr) {
-                Expression initializer = declaredInitializerOf(nameExpr);
+                Expression initializer = declaredInitializerOf(nameExpr, sawStackOverflow);
                 if (initializer != null) {
                     cursor = initializer;
                     continue;
@@ -554,7 +623,7 @@ final class BytecodeRescue {
                 if (fieldType == null || !isOutsideScope(fieldType)) {
                     return false;
                 }
-                return forwardVerifyExternalChain(fieldType, links);
+                return forwardVerifyExternalChain(fieldType, links, sawStackOverflow[0]);
             }
             if (cursor instanceof FieldAccessExpr fieldAccess
                     && AttributionSites.isUnqualifiedThis(fieldAccess.getScope())) {
@@ -562,7 +631,7 @@ final class BytecodeRescue {
                 if (fieldType == null || !isOutsideScope(fieldType)) {
                     return false;
                 }
-                return forwardVerifyExternalChain(fieldType, links);
+                return forwardVerifyExternalChain(fieldType, links, sawStackOverflow[0]);
             }
             return false;
         }
@@ -578,12 +647,17 @@ final class BytecodeRescue {
      * 場合は前進を打ち切り false (診断維持) を返す。全 link を通過できた場合の
      * み true (root が external で、かつ中間区間もすべて external と確認できた)。
      */
-    private boolean forwardVerifyExternalChain(String rootType, List<MethodCallExpr> links) {
+    private boolean forwardVerifyExternalChain(
+            String rootType, List<MethodCallExpr> links, boolean verifySupertypeOverloads) {
         String currentOwner = rootType;
         for (MethodCallExpr link : links) {
-            var candidate = uniqueDeclaredMethodOnClasspath(
-                    currentOwner, link.getNameAsString(), link.getArguments().size());
+            int arity = link.getArguments().size();
+            var candidate = uniqueDeclaredMethodOnClasspath(currentOwner, link.getNameAsString(), arity);
             if (candidate == null) {
+                return false;
+            }
+            if (verifySupertypeOverloads
+                    && sootUpIndex.hasRivalOverloadInHierarchy(currentOwner, candidate, arity)) {
                 return false;
             }
             String returnType = candidate.returnType();
@@ -625,7 +699,7 @@ final class BytecodeRescue {
     }
 
     /** NameExpr の宣言 (resolve か、使う位置から見える local の宣言) の initializer。 */
-    private static Expression declaredInitializerOf(NameExpr nameExpr) {
+    private static Expression declaredInitializerOf(NameExpr nameExpr, boolean[] sawStackOverflow) {
         try {
             if (!(nameExpr.resolve() instanceof ResolvedValueDeclaration value)) {
                 return null;
@@ -635,7 +709,11 @@ final class BytecodeRescue {
                 return declarator.getInitializer().orElse(null);
             }
             return null;
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            if (e instanceof StackOverflowError) {
+                sawStackOverflow[0] = true;
+            }
             return LocalDeclarations.initializerOf(LocalDeclarations.visibleAt(nameExpr, nameExpr.getNameAsString()));
         }
     }
@@ -674,7 +752,8 @@ final class BytecodeRescue {
                 try {
                     String owner = BinaryNames.erasureOf(declarator.getType().resolve());
                     return isOutsideScope(owner);
-                } catch (RuntimeException | LinkageError e) {
+                } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                    ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                     return false;
                 }
             }
@@ -684,7 +763,7 @@ final class BytecodeRescue {
     }
 
     /** 式の静的型 erasure。reference type として解決できなければ null。 */
-    private static String tryTypeErasureOf(Expression expression) {
+    private static String tryTypeErasureOf(Expression expression, boolean[] sawStackOverflow) {
         Optional<EnumConstantDeclaration> constant = AttributionSites.enumConstantForUnqualifiedThis(expression);
         if (constant.isPresent()) {
             return BinaryNames.forTypeLikeNode(constant.get());
@@ -698,7 +777,11 @@ final class BytecodeRescue {
                 return null;
             }
             return BinaryNames.erasureOf(type);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            if (e instanceof StackOverflowError) {
+                sawStackOverflow[0] = true;
+            }
             return null;
         }
     }
@@ -724,7 +807,8 @@ final class BytecodeRescue {
                 return BinaryNames.erasureOf(scopeType);
             }
             return enclosingTypeNode != null ? BinaryNames.forTypeLikeNode(enclosingTypeNode) : null;
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             // receiver が source に無い bytecode-only field (Lombok logging field 等)
             // の場合、囲み型の bytecode field 型で receiver を補完する。
             return bytecodeFieldReceiverType(mce, enclosingTypeNode);
