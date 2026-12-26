@@ -295,9 +295,30 @@ class IncompleteAnalysisTest {
                 workspace, AnalysisTestSupport.classpathMetadata(), null, null, null, null);
 
         assertEquals(1, ran.exitCode(), ran.stderr());
-        assertEquals("2 か所を解析できませんでした。抜けを含む結果を出すには "
-                        + "--analyzer-meta allowIncompleteAnalysis=true を付けてください。",
+        assertEquals("failed to analyze 2 locations. Pass --analyzer-meta allowIncompleteAnalysis=true"
+                        + " to output a result with omissions.",
                 ran.byType("error").get(0).get("message"));
+    }
+
+    @Test
+    @DisplayName("呼び出し元と呼び出し先がどちらも未解決のとき、diagnostic の relatedMethodId に仮の ID を載せず省略する")
+    void placeholderCallerIdIsOmittedFromRelatedMethodId() throws Exception {
+        write("com/example/BothBroken.java", """
+                package com.example;
+                public class BothBroken {
+                    void broken(Missing param) { MissingOne.go(); }
+                }
+                """);
+
+        AnalysisTestSupport.Ran ran = runAllowingIncomplete();
+
+        assertEquals(0, ran.exitCode(), ran.stderr());
+        List<Map<String, Object>> callOmissions = ran.byType("diagnostic").stream()
+                .filter(d -> "call".equals(d.get("omission")))
+                .toList();
+        assertEquals(1, callOmissions.size(), () -> "expected 1 call omission: " + ran.byType("diagnostic"));
+        assertFalse(callOmissions.get(0).containsKey("relatedMethodId"),
+                () -> "placeholder caller id must not be exposed as relatedMethodId: " + callOmissions.get(0));
     }
 
     @Test
@@ -317,9 +338,29 @@ class IncompleteAnalysisTest {
 
         Map<String, Object> error = fatal.byType("error").get(0);
         assertEquals(2, AnalysisTestSupport.<List<?>>field(error, "details").size());
-        assertEquals("1 件の呼び出しを解決できませんでした。抜けを含む結果を出すには "
-                + "--analyzer-meta allowIncompleteAnalysis=true を付けてください。", error.get("message"));
+        assertEquals("failed to resolve 1 call. Pass --analyzer-meta allowIncompleteAnalysis=true"
+                + " to output a result with omissions.", error.get("message"));
         assertEquals(List.of("call@3"), omissionsOf(runAllowingIncomplete()));
+    }
+
+    @Test
+    @DisplayName("未解決の呼び出しが複数箇所あるとき、失敗の案内の文が複数形になる")
+    void failureMessageUsesPluralForMultipleUnresolvedCalls() throws Exception {
+        write("com/example/Multi.java", """
+                package com.example;
+                public class Multi {
+                    void first() { MissingOne.go(); }
+                    void second() { MissingTwo.go(); }
+                }
+                """);
+
+        AnalysisTestSupport.Ran fatal = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(), null, null, null, null);
+
+        assertEquals(1, fatal.exitCode(), fatal.stderr());
+        assertEquals("failed to resolve 2 calls. Pass --analyzer-meta allowIncompleteAnalysis=true"
+                        + " to output a result with omissions.",
+                fatal.byType("error").get(0).get("message"));
     }
 
     @Test

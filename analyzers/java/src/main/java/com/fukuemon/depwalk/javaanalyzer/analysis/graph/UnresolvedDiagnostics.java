@@ -1,6 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
 import com.fukuemon.depwalk.javaanalyzer.JavaDiagnosticCode;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteInventory;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
 import com.fukuemon.depwalk.javaanalyzer.protocol.Diagnostic;
 
@@ -72,7 +73,7 @@ final class UnresolvedDiagnostics {
      */
     void reportUnresolved(Node callNode, List<String> callerMethodIds, Map<String, Object> metadata) {
         accumulator.incrementUnresolved();
-        String relatedMethodId = callerMethodIds.isEmpty() ? null : callerMethodIds.get(0);
+        String relatedMethodId = firstResolvedCallerId(callerMethodIds);
         accumulator.addDiagnostic(Diagnostic.of(
                 JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.severity(),
                 JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.code(),
@@ -121,7 +122,7 @@ final class UnresolvedDiagnostics {
      * outcome ledger には触れない (call site 自体の分類は通常経路が行う)。
      */
     void reportEventUnresolved(Node callNode, List<String> callerMethodIds) {
-        String relatedMethodId = callerMethodIds.isEmpty() ? null : callerMethodIds.get(0);
+        String relatedMethodId = firstResolvedCallerId(callerMethodIds);
         accumulator.addDiagnostic(Diagnostic.of(
                 JavaDiagnosticCode.JAVA_EVENT_UNRESOLVED.severity(),
                 JavaDiagnosticCode.JAVA_EVENT_UNRESOLVED.code(),
@@ -137,7 +138,7 @@ final class UnresolvedDiagnostics {
      * 設計上の制約による対象外を表し、outcome ledger には触れない。
      */
     void reportCallableUnresolved(Node callNode, List<String> callerMethodIds) {
-        String relatedMethodId = callerMethodIds.isEmpty() ? null : callerMethodIds.get(0);
+        String relatedMethodId = firstResolvedCallerId(callerMethodIds);
         accumulator.addDiagnostic(Diagnostic.of(
                 JavaDiagnosticCode.JAVA_CALLABLE_UNRESOLVED.severity(),
                 JavaDiagnosticCode.JAVA_CALLABLE_UNRESOLVED.code(),
@@ -152,7 +153,7 @@ final class UnresolvedDiagnostics {
             String targetType,
             Node callNode,
             List<String> callerMethodIds) {
-        String relatedMethodId = callerMethodIds.isEmpty() ? null : callerMethodIds.get(0);
+        String relatedMethodId = firstResolvedCallerId(callerMethodIds);
         accumulator.addDiagnostic(Diagnostic.of(
                 JavaDiagnosticCode.JAVA_SOOTUP_UNAVAILABLE.severity(),
                 JavaDiagnosticCode.JAVA_SOOTUP_UNAVAILABLE.code(),
@@ -160,5 +161,18 @@ final class UnresolvedDiagnostics {
                 sourceLocations.sourceLocationOf(callNode),
                 relatedMethodId,
                 Map.of("targetType", targetType)));
+    }
+
+    /**
+     * 呼び出し元の宣言が解決できなかったときの仮の ID を除き、最初の解決済み caller ID を返す。
+     * 解決済みの呼び出し元が 1 つも無ければ null を返し、実在しない ID を diagnostic に載せない。
+     */
+    private static String firstResolvedCallerId(List<String> callerMethodIds) {
+        for (String callerId : callerMethodIds) {
+            if (!CallSiteInventory.CallerIdentities.isPlaceholder(callerId)) {
+                return callerId;
+            }
+        }
+        return null;
     }
 }

@@ -219,7 +219,7 @@ public final class AnalysisRunner {
                 accumulator.addDiagnostic(Diagnostic.of(
                         JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.severity(),
                         JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.code(),
-                        "failed to index Spring DI metadata: " + e.getMessage(),
+                        "failed to index Spring DI metadata (" + e.getClass().getName() + ")",
                         SourceLocation.of(recordPath, 1),
                         null,
                         null).withOmission(Diagnostic.OMISSION_INDEX));
@@ -580,10 +580,18 @@ public final class AnalysisRunner {
                         id.callKind(), ""))
                 .distinct()
                 .count();
-        String found = gapCount == 0
-                ? callPlaces + " 件の呼び出しを解決できませんでした。"
-                : (callPlaces + gapCount) + " か所を解析できませんでした。";
-        return found + "抜けを含む結果を出すには --analyzer-meta allowIncompleteAnalysis=true を付けてください。";
+        String found;
+        if (gapCount == 0) {
+            found = callPlaces == 1
+                    ? "failed to resolve 1 call."
+                    : "failed to resolve " + callPlaces + " calls.";
+        } else {
+            long places = callPlaces + gapCount;
+            found = places == 1
+                    ? "failed to analyze 1 location."
+                    : "failed to analyze " + places + " locations.";
+        }
+        return found + " Pass --analyzer-meta allowIncompleteAnalysis=true to output a result with omissions.";
     }
 
     /** call site の集計の後ろに、call site に属さない欠けの集計 ({@code gap[...]}) を続ける。 */

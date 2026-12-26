@@ -12,6 +12,7 @@ import java.util.Map;
 
 import static com.fukuemon.depwalk.javaanalyzer.analysis.AnalysisTestSupport.metadataOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -63,12 +64,19 @@ class SpringDiCompletenessTest {
 
         assertEquals(0, ran.exitCode(), () -> ran.records().toString() + ran.stderr());
         assertTrue(ran.byType("error").isEmpty(), () -> "no fatal error expected: " + ran.byType("error"));
-        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
-                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
-                                && "warning".equals(d.get("severity"))
-                                && "index".equals(d.get("omission"))
-                                && String.valueOf(d.get("message")).startsWith("failed to index Spring DI metadata")),
-                () -> "the index failure must stay visible as a warning: " + ran.byType("diagnostic"));
+        List<Map<String, Object>> indexDiagnostics = ran.byType("diagnostic").stream()
+                .filter(d -> "index".equals(d.get("omission")))
+                .toList();
+        assertEquals(1, indexDiagnostics.size(),
+                () -> "expected 1 index omission diagnostic: " + ran.byType("diagnostic"));
+        Map<String, Object> diag = indexDiagnostics.get(0);
+        assertEquals("JAVA_UNRESOLVED_SYMBOL", diag.get("code"));
+        assertEquals("warning", diag.get("severity"));
+        String message = String.valueOf(diag.get("message"));
+        assertTrue(message.matches("failed to index Spring DI metadata \\([\\w.$]+\\)"),
+                () -> "message must contain only the fixed text and exception class name: " + message);
+        assertFalse(message.contains("Missing"),
+                () -> "raw exception message must not be included: " + message);
         assertTrue(ran.stderr().contains("gap[JAVA_UNRESOLVED_SYMBOL:spring-di-index-failed]=1"),
                 () -> "callSiteSummary must report the index failure: " + ran.stderr());
     }
