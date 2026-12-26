@@ -323,12 +323,11 @@ class IncompleteAnalysisHintsTest {
     void reportsMissingImportedPackagesWithoutFalsePositives() throws Exception {
         Path workspace = Files.createDirectories(tempDir.resolve("missing-jar")).toRealPath();
         Path compiledClasses = Files.createDirectories(workspace.resolve("classes"));
-        Path compiledSrc = tempDir.resolve("compiled-src/com/example/beta/Local.java");
+        // com.example.beta.Local はソースの照合だけで見つかるよう、compiledClasses には別 package を置く。
+        Path compiledSrc = tempDir.resolve("compiled-src/com/example/compiled/CompiledMarker.java");
         write(compiledSrc, """
-                package com.example.beta;
-                public class Local {
-                    public void ok() {}
-                }
+                package com.example.compiled;
+                public class CompiledMarker {}
                 """);
         compile(compiledSrc, compiledClasses);
 
@@ -437,10 +436,11 @@ class IncompleteAnalysisHintsTest {
         write(appSrc.resolve("com/example/app/App.java"), """
                 package com.example.app;
                 import com.example.actual.Foo;
+                import org.example.trulymissing.TrulyMissing;
                 public class App {
                     void run() {
                         new Foo().ok();
-                        MissingHelper.call();
+                        TrulyMissing.call();
                     }
                 }
                 """);
@@ -464,6 +464,8 @@ class IncompleteAnalysisHintsTest {
 
         assertEquals(1, ran.exitCode(), ran.stderr());
         String message = (String) singleIncompleteError(ran).get("message");
+        assertTrue(message.contains("org.example.trulymissing (1 file)"),
+                () -> "truly missing package must still be reported: " + message);
         assertFalse(message.contains("com.example.actual"),
                 () -> "dependency's declared package must not be reported missing: " + message);
         assertNoUnimplementedHintsOrAbsolutePath(message, workspace);
@@ -491,8 +493,9 @@ class IncompleteAnalysisHintsTest {
         write(workspace.resolve("com/example/App.java"), """
                 package com.example;
                 import org.sym.SymHelper;
+                import org.example.trulymissing.TrulyMissing;
                 public class App {
-                    void run() { MissingHelper.call(); }
+                    void run() { TrulyMissing.call(); }
                 }
                 """);
 
@@ -504,6 +507,8 @@ class IncompleteAnalysisHintsTest {
 
         assertEquals(1, ran.exitCode(), ran.stderr());
         String message = (String) singleIncompleteError(ran).get("message");
+        assertTrue(message.contains("org.example.trulymissing (1 file)"),
+                () -> "truly missing package must still be reported: " + message);
         assertFalse(message.contains("contains no class files"),
                 () -> "symlinked non-empty classes root must not be reported as empty: " + message);
         assertFalse(message.contains("is not on the classpath"),
@@ -511,6 +516,173 @@ class IncompleteAnalysisHintsTest {
         assertFalse(message.contains("org.sym"),
                 () -> "package inside symlinked classes root must be recognized: " + message);
         assertNoUnimplementedHintsOrAbsolutePath(message, workspace);
+    }
+
+    @Test
+    @DisplayName("読めない子ディレクトリを持つ classpath の context と正常な別 context の両方に不足 import があるとき、正常な context の不足 package だけを案内する")
+    void unreadableClasspathInOneContextStillReportsMissingPackagesInHealthyContext() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("mixed-readability")).toRealPath();
+        Path badSrc = workspace.resolve("bad/src/main/java");
+        Path goodSrc = workspace.resolve("good/src/main/java");
+        write(badSrc.resolve("com/example/bad/Bad.java"), """
+                package com.example.bad;
+                import org.example.badmissing.BadMissing;
+                public class Bad {
+                    void run() { BadMissing.go(); }
+                }
+                """);
+        write(goodSrc.resolve("com/example/good/Good.java"), """
+                package com.example.good;
+                import org.example.goodmissing.GoodMissing;
+                public class Good {
+                    void run() { GoodMissing.go(); }
+                }
+                """);
+
+        Path badClasses = Files.createDirectories(workspace.resolve("bad/build/classes/java/main"));
+        Path goodClasses = Files.createDirectories(workspace.resolve("good/build/classes/java/main"));
+        Path markerSrc = tempDir.resolve("mixed-marker-src/com/example/marker/Marker.java");
+        write(markerSrc, "package com.example.marker;\npublic class Marker {}\n");
+        compile(markerSrc, badClasses);
+        compile(markerSrc, goodClasses);
+
+        Path blockedSubdir = Files.createDirectories(badClasses.resolve("blocked"));
+        Set<PosixFilePermission> originalPerms;
+        try {
+            originalPerms = Files.getPosixFilePermissions(blockedSubdir);
+            Files.setPosixFilePermissions(blockedSubdir, EnumSet.noneOf(PosixFilePermission.class));
+        } catch (UnsupportedOperationException e) {
+            Assumptions.assumeTrue(false, "POSIX permissions are not supported on this filesystem");
+            return;
+        }
+        try {
+            Assumptions.assumeFalse(Files.isReadable(blockedSubdir),
+                    "current user bypasses POSIX 000 directory permissions");
+
+            MultiContextAnalysisTestSupport.Project bad = new MultiContextAnalysisTestSupport.Project(
+                    ":bad",
+                    workspace.resolve("bad"),
+                    List.of(badSrc),
+                    List.of(),
+                    List.of(badClasses),
+                    List.of());
+            MultiContextAnalysisTestSupport.Project good = new MultiContextAnalysisTestSupport.Project(
+                    ":good",
+                    workspace.resolve("good"),
+                    List.of(goodSrc),
+                    List.of(),
+                    List.of(goodClasses),
+                    List.of());
+
+            AnalysisTestSupport.Ran ran = MultiContextAnalysisTestSupport.run(workspace, List.of(bad, good), null);
+
+            assertEquals(1, ran.exitCode(), ran.stderr());
+            String message = (String) singleIncompleteError(ran).get("message");
+            assertTrue(message.contains("org.example.goodmissing (1 file)"),
+                    () -> "healthy context's missing package must be reported: " + message);
+            assertFalse(message.contains("org.example.badmissing"),
+                    () -> "unreadable context's missing package must not be reported: " + message);
+            assertNoUnimplementedHintsOrAbsolutePath(message, workspace);
+        } finally {
+            Files.setPosixFilePermissions(blockedSubdir, originalPerms);
+        }
+    }
+
+    @Test
+    @DisplayName("拡張子の無い実体ファイルへの .jar symlink を classpath に渡したとき、中身を jar として読んで package を認識する")
+    void extensionlessJarTargetThroughSymlinkIsReadAsJar() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("extless-jar-ws")).toRealPath();
+        Path compiledClasses = Files.createDirectories(workspace.resolve("classes"));
+        Path markerSrc = tempDir.resolve("extless-marker/com/example/marker/Marker.java");
+        write(markerSrc, "package com.example.marker;\npublic class Marker {}\n");
+        compile(markerSrc, compiledClasses);
+
+        Path extlessSrc = tempDir.resolve("extless-lib/org/example/extless/Extless.java");
+        write(extlessSrc, "package org.example.extless;\npublic class Extless {}\n");
+        Path libClasses = Files.createDirectories(tempDir.resolve("extless-lib-classes"));
+        compile(extlessSrc, libClasses);
+
+        Path realBlob = tempDir.resolve("archive-blob-no-ext");
+        writeJarWithCompiledEntries(realBlob, Map.of(
+                "org/example/extless/Extless.class", libClasses.resolve("org/example/extless/Extless.class")));
+        Path symlinkJar = tempDir.resolve("lib.jar");
+        try {
+            Files.createSymbolicLink(symlinkJar, realBlob);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.assumeTrue(false, "symbolic links are not supported on this filesystem");
+            return;
+        }
+
+        write(workspace.resolve("com/example/App.java"), """
+                package com.example;
+                import org.example.extless.Extless;
+                import org.example.trulymissing.TrulyMissing;
+                public class App {
+                    void run() { TrulyMissing.call(); }
+                }
+                """);
+
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("classpath", List.of(compiledClasses.toString(), symlinkJar.toString()));
+        metadata.put("javaLanguageLevel", List.of("25"));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata, null, null, null, null);
+
+        assertEquals(1, ran.exitCode(), ran.stderr());
+        String message = (String) singleIncompleteError(ran).get("message");
+        assertTrue(message.contains("org.example.trulymissing (1 file)"),
+                () -> "truly missing package must be reported: " + message);
+        assertFalse(message.contains("org.example.extless"),
+                () -> "package inside extensionless jar symlink target must be recognized: " + message);
+        assertNoUnimplementedHintsOrAbsolutePath(message, workspace);
+    }
+
+    @Test
+    @DisplayName("解析対象から外れたソースファイルが I/O 失敗で読めないとき、その context の package 不足案内を出さない")
+    void unreadableExcludedSourceFileSuppressesMissingPackageHintForThatContext() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("unreadable-excluded-src")).toRealPath();
+        Path compiledClasses = Files.createDirectories(workspace.resolve("classes"));
+        Path markerSrc = tempDir.resolve("excluded-marker/com/example/marker/Marker.java");
+        write(markerSrc, "package com.example.marker;\npublic class Marker {}\n");
+        compile(markerSrc, compiledClasses);
+
+        write(workspace.resolve("src/com/example/App.java"), """
+                package com.example;
+                import org.example.hidden.Hidden;
+                public class App {
+                    void run() { Hidden.call(); }
+                }
+                """);
+        Path hiddenFile = workspace.resolve("src/excluded/Hidden.java");
+        write(hiddenFile, "package org.example.hidden;\npublic class Hidden { public static void call() {} }\n");
+
+        Set<PosixFilePermission> originalPerms;
+        try {
+            originalPerms = Files.getPosixFilePermissions(hiddenFile);
+            Files.setPosixFilePermissions(hiddenFile, EnumSet.noneOf(PosixFilePermission.class));
+        } catch (UnsupportedOperationException e) {
+            Assumptions.assumeTrue(false, "POSIX permissions are not supported on this filesystem");
+            return;
+        }
+        try {
+            Assumptions.assumeFalse(Files.isReadable(hiddenFile),
+                    "current user bypasses POSIX 000 file permissions");
+
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("classpath", List.of(compiledClasses.toString()));
+            metadata.put("javaLanguageLevel", List.of("25"));
+
+            AnalysisTestSupport.Ran ran = runWithSourceRootsAndExclude(
+                    workspace, List.of("src"), List.of("src/excluded/**"), metadata);
+
+            assertEquals(1, ran.exitCode(), ran.stderr());
+            String message = (String) singleIncompleteError(ran).get("message");
+            assertFalse(message.contains("org.example.hidden"),
+                    () -> "unreadable excluded source must prevent false missing-package hint: " + message);
+            assertNoUnimplementedHintsOrAbsolutePath(message, workspace);
+        } finally {
+            Files.setPosixFilePermissions(hiddenFile, originalPerms);
+        }
     }
 
     @Test
@@ -610,6 +782,12 @@ class IncompleteAnalysisHintsTest {
 
     private static AnalysisTestSupport.Ran runWithSourceRoots(
             Path workspaceRoot, List<String> sourceRoots, Map<String, Object> metadata) throws Exception {
+        return runWithSourceRootsAndExclude(workspaceRoot, sourceRoots, null, metadata);
+    }
+
+    private static AnalysisTestSupport.Ran runWithSourceRootsAndExclude(
+            Path workspaceRoot, List<String> sourceRoots, List<String> exclude, Map<String, Object> metadata)
+            throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("schemaVersion", "1");
@@ -618,6 +796,9 @@ class IncompleteAnalysisHintsTest {
         request.put("workspaceRoot", workspaceRoot.toAbsolutePath().toString());
         request.put("sourceRoots", sourceRoots);
         request.put("language", "java");
+        if (exclude != null) {
+            request.put("exclude", exclude);
+        }
         request.put("metadata", metadata);
 
         ByteArrayInputStream stdin = new ByteArrayInputStream(

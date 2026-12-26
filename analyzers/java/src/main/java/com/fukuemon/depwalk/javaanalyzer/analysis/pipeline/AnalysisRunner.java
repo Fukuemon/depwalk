@@ -119,11 +119,30 @@ public final class AnalysisRunner {
      *     全救済後も primary diagnostic として残る in-scope call site か、resolve できない宣言か、
      *     Spring DI の索引を見送った file があった場合 (完全性 gate)
      */
+    @FunctionalInterface
+    interface HintDiagnoser {
+        List<String> diagnose(
+                Path workspaceRoot,
+                List<SourceSetAnalysisContext> contexts,
+                ContextScope.Scope scope,
+                Map<String, Set<String>> reachableDependencies,
+                boolean discovered);
+    }
+
     public static RunStats run(
             AnalysisRequest request,
             AnalysisContextFactory.Result contextResult,
             RecordWriter writer,
             boolean allowIncompleteAnalysis) throws IOException, AnalyzerFatalException, IncompleteAnalysisException {
+        return run(request, contextResult, writer, allowIncompleteAnalysis, IncompleteAnalysisHints::diagnose);
+    }
+
+    static RunStats run(
+            AnalysisRequest request,
+            AnalysisContextFactory.Result contextResult,
+            RecordWriter writer,
+            boolean allowIncompleteAnalysis,
+            HintDiagnoser hintDiagnoser) throws IOException, AnalyzerFatalException, IncompleteAnalysisException {
         // source root は real path で保持されるため、record path / glob の基準も
         // real path の workspaceRoot に揃える (symlink を含む workspace 対策)。
         Path workspaceRoot;
@@ -300,7 +319,7 @@ public final class AnalysisRunner {
             IncompleteAnalysisException failure = incompleteAnalysis(primary, gaps, sootUpUnavailableContexts);
             List<String> hints;
             try {
-                hints = IncompleteAnalysisHints.diagnose(
+                hints = hintDiagnoser.diagnose(
                         workspaceRoot,
                         contexts,
                         scope,

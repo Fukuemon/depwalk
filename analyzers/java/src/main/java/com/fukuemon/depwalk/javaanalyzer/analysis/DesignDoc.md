@@ -10,6 +10,7 @@ governs:
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/spring
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/completeness
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/graph
+  - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/pipeline
 verified_commit: d44c349300a64279c33deec4daf393184b19e42c
 ---
 
@@ -260,7 +261,8 @@ index は、generator に固有の annotation の名前に依存せず、compile
 - `JAVA_INCOMPLETE_ANALYSIS` の失敗後は、不足している入力（classes の有無、`.class` の有無、どこにも無い import 先の package）を調べる。
   - 該当する項目があれば、不足した入力と次の操作の案内を `error.message` の末尾へ追加する。
   - `code`、`details`、`metadata` は変えず、絶対パスや workspace 外のディレクトリ名を含めない。
-  - 案内の生成で例外が起きても、解析の失敗を `diagnostic` や `JAVA_INTERNAL_ERROR` へ変えず、元の `JAVA_INCOMPLETE_ANALYSIS` を案内なしで送出する。
+  - 自分の classpath、自分の classes の出力、自分または到達できる依存先のソースのどれかを読めなかった context では、package 不足の案内を出さない。ほかの context の案内と classes の案内は残る。
+  - 案内の生成で実行時の例外が起きたときは、すべての案内を省いて元の `JAVA_INCOMPLETE_ANALYSIS` を送出する。解析の失敗を `diagnostic` や `JAVA_INTERNAL_ERROR` へ変えない。
 
 ### 未解決を許して結果を返す（opt-in）
 

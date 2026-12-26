@@ -28,7 +28,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -80,11 +79,22 @@ final class IncompleteAnalysisHints {
     private record FileImports(Path file, List<ImportEntry> imports) {
     }
 
-    /** 1 context 分のソース走査結果 (宣言 package・import 一覧・読み取り失敗フラグ)。 */
+    /** 1 context 分のソース走査結果 (宣言 package・import 一覧・解析済み実ファイル・読み取り失敗フラグ)。 */
     private record ContextSourceScan(
             Set<String> declaredPackages,
             List<FileImports> fileImports,
+            Set<Path> analyzedRealFiles,
             boolean unreadable) {
+    }
+
+    /** 1 ファイルの parse 結果 (I/O 失敗と構文エラーを区別する)。 */
+    private enum ParseOutcomeKind {
+        SUCCESS,
+        SYNTAX_ERROR,
+        IO_FAILURE
+    }
+
+    private record ParseOutcome(ParseOutcomeKind kind, CompilationUnit unit) {
     }
 
     /**
@@ -249,36 +259,65 @@ final class IncompleteAnalysisHints {
             Map<Path, DirectoryScan> directoryScanCache,
             List<String> hints) {
         Map<String, SourceSetAnalysisContext> contextById = new LinkedHashMap<>();
+        List<SourceSetAnalysisContext> activeContexts = new ArrayList<>();
         for (SourceSetAnalysisContext context : contexts) {
             contextById.put(context.id(), context);
+            if (!scope.filesByContext().getOrDefault(context.id(), List.of()).isEmpty()) {
+                activeContexts.add(context);
+            }
+        }
+        if (activeContexts.isEmpty()) {
+            return;
         }
 
-        // 先に全 context のソース package 宣言と import を軽量抽出し (AST はファイル単位で破棄)、
-        // 依存先 context の package 宣言も含めて照合する。
+        // まず解析対象ファイルを持つ context の解析対象ファイルだけを読み、AST を即座に破棄する。
         Map<ParserConfiguration.LanguageLevel, JavaParser> parsersByLevel = new HashMap<>();
         Map<String, ContextSourceScan> sourceScansByContext = new LinkedHashMap<>();
-        for (SourceSetAnalysisContext context : contexts) {
-            JavaParser parser = parsersByLevel.computeIfAbsent(
-                    context.languageLevel(),
-                    level -> new JavaParser(new ParserConfiguration().setLanguageLevel(level)));
-            sourceScansByContext.put(
-                    context.id(),
-                    scanContextSources(context, scope.filesByContext().getOrDefault(context.id(), List.of()), parser));
+        Set<String> contextsWithImports = new LinkedHashSet<>();
+        for (SourceSetAnalysisContext context : activeContexts) {
+            JavaParser parser = parserFor(context, parsersByLevel);
+            ContextSourceScan scan = scanAnalyzedFiles(
+                    scope.filesByContext().getOrDefault(context.id(), List.of()), parser);
+            sourceScansByContext.put(context.id(), scan);
+            if (!scan.fileImports().isEmpty() && !scan.unreadable()) {
+                contextsWithImports.add(context.id());
+            }
+        }
+        // 解析対象ファイルに import が 1 つも無いときは、解析対象外のファイルや依存先を読まない。
+        if (contextsWithImports.isEmpty()) {
+            return;
+        }
+
+        // import を持つ context とそこから到達できる依存先だけを走査対象にし、無関係な context は読まない。
+        Set<String> contextsNeedingSourceRoots = new LinkedHashSet<>(contextsWithImports);
+        for (String contextId : contextsWithImports) {
+            contextsNeedingSourceRoots.addAll(reachableDependencies.getOrDefault(contextId, Set.of()));
+        }
+        for (String contextId : contextsNeedingSourceRoots) {
+            SourceSetAnalysisContext context = contextById.get(contextId);
+            if (context == null) {
+                continue;
+            }
+            JavaParser parser = parserFor(context, parsersByLevel);
+            ContextSourceScan existing = sourceScansByContext.get(contextId);
+            ContextSourceScan completed = scanExcludedSourceRoots(context, existing, parser);
+            sourceScansByContext.put(contextId, completed);
         }
 
         Map<Path, ClasspathScan> classpathScanCache = new HashMap<>();
         Map<String, Set<Path>> missingPackageFiles = new LinkedHashMap<>();
 
-        for (SourceSetAnalysisContext context : contexts) {
-            ContextSourceScan ownScan = sourceScansByContext.get(context.id());
-            if (ownScan == null || ownScan.fileImports().isEmpty()) {
+        for (String contextId : contextsWithImports) {
+            SourceSetAnalysisContext context = contextById.get(contextId);
+            ContextSourceScan ownScan = sourceScansByContext.get(contextId);
+            if (context == null || ownScan == null || ownScan.fileImports().isEmpty()) {
                 continue;
             }
             boolean contextUnreadable = ownScan.unreadable();
             Set<String> availablePackages = new HashSet<>(SYSTEM_PACKAGES);
             availablePackages.addAll(ownScan.declaredPackages());
 
-            for (String depId : reachableDependencies.getOrDefault(context.id(), Set.of())) {
+            for (String depId : reachableDependencies.getOrDefault(contextId, Set.of())) {
                 ContextSourceScan depScan = sourceScansByContext.get(depId);
                 if (depScan != null) {
                     availablePackages.addAll(depScan.declaredPackages());
@@ -329,25 +368,31 @@ final class IncompleteAnalysisHints {
         }
     }
 
+    private static JavaParser parserFor(
+            SourceSetAnalysisContext context, Map<ParserConfiguration.LanguageLevel, JavaParser> parsersByLevel) {
+        return parsersByLevel.computeIfAbsent(
+                context.languageLevel(),
+                level -> new JavaParser(new ParserConfiguration().setLanguageLevel(level)));
+    }
+
     /**
-     * 1 context の解析対象ファイルと source root を 1 ファイルずつ処理し、
-     * AST を保持せずに宣言 package と import だけを抽出する。
+     * 1 context の解析対象ファイルだけを 1 ファイルずつ処理し、AST を保持せずに
+     * 宣言 package と import だけを抽出する。
      */
-    private static ContextSourceScan scanContextSources(
-            SourceSetAnalysisContext context, List<Path> analyzedFiles, JavaParser parser) {
+    private static ContextSourceScan scanAnalyzedFiles(List<Path> analyzedFiles, JavaParser parser) {
         Set<String> declaredPackages = new HashSet<>();
         List<FileImports> fileImports = new ArrayList<>(analyzedFiles.size());
         Set<Path> analyzedRealFiles = new HashSet<>();
-        boolean[] unreadable = {false};
+        boolean unreadable = false;
 
         for (Path file : analyzedFiles) {
-            Path realFile = normalizeKey(file);
-            analyzedRealFiles.add(realFile);
-            CompilationUnit cu = parseCompleteUnit(parser, file);
-            if (cu == null) {
-                unreadable[0] = true;
+            analyzedRealFiles.add(normalizeKey(file));
+            ParseOutcome outcome = parseUnit(parser, file);
+            if (outcome.kind() != ParseOutcomeKind.SUCCESS) {
+                unreadable = true;
                 continue;
             }
+            CompilationUnit cu = outcome.unit();
             cu.getPackageDeclaration().ifPresent(pkg -> declaredPackages.add(pkg.getNameAsString()));
             List<ImportEntry> imports = new ArrayList<>();
             for (ImportDeclaration imp : cu.getImports()) {
@@ -362,8 +407,21 @@ final class IncompleteAnalysisHints {
             // cu はここで参照を手放す (context 全ファイルの AST を同時保持しない)。
         }
 
-        // include / exclude で解析対象から外れたファイルも型解決の参照先になり得るため、
-        // source root 配下の未処理 .java から package 宣言 (読めない場合はディレクトリ名) を補う。
+        return new ContextSourceScan(
+                Set.copyOf(declaredPackages), List.copyOf(fileImports), Set.copyOf(analyzedRealFiles), unreadable);
+    }
+
+    /**
+     * 解析対象から外れた source root 配下の {@code .java} から package 宣言を補う。
+     * I/O 失敗は {@code unreadable} として扱い、構文エラーのときだけディレクトリ名で補う。
+     */
+    private static ContextSourceScan scanExcludedSourceRoots(
+            SourceSetAnalysisContext context, ContextSourceScan existing, JavaParser parser) {
+        Set<String> declaredPackages = new HashSet<>(existing != null ? existing.declaredPackages() : Set.of());
+        List<FileImports> fileImports = existing != null ? existing.fileImports() : List.of();
+        Set<Path> analyzedRealFiles = existing != null ? existing.analyzedRealFiles() : Set.of();
+        boolean[] unreadable = {existing != null && existing.unreadable()};
+
         for (Path root : context.sourceRoots()) {
             Path realRoot = resolveDirectoryRealPath(root);
             if (realRoot == null) {
@@ -381,10 +439,16 @@ final class IncompleteAnalysisHints {
                                 if (analyzedRealFiles.contains(normalizeKey(file))) {
                                     return FileVisitResult.CONTINUE;
                                 }
-                                CompilationUnit cu = parseCompleteUnit(parser, file);
-                                if (cu != null) {
-                                    cu.getPackageDeclaration()
+                                ParseOutcome outcome = parseUnit(parser, file);
+                                if (outcome.kind() == ParseOutcomeKind.SUCCESS) {
+                                    outcome.unit().getPackageDeclaration()
                                             .ifPresent(pkg -> declaredPackages.add(pkg.getNameAsString()));
+                                    return FileVisitResult.CONTINUE;
+                                }
+                                if (outcome.kind() == ParseOutcomeKind.IO_FAILURE) {
+                                    // 読めなかったファイルをディレクトリ名で推測すると、本当の package を
+                                    // 見落として不足と誤報し得るため unreadable とする。
+                                    unreadable[0] = true;
                                     return FileVisitResult.CONTINUE;
                                 }
                                 Path parent = realRoot.relativize(file).getParent();
@@ -416,7 +480,7 @@ final class IncompleteAnalysisHints {
             }
         }
 
-        return new ContextSourceScan(Set.copyOf(declaredPackages), List.copyOf(fileImports), unreadable[0]);
+        return new ContextSourceScan(Set.copyOf(declaredPackages), fileImports, analyzedRealFiles, unreadable[0]);
     }
 
     /**
@@ -481,9 +545,8 @@ final class IncompleteAnalysisHints {
             if (!Files.isRegularFile(path)) {
                 return ClasspathScan.UNREADABLE;
             }
-            if (!path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
-                return new ClasspathScan(false, Set.of());
-            }
+            // TypeSolverFactory と同じく拡張子に依らず通常ファイルを jar (zip) として開く。
+            // 拡張子の無い実体への symlink (例: lib.jar -> blob) を見落とさないため。
             Set<String> packages = new HashSet<>();
             try (ZipFile zip = new ZipFile(path.toFile())) {
                 Enumeration<? extends ZipEntry> entries = zip.entries();
@@ -599,15 +662,15 @@ final class IncompleteAnalysisHints {
         return sb.toString();
     }
 
-    private static CompilationUnit parseCompleteUnit(JavaParser parser, Path file) {
+    private static ParseOutcome parseUnit(JavaParser parser, Path file) {
         try {
             ParseResult<CompilationUnit> result = parser.parse(file);
             if (!result.isSuccessful() || result.getResult().isEmpty()) {
-                return null;
+                return new ParseOutcome(ParseOutcomeKind.SYNTAX_ERROR, null);
             }
-            return result.getResult().get();
+            return new ParseOutcome(ParseOutcomeKind.SUCCESS, result.getResult().get());
         } catch (IOException | RuntimeException ignored) {
-            return null;
+            return new ParseOutcome(ParseOutcomeKind.IO_FAILURE, null);
         }
     }
 
