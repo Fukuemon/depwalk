@@ -7,8 +7,6 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
-import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
@@ -71,14 +69,6 @@ final class AttributionSites {
         return typeSiteOfExpression(mce.getScope().get());
     }
 
-    /**
-     * 式を評価した静的型の {@link TypeSite} を返す。
-     *
-     * <p>型変数や wildcard は、そのままでは reference type 宣言を取得できないため erasure を使う。
-     * たとえば {@code T extends ChildService} の receiver は {@code ChildService} として扱い、
-     * 上限境界に含まれない実装を dispatch 候補へ混入させない。型解決または erasure に失敗した場合は
-     * {@code null} を返す。
-     */
     /** 括弧を外した式を返す。 */
     static Expression unwrapParentheses(Expression expr) {
         Expression current = expr;
@@ -114,8 +104,8 @@ final class AttributionSites {
 
     /**
      * 式が enum の定数の本体の中の {@code this.field} (括弧を含む) で、定数の本体が同名の field を
-     * 宣言しているかを返す。JavaParser は {@code this} を enum として解くため、enum の同名 field に
-     * 誤って結び付くのを検出する。
+     * 宣言しているかを返す。JavaParser は {@code this} を enum として解くため、解決が失敗した後の
+     * 救済・型復元で enum の同名 field に誤って結び付くのを防ぐ。
      */
     static boolean isEnumConstantDeclaredThisField(Expression expr) {
         if (!(unwrapParentheses(expr) instanceof FieldAccessExpr fieldAccess)) {
@@ -136,31 +126,13 @@ final class AttributionSites {
     }
 
     /**
-     * enum の定数の本体が、指定された名前と引数数 (または可変長引数) で候補になりうる method を
-     * 宣言しているかを返す。
+     * 式を評価した静的型の {@link TypeSite} を返す。
+     *
+     * <p>型変数や wildcard は、そのままでは reference type 宣言を取得できないため erasure を使う。
+     * たとえば {@code T extends ChildService} の receiver は {@code ChildService} として扱い、
+     * 上限境界に含まれない実装を dispatch 候補へ混入させない。型解決または erasure に失敗した場合は
+     * {@code null} を返す。
      */
-    static boolean declaresApplicableMethod(EnumConstantDeclaration constant, String methodName, int arity) {
-        for (BodyDeclaration<?> member : constant.getClassBody()) {
-            if (member instanceof MethodDeclaration md
-                    && md.getNameAsString().equals(methodName)
-                    && (md.getParameters().size() == arity
-                            || md.getParameters().stream().anyMatch(Parameter::isVarArgs))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** enum の定数の本体が、指定された名前の method を 1 つ以上宣言しているかを返す。 */
-    static boolean declaresMethodNamed(EnumConstantDeclaration constant, String methodName) {
-        for (BodyDeclaration<?> member : constant.getClassBody()) {
-            if (member instanceof MethodDeclaration md && md.getNameAsString().equals(methodName)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     static TypeSite typeSiteOfExpression(Expression expr) {
         Optional<EnumConstantDeclaration> constant = enumConstantForUnqualifiedThis(expr);
         if (constant.isPresent()) {

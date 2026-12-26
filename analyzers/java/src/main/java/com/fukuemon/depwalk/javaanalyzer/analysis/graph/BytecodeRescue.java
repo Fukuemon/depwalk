@@ -312,15 +312,7 @@ final class BytecodeRescue {
             return BinaryNames.forTypeLikeNode(constant.get());
         }
         if (AttributionSites.isEnumConstantDeclaredThisField(scope)) {
-            Expression unwrapped = AttributionSites.unwrapParentheses(scope);
-            if (unwrapped instanceof FieldAccessExpr fieldAccess) {
-                Optional<EnumConstantDeclaration> fieldConstant =
-                        AttributionSites.enumConstantForUnqualifiedThis(fieldAccess.getScope());
-                if (fieldConstant.isPresent()) {
-                    return enclosingBytecodeFieldType(fieldAccess.getNameAsString(), fieldConstant.get());
-                }
-            }
-            return null;
+            return enumConstantThisFieldType(scope);
         }
         try {
             ResolvedType scopeType = scope.calculateResolvedType().erasure();
@@ -329,14 +321,20 @@ final class BytecodeRescue {
             }
             return BinaryNames.erasureOf(scopeType);
         } catch (RuntimeException | LinkageError e) {
-            Expression unwrapped = AttributionSites.unwrapParentheses(scope);
-            if (unwrapped instanceof FieldAccessExpr fieldAccess
-                    && AttributionSites.isUnqualifiedThis(fieldAccess.getScope())) {
-                Node enclosing = BinaryNames.enclosingClassOf(fieldAccess).orElse(null);
-                return enclosingBytecodeFieldType(fieldAccess.getNameAsString(), enclosing);
-            }
-            return null;
+            return enumConstantThisFieldType(scope);
         }
+    }
+
+    /** enum の定数の本体の修飾の無い {@code this.field} に限り、定数の本体の bytecode field 型を返す。 */
+    private String enumConstantThisFieldType(Expression scope) {
+        if (AttributionSites.unwrapParentheses(scope) instanceof FieldAccessExpr fieldAccess) {
+            Optional<EnumConstantDeclaration> fieldConstant =
+                    AttributionSites.enumConstantForUnqualifiedThis(fieldAccess.getScope());
+            if (fieldConstant.isPresent()) {
+                return enclosingBytecodeFieldType(fieldAccess.getNameAsString(), fieldConstant.get());
+            }
+        }
+        return null;
     }
 
     /**

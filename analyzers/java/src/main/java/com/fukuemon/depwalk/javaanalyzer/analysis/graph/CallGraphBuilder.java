@@ -152,7 +152,6 @@ public final class CallGraphBuilder {
         this.methodReferences = new MethodReferenceResolver(
                 attributionResolver,
                 methodSymbols,
-                sourceMethodIndex,
                 bytecodeRescue,
                 unresolvedCallClassifier,
                 diagnostics,
@@ -369,19 +368,6 @@ public final class CallGraphBuilder {
         // 通常 external target として excluded 終端し、listener への edge は outcome
         // ledger の外で emit される。
         eventEdges.emit(mce, ctx);
-        // JavaParser は enum 定数本体内の this を囲む enum として解決するため、定数本体が宣言する
-        // 同名 field への this.field 呼び出しは solver に任せず bytecode 救済経路で定数本体の型を引く。
-        if (mce.getScope().isPresent() && AttributionSites.isEnumConstantDeclaredThisField(mce.getScope().get())) {
-            recordResolutionFailure(
-                    mce, CallSiteId.CallKind.METHOD_CALL, ctx,
-                    unresolvedCallClassifier.classifyMethodCall(mce, ctx.enclosingTypeNode()),
-                    new PendingDiagnostic(
-                            "unresolved-method-call", mce.getNameAsString(),
-                            () -> diagnostics.metadataOf(
-                                    UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, null, mce.getScope().orElse(null),
-                                    "implicit-this")));
-            return;
-        }
         ResolvedMethodDeclaration resolved;
         try {
             resolved = mce.resolve();
@@ -397,37 +383,6 @@ public final class CallGraphBuilder {
                             () -> diagnostics.metadataOf(
                                     UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, mce.getScope().orElse(null),
                                     "implicit-this")));
-            return;
-        }
-        // 定数本体の修飾の無い this による呼び出しで、定数本体が候補になりうる method を宣言している場合、
-        // JavaParser は定数本体の宣言を飛ばして enum の宣言へ結び付ける。定数本体の一意な source 宣言へ
-        // 結び付けられるときだけ採用し、競合があるときは救済・診断経路へ回す。
-        EnumConstantDeclaration thisConstant = mce.getScope()
-                .flatMap(AttributionSites::enumConstantForUnqualifiedThis)
-                .orElse(null);
-        if (thisConstant != null
-                && AttributionSites.declaresApplicableMethod(
-                        thisConstant, mce.getNameAsString(), mce.getArguments().size())) {
-            SourceMethodIndex.AnonymousMember member = sourceMethodIndex
-                    .findAnonymousMember(new SootUpTypeHierarchyIndex.MethodCandidate(
-                            BinaryNames.forTypeLikeNode(thisConstant),
-                            resolved.getName(),
-                            AttributionSites.paramBinaryNames(resolved)))
-                    .orElse(null);
-            if (member != null) {
-                emitResolvedEdge(
-                        mce, CallSiteId.CallKind.METHOD_CALL, ctx, member.symbol(),
-                        CallEdgeMetadata.forCall(member.dispatch(), ctx.viaLambda()));
-            } else {
-                recordResolutionFailure(
-                        mce, CallSiteId.CallKind.METHOD_CALL, ctx,
-                        unresolvedCallClassifier.classifyMethodCall(mce, ctx.enclosingTypeNode()),
-                        new PendingDiagnostic(
-                                "unresolved-method-call", mce.getNameAsString(),
-                                () -> diagnostics.metadataOf(
-                                        UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, null, mce.getScope().orElse(null),
-                                        "implicit-this")));
-            }
             return;
         }
         callableInvocations.emit(mce, ctx, resolved);
