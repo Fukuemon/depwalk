@@ -47,7 +47,12 @@ public final class Main {
      * @param args command-line 引数。現在は使用しない
      */
     public static void main(String[] args) {
-        int exitCode = run(System.in, System.out, System.err);
+        // stdout は Protocol の JSONL 専用のため、RecordWriter には元の標準出力を渡し、
+        // System.out は null sink へ差し替えて外部ライブラリの直接出力を防ぐ。
+        // System.err は JVM の OutOfMemoryError 出力を残すため差し替えない。
+        PrintStream protocolOut = System.out;
+        System.setOut(new PrintStream(OutputStream.nullOutputStream(), false, StandardCharsets.UTF_8));
+        int exitCode = run(System.in, protocolOut, System.err);
         System.exit(exitCode);
     }
 
