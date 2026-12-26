@@ -134,11 +134,6 @@ final class AttributionSites {
      * {@code null} を返す。
      */
     static TypeSite typeSiteOfExpression(Expression expr) {
-        Optional<EnumConstantDeclaration> constant = enumConstantForUnqualifiedThis(expr);
-        if (constant.isPresent()) {
-            return new TypeSite(
-                    BinaryNames.forTypeLikeNode(constant.get()), SourceLocations.filePathOf(constant.get()));
-        }
         try {
             ResolvedType erasedReceiverType = expr.calculateResolvedType().erasure();
             if (!erasedReceiverType.isReferenceType()) {

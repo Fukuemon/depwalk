@@ -14,9 +14,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("enum の定数の本体と匿名クラスの binary name")
@@ -455,6 +458,114 @@ class CompilerClassNameTest {
         assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
                         "java:com.example.R#f(int)".equals(edge.get("calleeMethodId"))),
                 () -> ran.byType("callEdge").toString());
+    }
+
+    @Test
+    @DisplayName("外部 interface の default メソッドを定数の本体から this.f() で呼ぶとき、宣言順によらず E への引き上げと位置のある E$1 の候補が出る")
+    void explicitThisCallToExternalDefaultMethodPreservesOverrideLocationAndCandidate(
+            @TempDir Path temp) throws Exception {
+        Path apiJar = buildExternalApiJar(temp);
+        assertExternalDefaultMethodResult(temp.resolve("run-first"), apiJar, """
+                package com.example;
+                public enum E implements api.I {
+                    A {
+                        void run() { this.f(); }
+                        public void f() {}
+                    }
+                }
+                """);
+        assertExternalDefaultMethodResult(temp.resolve("override-first"), apiJar, """
+                package com.example;
+                public enum E implements api.I {
+                    A {
+                        public void f() {}
+                        void run() { this.f(); }
+                    }
+                }
+                """);
+    }
+
+    @Test
+    @DisplayName("定数の本体の this::f を local 実行と引数渡しに使うとき、viaMethodReference と viaCallableInvocation の edge が出る")
+    void explicitThisMethodReferenceProducesMethodReferenceAndCallableInvocationEdges(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package com.example;
+                public enum E {
+                    A {
+                        void f(int i) {}
+                        void use(int i) {}
+                        void run() {
+                            Runnable r = this::f;
+                            r.run();
+                            this.use(this::f);
+                        }
+                    };
+                    void f() {}
+                    void use(Runnable task) {
+                        task.run();
+                    }
+                }
+                """;
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/E.java", source));
+        AnalysisTestSupport.Ran ran =
+                AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        assertEdgeWithFlag(ran, "java:com.example.E$1#run()", "java:com.example.E#f()", "viaMethodReference");
+        assertEdgeWithFlag(ran, "java:com.example.E$1#run()", "java:com.example.E#f()", "viaCallableInvocation");
+        assertEdgeWithFlag(
+                ran, "java:com.example.E#use(java.lang.Runnable)", "java:com.example.E#f()", "viaCallableInvocation");
+    }
+
+    private static Path buildExternalApiJar(Path root) throws Exception {
+        Path apiClasses = root.resolve("api-classes");
+        AnalysisTestSupport.compileFixture(
+                root.resolve("api-src"), apiClasses, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("api/I.java", "package api; public interface I { default void f() {} }"));
+        Path apiJar = root.resolve("api.jar");
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(apiJar));
+                Stream<Path> files = Files.walk(apiClasses)) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+                String entryName = apiClasses.relativize(file).toString().replace('\\', '/');
+                jar.putNextEntry(new JarEntry(entryName));
+                Files.copy(file, jar);
+                jar.closeEntry();
+            }
+        }
+        return apiJar;
+    }
+
+    private static void assertExternalDefaultMethodResult(Path caseDir, Path apiJar, String source) throws Exception {
+        Path workspace = caseDir.resolve("workspace");
+        Path classes = caseDir.resolve("classes");
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                caseDir.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(apiJar),
+                Map.of("com/example/E.java", source));
+        Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata(apiJar.toString(), classes.toString());
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.E#f()");
+        assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.E$1#f()");
+        Map<String, Object> liftedNode = node(ran, "java:com.example.E#f()");
+        assertEquals(Boolean.TRUE, AnalysisTestSupport.metadataOf(liftedNode).get("inherited"), liftedNode::toString);
+        Map<String, Object> overrideNode = node(ran, "java:com.example.E$1#f()");
+        assertTrue(overrideNode.get("sourceLocation") != null, overrideNode::toString);
+        assertNull(AnalysisTestSupport.metadataOf(overrideNode).get("inherited"), overrideNode::toString);
+    }
+
+    private static void assertEdgeWithFlag(
+            AnalysisTestSupport.Ran ran, String caller, String callee, String flagKey) {
+        assertTrue(ran.byType("callEdge").stream().anyMatch(edge ->
+                        caller.equals(edge.get("callerMethodId"))
+                                && callee.equals(edge.get("calleeMethodId"))
+                                && Boolean.TRUE.equals(AnalysisTestSupport.metadataOf(edge).get(flagKey))),
+                () -> caller + " -> " + callee + " with " + flagKey + "=true not found in " + ran.byType("callEdge"));
     }
 
     /** workspace と classpath のどちらにも無い型 {@code Missing} を引数に使う source を解析する。 */
