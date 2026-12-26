@@ -92,6 +92,7 @@ public final class AnalysisContextFactory {
                 List.copyOf(classesOutputs),
                 List.of(),
                 level,
+                levelText,
                 preview);
         return new Result(List.of(context), warnings);
     }
@@ -166,6 +167,7 @@ public final class AnalysisContextFactory {
                     List.copyOf(classesOutputs),
                     List.copyOf(dependencyIds),
                     level.get(),
+                    project.getSourceLanguageLevel(),
                     project.isPreviewEnabled()));
         }
 
