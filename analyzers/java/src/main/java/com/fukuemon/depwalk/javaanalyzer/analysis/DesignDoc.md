@@ -287,6 +287,32 @@ method reference（constructor reference を含む）と、明示の constructor
 救済と分類を試みてから diagnostic にする。  
 outcome ledger の 3 つの終端と帰属の意味論は、method call と同じものを当てる。
 
+匿名クラスと、本体を持つ enum の定数も、workspace のソースの宣言の索引に登録する。  
+そのため、匿名クラスと定数の本体の中の解決できない呼び出しは、scope の外として除外せず、救済か未解決の diagnostic の対象にする。
+
+匿名クラスと enum の定数の本体の member を bytecode の index で救済したときは、名前付きのクラスとは出力を分ける。  
+匿名クラスと定数の本体の member はソースに宣言があるため、`project-bytecode` の node や `calleeOrigin: "project-bytecode-member"` の edge にはしない。  
+救済先がソースの宣言の 1 つに決まるときだけ、`sourceLocation` を持つそのソースの宣言の node への edge にする。  
+edge の `dispatch` は、宣言が static なら `static`、それ以外は `virtual` にする。  
+method reference では edge に `viaMethodReference: true` も付ける。
+
+救済しない条件は次のとおり。
+
+- 同じ名前で引数の数が同じか可変長引数を持つ、型の違う method が、匿名クラスや定数の本体か、enum 自身と supertype を含む継承元にあるときは、救済しない。
+  - 呼び出し先が 1 つに決まらないため、未解決の diagnostic として数える。
+  - JavaParser の解決が失敗した後に method の戻り値から後続の呼び出しの receiver の型を復元するときも、この一意性の判定を適用する。決まらないときは型の復元と external の判定を止め、未解決の diagnostic として残す。
+- 継承元の解決に失敗したとき（isolable な解決の失敗、または継承元の型宣言を取得できないとき）も救済しない。
+  - 未知の RuntimeException と LinkageError は競合として扱わず伝播させる。
+
+enum の定数の本体にある修飾のない `this`（括弧で囲んだ式を含む）は、JavaParser の解決が失敗した後の救済と型の復元に限り、囲む enum ではなく定数の匿名クラスとして扱う。  
+`this` の呼び出し、`this::method`、`this.field` を対象にし、`E.this` と入れ子の匿名クラスやローカルクラスの `this` は対象外にする。  
+JavaParser の解決に成功したときは、定数の本体の `this` 自身を receiver とする `this.f()` と `this::f`、および暗黙の `this` で呼ぶ `f()` に限り、囲む enum を receiver の型にする。  
+このとき JavaParser の結果をそのまま使う。`this.field.f()` は field の型を使い、継承階層の外からの static import は宣言型を使う。  
+そのため、定数の本体が enum にある同じ名前の method か field を引数の型や field の型を変えて宣言している場合、`this` の有無にかかわらず enum の側に結び付くことがある（制約）。
+
+名前付きのクラスの救済は変えない。  
+既存の `project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge のままにする。
+
 ### 呼び出し元の型が分からないとき
 
 receiver の型を取れない call は、次の順で分類を試みてから diagnostic にする。  

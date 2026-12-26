@@ -58,7 +58,7 @@ public final class EventListenerIndex {
             }
             try {
                 ResolvedMethodDeclaration resolved = method.resolve();
-                String declaringType = BinaryNames.forResolvedDeclaration(resolved.declaringType());
+                String declaringType = BinaryNames.declaringTypeOf(resolved);
                 var paramType = resolved.getParam(0).getType();
                 String eventType = BinaryNames.erasureOf(paramType);
                 Set<String> conditions = new TreeSet<>(SpringAnnotations.conditionTypes(method));

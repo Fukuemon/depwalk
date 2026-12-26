@@ -9,6 +9,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyInde
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
@@ -18,7 +19,6 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
-import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.expr.TypeExpr;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
@@ -47,6 +47,7 @@ final class BytecodeRescue {
     private final WorkspaceSourceDeclarationIndex declIndex;
     private final ProjectBytecodeMemberIndex bytecodeIndex;
     private final ReachableOwners reachableOwners;
+    private final SourceMethodIndex sourceMethodIndex;
     private final GenericChainTypes genericChainTypes;
 
     /**
@@ -59,12 +60,33 @@ final class BytecodeRescue {
             SootUpTypeHierarchyIndex sootUpIndex,
             WorkspaceSourceDeclarationIndex declIndex,
             ProjectBytecodeMemberIndex bytecodeIndex,
-            ReachableOwners reachableOwners) {
+            ReachableOwners reachableOwners,
+            SourceMethodIndex sourceMethodIndex) {
         this.sootUpIndex = sootUpIndex;
         this.declIndex = declIndex;
         this.bytecodeIndex = bytecodeIndex;
         this.reachableOwners = reachableOwners;
-        this.genericChainTypes = new GenericChainTypes(bytecodeIndex);
+        this.sourceMethodIndex = sourceMethodIndex;
+        this.genericChainTypes = new GenericChainTypes(bytecodeIndex, this::isRescuableMethodCandidate);
+    }
+
+    /**
+     * 匿名クラス (enum の定数の本体を含む) の bytecode 候補が、source の宣言 1 つに決まるかを検査する。
+     * 名前付きのクラスの候補はそのまま通す。
+     */
+    boolean isRescuableMethodCandidate(
+            String ownerBinaryName, SootUpTypeHierarchyIndex.MethodCandidate candidate) {
+        Optional<WorkspaceSourceDeclarationIndex.TypeLocation> owner = declIndex.find(ownerBinaryName);
+        if (owner.isPresent() && owner.get().anonymous()) {
+            return sourceMethodIndex.findAnonymousMember(candidate).isPresent();
+        }
+        return true;
+    }
+
+    private Optional<SootUpTypeHierarchyIndex.MethodCandidate> uniqueRescuableMethod(
+            String ownerBinaryName, String methodName, int arity) {
+        return bytecodeIndex.uniqueMethod(ownerBinaryName, methodName, arity)
+                .filter(candidate -> isRescuableMethodCandidate(ownerBinaryName, candidate));
     }
 
     /** owner の型が workspace の source 宣言の索引に無ければ、scope の外にあるとみなす。 */
@@ -130,7 +152,7 @@ final class BytecodeRescue {
         if (owner == null) {
             return null;
         }
-        var candidate = bytecodeIndex.uniqueMethod(ownerBinaryName, mce.getNameAsString(), mce.getArguments().size())
+        var candidate = uniqueRescuableMethod(ownerBinaryName, mce.getNameAsString(), mce.getArguments().size())
                 .orElse(null);
         if (candidate == null) {
             return null;
@@ -237,7 +259,11 @@ final class BytecodeRescue {
                 .filter(method -> method.parameterTypes().size() == arity)
                 .filter(method -> method.isStatic() == wantStatic)
                 .toList();
-        return matches.size() == 1 ? matches.get(0) : null;
+        if (matches.size() != 1) {
+            return null;
+        }
+        SootUpTypeHierarchyIndex.MethodCandidate candidate = matches.get(0);
+        return isRescuableMethodCandidate(ownerBinaryName, candidate) ? candidate : null;
     }
 
     /**
@@ -280,15 +306,35 @@ final class BytecodeRescue {
 
     /** method reference の参照先 owner (scope 式の静的型 erasure)。 */
     String methodReferenceOwner(MethodReferenceExpr mre) {
+        Expression scope = mre.getScope();
+        Optional<EnumConstantDeclaration> constant = AttributionSites.enumConstantForUnqualifiedThis(scope);
+        if (constant.isPresent()) {
+            return BinaryNames.forTypeLikeNode(constant.get());
+        }
+        if (AttributionSites.isEnumConstantDeclaredThisField(scope)) {
+            return enumConstantThisFieldType(scope);
+        }
         try {
-            ResolvedType scopeType = mre.getScope().calculateResolvedType().erasure();
+            ResolvedType scopeType = scope.calculateResolvedType().erasure();
             if (!scopeType.isReferenceType()) {
                 return null;
             }
             return BinaryNames.erasureOf(scopeType);
         } catch (RuntimeException | LinkageError e) {
-            return null;
+            return enumConstantThisFieldType(scope);
         }
+    }
+
+    /** enum の定数の本体の修飾の無い {@code this.field} に限り、定数の本体の bytecode field 型を返す。 */
+    private String enumConstantThisFieldType(Expression scope) {
+        if (AttributionSites.unwrapParentheses(scope) instanceof FieldAccessExpr fieldAccess) {
+            Optional<EnumConstantDeclaration> fieldConstant =
+                    AttributionSites.enumConstantForUnqualifiedThis(fieldAccess.getScope());
+            if (fieldConstant.isPresent()) {
+                return enclosingBytecodeFieldType(fieldAccess.getNameAsString(), fieldConstant.get());
+            }
+        }
+        return null;
     }
 
     /**
@@ -387,7 +433,7 @@ final class BytecodeRescue {
             }
         }
         if (expr instanceof FieldAccessExpr fieldAccess
-                && fieldAccess.getScope() instanceof ThisExpr) {
+                && AttributionSites.isUnqualifiedThis(fieldAccess.getScope())) {
             return enclosingBytecodeFieldType(fieldAccess.getNameAsString(), enclosingTypeNode);
         }
         if (!(expr instanceof MethodCallExpr link)) {
@@ -405,8 +451,7 @@ final class BytecodeRescue {
         if (receiverOwner == null) {
             return null;
         }
-        var candidate = bytecodeIndex
-                .uniqueMethod(receiverOwner, link.getNameAsString(), link.getArguments().size())
+        var candidate = uniqueRescuableMethod(receiverOwner, link.getNameAsString(), link.getArguments().size())
                 .orElse(null);
         if (candidate == null) {
             return null;
@@ -510,7 +555,7 @@ final class BytecodeRescue {
                 return forwardVerifyExternalChain(fieldType, links);
             }
             if (cursor instanceof FieldAccessExpr fieldAccess
-                    && fieldAccess.getScope() instanceof ThisExpr) {
+                    && AttributionSites.isUnqualifiedThis(fieldAccess.getScope())) {
                 String fieldType = enclosingBytecodeFieldType(fieldAccess.getNameAsString(), enclosingTypeNode);
                 if (fieldType == null || !isOutsideScope(fieldType)) {
                     return false;
@@ -636,6 +681,13 @@ final class BytecodeRescue {
 
     /** 式の静的型 erasure。reference type として解決できなければ null。 */
     private static String tryTypeErasureOf(Expression expression) {
+        Optional<EnumConstantDeclaration> constant = AttributionSites.enumConstantForUnqualifiedThis(expression);
+        if (constant.isPresent()) {
+            return BinaryNames.forTypeLikeNode(constant.get());
+        }
+        if (AttributionSites.isEnumConstantDeclaredThisField(expression)) {
+            return null;
+        }
         try {
             ResolvedType type = expression.calculateResolvedType().erasure();
             if (!type.isReferenceType()) {
@@ -649,6 +701,16 @@ final class BytecodeRescue {
 
     /** 救済対象 method call の owner (receiver の static type、暗黙 this は囲み型)。 */
     String bytecodeRescueOwner(MethodCallExpr mce, Node enclosingTypeNode) {
+        if (mce.getScope().isPresent()) {
+            Expression scope = mce.getScope().get();
+            Optional<EnumConstantDeclaration> constant = AttributionSites.enumConstantForUnqualifiedThis(scope);
+            if (constant.isPresent()) {
+                return BinaryNames.forTypeLikeNode(constant.get());
+            }
+            if (AttributionSites.isEnumConstantDeclaredThisField(scope)) {
+                return bytecodeFieldReceiverType(mce, enclosingTypeNode);
+            }
+        }
         try {
             if (mce.getScope().isPresent()) {
                 ResolvedType scopeType = mce.getScope().get().calculateResolvedType();
@@ -676,14 +738,14 @@ final class BytecodeRescue {
             return null;
         }
         String fieldName = null;
-        var scope = mce.getScope().get();
+        Expression scope = AttributionSites.unwrapParentheses(mce.getScope().get());
         if (scope instanceof NameExpr nameExpr) {
             if (LocalDeclarations.sameNameDeclaredInMember(nameExpr)) {
                 return null;
             }
             fieldName = nameExpr.getNameAsString();
         } else if (scope instanceof FieldAccessExpr fieldAccess
-                && fieldAccess.getScope() instanceof ThisExpr) {
+                && AttributionSites.isUnqualifiedThis(fieldAccess.getScope())) {
             fieldName = fieldAccess.getNameAsString();
         }
         if (fieldName == null) {

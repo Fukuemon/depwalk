@@ -6,6 +6,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.RelativePaths;
 import com.fukuemon.depwalk.javaanalyzer.preflight.AnalyzerFatalException;
 
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.TypeDeclaration;
 
 import java.nio.file.Path;
@@ -28,8 +29,9 @@ public final class WorkspaceSourceDeclarationIndex {
      * @param contextId 所有解析 context
      * @param path workspace 相対 path
      * @param beginLine 宣言の開始行 (1-based)
+     * @param anonymous 匿名クラス (enum の定数の本体を含む) かどうか
      */
-    public record TypeLocation(String contextId, String path, int beginLine) {
+    public record TypeLocation(String contextId, String path, int beginLine, boolean anonymous) {
     }
 
     private final Path workspaceRoot;
@@ -61,7 +63,7 @@ public final class WorkspaceSourceDeclarationIndex {
         if (path == null) {
             return;
         }
-        for (TypeDeclaration<?> type : cu.findAll(TypeDeclaration.class)) {
+        for (Node type : cu.findAll(Node.class, BinaryNames::isTypeLike)) {
             String binaryName;
             try {
                 binaryName = BinaryNames.forTypeLikeNode(type);
@@ -70,7 +72,8 @@ public final class WorkspaceSourceDeclarationIndex {
             }
             int line = type.getRange().map(r -> r.begin.line).orElse(1);
             TypeLocation existing =
-                    typesByBinaryName.putIfAbsent(binaryName, new TypeLocation(contextId, path, line));
+                    typesByBinaryName.putIfAbsent(binaryName, new TypeLocation(
+                            contextId, path, line, !(type instanceof TypeDeclaration<?>)));
             if (existing != null && !existing.contextId().equals(contextId)) {
                 throw new AnalyzerFatalException(
                         JavaErrorCode.JAVA_INVALID_SOURCE_ROOTS,

@@ -69,9 +69,30 @@ Java の overload の解決は erasure に基づき、erasure だけで overload
 ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../../../../../../../../../../adr/analyzer-protocol-jsonl-spi.md)
 
 匿名クラスのメソッドは、宣言型に binary name を採番して扱う。  
-採番は、直近の enclosing class ごとに、1 から始まるソースの出現の順で行う（`com.example.Outer$1`。JVM の binary name と互換がある）。  
+本体を持つ enum の定数も匿名クラスとして扱う。  
+本体を持たない enum の定数には番号を振らない。  
+空の本体（`EMPTY {}`）を持つ定数には番号を振る。  
+番号は、直近の enclosing class ごとに、匿名クラスと本体を持つ enum の定数を合わせた 1 から始まる連番にする（`com.example.Outer$1`）。  
+採番した型名は JVM の binary name と互換がある。  
+enum の定数の引数とアノテーションは、囲む enum の側に属し、定数の本体には属さない。  
+定数の引数を評価する呼び出し元は、enum の `<clinit>` になる。  
+番号の順は、ソースの出現の順ではなく javac が型を付ける順に合わせる。  
+規則は次のとおり。
+
+- enum では定数を他の member より先に辿る。
+- メソッド呼び出し、`this(...)`、`super(...)`、`new`、enum の定数の引数では、次の式を後回しにする。
+  - 後回しにする理由は、呼び出し先を選んだ後に型を付けるため。
+  - 対象は、lambda、method reference、括弧で囲んだ式、条件式、switch 式、型引数を書かないメソッド呼び出し、diamond の `new`。
+- メソッド呼び出し、`this(...)`、`super(...)` では、後回しでない引数、受け手の式、後回しの引数の順に辿る。
+- 匿名クラスと enum の定数の本体には、diamond でない場合、後回しでない引数の後、後回しの引数の前に番号を振る。
+- diamond の匿名クラスには、後回しの引数の後に番号を振り、その後で後回しの引数に型を付け直す動きに合わせて番号を飛ばす。
+  - 型を付け直すときは、引数に含まれる diamond の匿名クラスの本体を外して引数と scope だけを辿り、diamond でない匿名クラスを数える。
+- 同じファイルにある名前付きの型（ローカルクラスを除く）の binary name を先に予約し、匿名クラスとローカルクラスの番号が衝突するときは番号を飛ばす。
+  - 別のファイルにある名前付きの型との衝突は対象外（制約）。
+
+ローカルクラスは `Outer$<n><Name>` の形にし、`n` は同じ名前のローカルクラスの enclosing class の中での連番にする。  
+ローカルクラスの連番は javac が型を付ける順で振り、匿名クラスのカウンタとは独立にする。  
 `signature` と `methodId` は、ふつうのメソッドと同じ規則で作る。  
-ローカルクラスは `Outer$nLocal` の形にし、`n` は同じ名前のローカルクラスの enclosing class の中での出現の順にする。  
 lambda は独立した node にしないため、専用の ID を持たない。
 
 ### 帰属型の決定規則
@@ -148,7 +169,7 @@ Protocol の `symbolKind` の enum は変えない。
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | インスタンスと static のメソッド               | `symbolKind: method`                                                                     |
 | コンストラクタ                                 | `symbolKind: constructor`                                                                |
-| 匿名クラスのメソッド                           | `symbolKind: method`（宣言型が `Outer$1` になるだけで、実体はふつうのメソッド）          |
+| 匿名クラスと enum の定数の本体のメソッド       | `symbolKind: method`（宣言型が `Outer$1` になるだけで、実体はふつうのメソッド）          |
 | static 初期化ブロック                          | `symbolKind: initializer`（`signature` は `com.example.Foo#<clinit>`）                   |
 | インスタンス初期化ブロックとフィールド初期化子 | 独立した node にせず、各 `constructor` に畳み込む（Java のコンパイラの意味論に合わせる） |
 | lambda の本体                                  | 独立した node にせず、lambda を字句として囲むメソッドに帰属させる                        |
