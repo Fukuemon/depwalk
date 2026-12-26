@@ -230,7 +230,8 @@ public final class BinaryNames {
 
     private static boolean isLocalClass(Node node) {
         return (node instanceof ClassOrInterfaceDeclaration cid && cid.isLocalClassDeclaration())
-                || (node instanceof RecordDeclaration rd && rd.isLocalRecordDeclaration());
+                || (node instanceof RecordDeclaration rd && rd.isLocalRecordDeclaration())
+                || (node instanceof EnumDeclaration ed && ed.isLocalEnumDeclaration());
     }
 
     /**

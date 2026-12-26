@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ChainTypeLocalDeclarationTest {
 
     private static final String ITEM_GET_CODE = "java:com.example.Item#getCode()";
+    private static final String OTHER_GET_CODE = "java:com.example.Other#getCode()";
 
     @TempDir
     static Path temp;
@@ -176,11 +177,12 @@ class ChainTypeLocalDeclarationTest {
     }
 
     @Test
-    @DisplayName("宣言より前で同名の field を使うとき、後ろの local を採らず、型を導けない呼び出しを diagnostic に残す")
+    @DisplayName("宣言より前で同名の field を使うとき、後ろの local を採らず、field の型から呼び出し関係 (edge) を作る")
     void fieldUsedBeforeTheLocalDoesNotAdoptTheLaterLocal() {
         String caller = "java:com.example.FieldBeforeLocalUse#run(java.util.List,java.util.List)";
         assertTrue(edge(caller, ITEM_GET_CODE).isEmpty(), () -> "edges: " + ran.byType("callEdge"));
-        assertTrue(hasUnresolved(caller), () -> "diagnostics: " + ran.byType("diagnostic"));
+        assertTrue(edge(caller, OTHER_GET_CODE).isPresent(), () -> "edges: " + ran.byType("callEdge"));
+        assertFalse(hasUnresolved(caller), () -> "diagnostics: " + ran.byType("diagnostic"));
     }
 
     @Test
