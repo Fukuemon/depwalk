@@ -262,6 +262,128 @@ class IncompleteAnalysisTest {
         assertTrue(ran.stderr().contains("emitted="), ran.stderr());
     }
 
+    @Test
+    @DisplayName("抜けを許すとき、呼び出しと宣言の抜けの diagnostic に omission を付け、呼び出し元を解決できない呼び出しも call にする")
+    void omissionKindsAreReportedForCallsAndDeclarations() throws Exception {
+        write("com/example/C.java", """
+                package com.example;
+                public class C {
+                    void broken(Missing param) { helper(); }
+                    void first() { MissingOne.go(); }
+                    void helper() {}
+                }
+                """);
+
+        AnalysisTestSupport.Ran ran = runAllowingIncomplete();
+
+        assertEquals(0, ran.exitCode(), ran.stderr());
+        assertEquals(List.of("call@3", "call@4", "declaration@3"), omissionsOf(ran));
+    }
+
+    @Test
+    @DisplayName("呼び出し元の宣言を解決できない呼び出しは、失敗の案内でも呼び出しの箇所として数える")
+    void failureMessageCountsDeclarationsAndCallsAsPlaces() throws Exception {
+        write("com/example/C.java", """
+                package com.example;
+                public class C {
+                    void broken(Missing param) { helper(); }
+                    void helper() {}
+                }
+                """);
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(), null, null, null, null);
+
+        assertEquals(1, ran.exitCode(), ran.stderr());
+        assertEquals("2 か所を解析できませんでした。抜けを含む結果を出すには "
+                        + "--analyzer-meta allowIncompleteAnalysis=true を付けてください。",
+                ran.byType("error").get(0).get("message"));
+    }
+
+    @Test
+    @DisplayName("複数の constructor が呼び出し元になる呼び出しは、明細が呼び出し元ごとでも、件数は箇所の数にする")
+    void fieldInitializerCallIsCountedOncePerPlace() throws Exception {
+        write("com/example/F.java", """
+                package com.example;
+                public class F {
+                    Object value = MissingOne.go();
+                    F() {}
+                    F(int size) {}
+                }
+                """);
+
+        AnalysisTestSupport.Ran fatal = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(), null, null, null, null);
+
+        Map<String, Object> error = fatal.byType("error").get(0);
+        assertEquals(2, AnalysisTestSupport.<List<?>>field(error, "details").size());
+        assertEquals("1 件の呼び出しを解決できませんでした。抜けを含む結果を出すには "
+                + "--analyzer-meta allowIncompleteAnalysis=true を付けてください。", error.get("message"));
+        assertEquals(List.of("call@3"), omissionsOf(runAllowingIncomplete()));
+    }
+
+    @Test
+    @DisplayName("field 初期化子が複数あっても、解決できない constructor の宣言の抜けは 1 回だけ出す")
+    void unresolvableConstructorDeclarationIsReportedOnce() throws Exception {
+        write("com/example/G.java", """
+                package com.example;
+                public class G {
+                    Object first = helper();
+                    Object second = helper();
+                    G(Missing param) {}
+                    static Object helper() { return null; }
+                }
+                """);
+
+        AnalysisTestSupport.Ran ran = runAllowingIncomplete();
+
+        assertEquals(List.of("call@3", "call@4", "declaration@5"), omissionsOf(ran));
+    }
+
+    @Test
+    @DisplayName("Bean の候補が 0 件の diagnostic には omission を付けない")
+    void missingBeanCandidateIsNotAnOmission() throws Exception {
+        write("org/springframework/stereotype/Component.java", """
+                package org.springframework.stereotype;
+                public @interface Component {}
+                """);
+        write("com/example/Port.java", """
+                package com.example;
+                public interface Port {}
+                """);
+        write("com/example/Consumer.java", """
+                package com.example;
+                @org.springframework.stereotype.Component
+                public class Consumer {
+                    Consumer(Port port) {}
+                }
+                """);
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(), null, null, null, null);
+
+        assertEquals(0, ran.exitCode(), ran.stderr());
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        String.valueOf(d.get("message")).startsWith("no Spring Bean candidate")),
+                () -> "expected the Bean diagnostic: " + ran.byType("diagnostic"));
+        assertEquals(List.of(), omissionsOf(ran));
+    }
+
+    private AnalysisTestSupport.Ran runAllowingIncomplete() throws Exception {
+        Map<String, Object> metadata = new java.util.LinkedHashMap<>(AnalysisTestSupport.classpathMetadata());
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+        return AnalysisTestSupport.run(workspace, metadata, null, null, null, null);
+    }
+
+    /** omission を持つ diagnostic を、"種類@行" の辞書順で返す。 */
+    private static List<String> omissionsOf(AnalysisTestSupport.Ran ran) {
+        return ran.byType("diagnostic").stream()
+                .filter(d -> d.containsKey("omission"))
+                .map(d -> d.get("omission") + "@" + ((Map<?, ?>) d.get("sourceLocation")).get("startLine"))
+                .sorted()
+                .toList();
+    }
+
     private void write(String relative, String source) throws Exception {
         Path file = workspace.resolve(relative);
         Files.createDirectories(file.getParent());

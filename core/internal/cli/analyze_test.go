@@ -631,6 +631,11 @@ func TestFakeAnalyzerHelperProcess(t *testing.T) {
 			callEdgeJSONL("edge:1", "method:caller", "method:callee") +
 			diagnosticJSONL())
 		os.Exit(0)
+	case "omissions":
+		fmt.Print(methodSymbolWithSignatureJSONL("opaque-target", "com.example.Service.find", "com.example.Service#find()") +
+			`{"schemaVersion":"1","recordType":"diagnostic","severity":"warning","code":"OPAQUE","message":"lost","sourceLocation":{"path":"src/A.java","startLine":12},"omission":"call"}` + "\n" +
+			diagnosticJSONL())
+		os.Exit(0)
 	case "analyzer-error":
 		fmt.Print(`{"schemaVersion":"1","recordType":"error","code":"JAVA_FATAL","message":"boom"}` + "\n")
 		os.Exit(1)

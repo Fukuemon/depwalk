@@ -1,6 +1,7 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "status": "startNotFound",
+  "omissions": { "total": 0, "items": [] },
   "direction": "callee",
   "start": "method:missing",
   "nodes": [],

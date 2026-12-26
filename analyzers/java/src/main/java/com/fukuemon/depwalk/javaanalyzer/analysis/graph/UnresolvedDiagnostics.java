@@ -83,7 +83,21 @@ final class UnresolvedDiagnostics {
                 "failed to resolve " + callNode.getClass().getSimpleName(),
                 sourceLocations.sourceLocationOf(callNode),
                 relatedMethodId,
-                metadata));
+                metadata).withOmission(Diagnostic.OMISSION_CALL));
+    }
+
+    /**
+     * 呼び出し先は解決できたが、呼び出し元の宣言を解決できず edge を出せない call site を積む。
+     * 呼び出し先の解決の失敗ではないため、解決段階の metadata は付けない。
+     */
+    void reportUnresolvedCaller(Node callNode) {
+        accumulator.addDiagnostic(Diagnostic.of(
+                JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.severity(),
+                JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.code(),
+                "failed to resolve the caller of " + callNode.getClass().getSimpleName(),
+                sourceLocations.sourceLocationOf(callNode),
+                null,
+                null).withOmission(Diagnostic.OMISSION_CALL));
     }
 
     /**
@@ -99,7 +113,7 @@ final class UnresolvedDiagnostics {
                 message,
                 sourceLocations.sourceLocationOf(declNode),
                 null,
-                null));
+                null).withOmission(Diagnostic.OMISSION_DECLARATION));
     }
 
     /**

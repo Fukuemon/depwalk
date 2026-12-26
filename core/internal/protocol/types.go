@@ -79,6 +79,17 @@ const (
 	SeverityPartialFailure Severity = "partialFailure"
 )
 
+// Omission は diagnostic が表す、解析の結果から抜けたものの種類。
+type Omission string
+
+// diagnostic.omission が取る値。空は抜けでないことを表す。
+const (
+	OmissionCall        Omission = "call"
+	OmissionDeclaration Omission = "declaration"
+	// OmissionIndex は索引を作れず、候補が抜けた可能性があることを表す。
+	OmissionIndex Omission = "index"
+)
+
 // Metadata は言語固有・Analyzer 固有のヒントを運ぶ。Core は解釈しない。
 type Metadata map[string]any
 
@@ -166,6 +177,7 @@ type Diagnostic struct {
 	Source          *SourceLocation `json:"sourceLocation,omitempty"`
 	RelatedMethodID string          `json:"relatedMethodId,omitempty"`
 	Metadata        Metadata        `json:"metadata,omitempty"`
+	Omission        Omission        `json:"omission,omitempty"`
 }
 
 func (Diagnostic) record() {}

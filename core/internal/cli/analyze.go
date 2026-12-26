@@ -189,9 +189,10 @@ func runAnalyze(cmd *cobra.Command, input analyzeInput) error {
 
 	if result.MethodQuery != nil {
 		if err := output.Write(cmd.OutOrStdout(), input.format, output.Input{
-			Graph:   result.Graph,
-			Result:  result.MethodQuery.Result,
-			Request: result.MethodQuery.Request,
+			Graph:     result.Graph,
+			Result:    result.MethodQuery.Result,
+			Request:   result.MethodQuery.Request,
+			Omissions: omissionsOf(result.Diagnostics),
 		}); err != nil {
 			return fmt.Errorf("write %s output: %w", input.format, err)
 		}
@@ -202,8 +203,27 @@ func runAnalyze(cmd *cobra.Command, input analyzeInput) error {
 	}
 	if input.options.Method == "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "analyzed %d method(s), %d call edge(s)\n", result.MethodCount, result.CallEdgeCount)
+		if err := output.WriteOmissionNotice(cmd.OutOrStdout(), omissionsOf(result.Diagnostics)); err != nil {
+			return fmt.Errorf("write omission notice: %w", err)
+		}
 	}
 	return nil
+}
+
+func omissionsOf(diagnostics []analyze.Diagnostic) []output.Omission {
+	var omissions []output.Omission
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Omission == "" {
+			continue
+		}
+		omissions = append(omissions, output.Omission{
+			Kind:            diagnostic.Omission,
+			Message:         diagnostic.Message,
+			RelatedMethodID: diagnostic.RelatedMethodID,
+			Location:        diagnostic.Location,
+		})
+	}
+	return omissions
 }
 
 // renderAnalyzerFailure は構造化された Analyzer の失敗を出力する。top-level の

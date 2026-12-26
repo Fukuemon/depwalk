@@ -66,6 +66,7 @@ class SpringDiCompletenessTest {
         assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
                         "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
                                 && "warning".equals(d.get("severity"))
+                                && "index".equals(d.get("omission"))
                                 && String.valueOf(d.get("message")).startsWith("failed to index Spring DI metadata")),
                 () -> "the index failure must stay visible as a warning: " + ran.byType("diagnostic"));
         assertTrue(ran.stderr().contains("gap[JAVA_UNRESOLVED_SYMBOL:spring-di-index-failed]=1"),
