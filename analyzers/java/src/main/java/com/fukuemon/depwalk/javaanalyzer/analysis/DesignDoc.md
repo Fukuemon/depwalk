@@ -310,8 +310,14 @@ JavaParser の解決に成功したときは、定数の本体の `this` 自身�
 このとき JavaParser の結果をそのまま使う。`this.field.f()` は field の型を使い、継承階層の外からの static import は宣言型を使う。  
 そのため、定数の本体が enum にある同じ名前の method か field を引数の型や field の型を変えて宣言している場合、`this` の有無にかかわらず enum の側に結び付くことがある（制約）。
 
-名前付きのクラスの救済は変えない。  
-既存の `project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge のままにする。
+名前付きのクラスの救済は、出力の形（`project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge）を変えない。  
+ただし、JavaParser 内部の `StackOverflowError` を隔離した後の救済に限り、次の条件で救済を見送り未解決の diagnostic として残す。  
+chain の途中の link で `StackOverflowError` が起きた場合も同じである。
+
+- メソッドの救済、chain の前進解決、総称型の前進導出では、owner とその継承階層（superclass と interface）を確認する。
+  - 同じ名前で同じ引数数または可変長引数の別型 overload があるときは救済せず、external の除外にも進まない。
+  - `java.lang.Object` 以外の継承先を classpath から引けないときも同様である。
+- constructor の救済では、owner に可変長引数の競合する constructor があるとき、または owner を classpath から引けないときは救済しない。
 
 ### 呼び出し元の型が分からないとき
 

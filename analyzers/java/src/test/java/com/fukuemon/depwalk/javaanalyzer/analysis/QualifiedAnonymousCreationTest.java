@@ -355,6 +355,16 @@ class QualifiedAnonymousCreationTest {
 
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
+        String anonAnnotated = "java:example.Outer$1#annotated()";
+        assertCallAccountedFor(ran, "java:example.Outer#run()", "java:example.Outer#make()", 16);
+        assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$1#localMethod()", 20);
+        assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer#helper()", 21);
+        assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$Box#<init>()", 22);
+        assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$Box#ping()", 23);
+        assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$1#localMethod()", 24);
+        assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$Box#ping()", 25);
+        assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$Box#<init>()", 26);
+        assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$Inner#<init>()", 27);
     }
 
     @Test
@@ -403,5 +413,339 @@ class QualifiedAnonymousCreationTest {
 
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
+        String caller = "java:example.Outer$1#withMissingAnno(java.lang.String)";
+        assertCallAccountedFor(ran, "java:example.Outer#run()", "java:example.Outer#make()", 11);
+        assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#<init>()", 21);
+        assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#<init>(example.Outer$Inner)", 22);
+        assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#take(example.Outer$Inner)", 23);
+        assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#stat(example.Outer$Inner)", 24);
+        assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#<init>()", 25);
+        assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#<init>(example.Outer$Inner)", 26);
+    }
+
+    @Test
+    @DisplayName("must 1 再現 1: 2 段以上の chain の修飾式で先頭メソッドに継承 overload があるとき、誤った型へ前進解決して偽 edge を出さない")
+    void chainForwardAfterStackOverflowDoesNotEmitFalseEdgeFromWrongOverload(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                class Alpha { Outer next() { return new Outer(); } }
+                class Beta { Outer next() { return new Outer(); } }
+                class Base { Alpha make(int i) { return new Alpha(); } }
+                public class Outer extends Base {
+                    class Inner {}
+                    Beta make(String s) { return new Beta(); }
+                    void run() { make(1).next().new Inner() {}; }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Beta#next()".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Beta#next(): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream()
+                        .filter(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer#run()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve MethodCallExpr".equals(d.get("message")))
+                        .count() >= 2,
+                () -> "expected both make(1) and next() to remain as call omissions: " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("must 1 再現 2: 2 段以上の chain で競合 overload の戻り値が外部型でも、後続呼び出しを external-target として黙って除外しない")
+    void chainForwardAfterStackOverflowDoesNotSilentlyExcludeNextWhenRivalReturnsExternalType(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                class Alpha { Outer next() { return new Outer(); } }
+                class Base { Alpha make(int i) { return new Alpha(); } }
+                public class Outer extends Base {
+                    class Inner {}
+                    String make(String s) { return ""; }
+                    void run() { make(1).next().new Inner() {}; }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.stderr().contains("excluded[external-target]=0") || !ran.stderr().contains("excluded[external-target]"),
+                () -> "next() must not be silently excluded as external-target: " + ran.stderr());
+        assertEquals(2, ran.byType("diagnostic").stream()
+                        .filter(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer#run()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve MethodCallExpr".equals(d.get("message")))
+                        .count(),
+                () -> "expected both make(1) and next() as call omissions: " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("must 1 再現 3: GenericChainTypes 経由の前進導出でも継承 overload の競合があれば誤った型へ進まない")
+    void genericChainAfterStackOverflowDoesNotEmitFalseEdgeFromWrongOverload(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                import java.util.List;
+                class Alpha { Outer next() { return null; } }
+                class Beta { Outer next() { return null; } }
+                class PBase { List<Alpha> pick(Object o) { return null; } }
+                class P extends PBase { List<Beta> pick(String s) { return null; } }
+                public class Outer {
+                    class Inner {}
+                    Outer make() { return this; }
+                    void run(P o) { o.pick(make()).get(0).next().new Inner() {}; }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer#run(example.P)".equals(e.get("callerMethodId"))
+                                && "java:example.Beta#next()".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Beta#next(): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer#run(example.P)".equals(d.get("relatedMethodId"))
+                                && "failed to resolve MethodCallExpr".equals(d.get("message"))),
+                () -> "expected next() to remain as call omission: " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("must 1 補完: 外側の呼び出しが別例外で失敗しても途中の link が StackOverflowError なら競合検査が動く")
+    void chainForwardChecksRivalWhenOuterFailureIsNotStackOverflow(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String missingSource = """
+                package example;
+                public class Missing { public static Object val() { return null; } }
+                """;
+        String source = """
+                package example;
+                class Alpha { Outer next(Object x) { return new Outer(); } }
+                class Beta { Outer next(Object x) { return new Outer(); } }
+                class Base { Alpha make(int i) { return new Alpha(); } }
+                public class Outer extends Base {
+                    class Inner {}
+                    Beta make(String s) { return new Beta(); }
+                    void run() { make(1).next(Missing.val()).new Inner() {}; }
+                }
+                """;
+        Path libClasses = build.resolve("lib");
+        AnalysisTestSupport.compileFixture(
+                build.resolve("lib-src"), libClasses, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("example/Missing.java", missingSource));
+        AnalysisTestSupport.writeSource(workspace, "example/Outer.java", source);
+        AnalysisTestSupport.compileFixture(
+                build.resolve("src"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(libClasses),
+                Map.of("example/Outer.java", source));
+        Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classesDirMetadata(classes));
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Beta#next(java.lang.Object)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Beta#next(Object): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer#run()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve MethodCallExpr".equals(d.get("message"))),
+                () -> "expected next(Missing.val()) to remain as call omission: " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("must 2 再現 1: 匿名クラス内のフィールド初期化子・初期化ブロック・lambda 内に 1 引数アノテーション付きメソッドがあっても異常終了しない")
+    void annotatedMethodsInAnonymousFieldInitializerBlockAndLambdaDoNotCrash(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                public class Outer {
+                    class Inner {}
+                    Outer make() { return this; }
+                    void run() {
+                        make().new Inner() {
+                            Comparable<String> c = new Comparable<String>() {
+                                @Override public int compareTo(String o) { return 0; }
+                            };
+                            Runnable r = () -> {
+                                class InLambda {
+                                    @Deprecated void h(String s) {}
+                                }
+                                new InLambda().h("x");
+                            };
+                            {
+                                class InInit {
+                                    @Deprecated void h(String s) {}
+                                }
+                                new InInit().h("x");
+                            }
+                        };
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "declaration".equals(d.get("omission"))
+                                && "failed to resolve method declaration: compareTo".equals(d.get("message")))
+                        || ran.byType("methodSymbol").stream().anyMatch(n ->
+                                "java:example.Outer$1$1#compareTo(java.lang.String)".equals(n.get("methodId"))),
+                () -> "expected compareTo to be emitted or recorded as declaration omission: " + ran.records());
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "declaration".equals(d.get("omission"))
+                                && "failed to resolve method declaration: h".equals(d.get("message")))
+                        || ran.byType("methodSymbol").stream().anyMatch(n ->
+                                String.valueOf(n.get("methodId")).endsWith("#h(java.lang.String)")),
+                () -> "expected local h(String) to be emitted or recorded as declaration omission: " + ran.records());
+    }
+
+    @Test
+    @DisplayName("must 2 再現 2: 匿名クラスの初期化ブロック内のローカルクラスでコンストラクタ参照・new・メソッド呼び出しがあっても異常終了しない")
+    void constructorReferenceAndCallsInAnonymousInitializerBlockDoNotCrash(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                import java.util.function.Consumer;
+                import java.util.function.Function;
+                public class Outer {
+                    class Inner {}
+                    Outer make() { return this; }
+                    void run() {
+                        make().new Inner() {
+                            {
+                                class L {
+                                    L(Inner i) {}
+                                    void take(Inner i) {}
+                                    void f() {
+                                        Object o = (Function<Inner, L>) L::new;
+                                        L x = new L(null);
+                                        x.take(null);
+                                        Consumer<Inner> c = this::take;
+                                    }
+                                }
+                            }
+                        };
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "failed to resolve MethodReferenceExpr".equals(d.get("message"))),
+                () -> "expected unresolved diagnostic for L::new: " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("must 3 再現: StackOverflowError 後のコンストラクタ救済は可変長引数の競合があるコンストラクタへ誤って edge を出さない")
+    void constructorRescueAfterStackOverflowDoesNotBindWhenVarargsOverloadRivals(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                class Fac {
+                    Fac(int i) {}
+                    Fac(Object a, Object... b) {}
+                }
+                public class Outer {
+                    class Inner {}
+                    Outer make() { return this; }
+                    String str() { return ""; }
+                    void run() {
+                        make().new Inner() {
+                            void w() {
+                                new Fac(str());
+                                class Sub extends Fac {
+                                    Sub() { super(str()); }
+                                }
+                                class Self {
+                                    Self(int i) {}
+                                    Self(Object a, Object... b) {}
+                                    Self() { this(str()); }
+                                }
+                            }
+                        };
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Fac#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Fac#<init>(int): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer$1$1Self#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Self#<init>(int): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer$1#w()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve ObjectCreationExpr".equals(d.get("message"))),
+                () -> "expected unresolved ObjectCreationExpr for new Fac(str()): " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("must 3 補完: 匿名クラスの初期化ブロック内の super(...) と this(...) でも可変長引数の競合があるコンストラクタへ誤救済しない")
+    void explicitConstructorInvocationsInAnonymousInitializerBlockDoNotMisrescueVarargs(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                class Fac {
+                    Fac(int i) {}
+                    Fac(Object a, Object... b) {}
+                }
+                public class Outer {
+                    class Inner {}
+                    Outer make() { return this; }
+                    String str() { return ""; }
+                    void run() {
+                        make().new Inner() {
+                            {
+                                class Sub extends Fac {
+                                    Sub() { super(str()); }
+                                }
+                                class Self {
+                                    Self(int i) {}
+                                    Self(Object a, Object... b) {}
+                                    Self() { this(str()); }
+                                }
+                                new Sub();
+                                new Self();
+                            }
+                        };
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Fac#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Fac#<init>(int): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer$1$1Self#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Self#<init>(int): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "failed to resolve ExplicitConstructorInvocationStmt".equals(d.get("message"))),
+                () -> "expected unresolved ExplicitConstructorInvocationStmt diagnostics: " + ran.byType("diagnostic"));
+    }
+
+    private static AnalysisTestSupport.Ran compileAndRunAllowingIncomplete(
+            Path workspace, Path build, Path classes, String source) throws Exception {
+        AnalysisTestSupport.writeSource(workspace, "example/Outer.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("example/Outer.java", source));
+        Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classesDirMetadata(classes));
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
+        return ran;
     }
 }

@@ -417,6 +417,39 @@ public final class SootUpTypeHierarchyIndex {
         return type.getName();
     }
 
+    /**
+     * owner 自身に、指定 constructor candidate 以外の呼び出し候補になりうる overload
+     * (同引数数で引数型が異なるもの、または可変長引数で引数数に合致しうるもの) が存在するかを返す。
+     * constructor は継承されないため、owner の宣言のみを調べる。
+     *
+     * <p>owner を classpath から引けない場合や走査で例外が起きた場合は、競合が無いと証明できないため
+     * 保守的に {@code true} を返す。
+     */
+    public boolean hasRivalConstructorOverload(String ownerBinaryName, MethodCandidate candidate, int arity) {
+        try {
+            ClassType classType = view().getIdentifierFactory().getClassType(ownerBinaryName);
+            Optional<JavaSootClass> sootClass = view().getClass(classType);
+            if (sootClass.isEmpty()) {
+                return true;
+            }
+            for (JavaSootMethod method : sootClass.get().getMethodsByName("<init>")) {
+                var modifiers = method.getModifiers();
+                if (MethodModifier.isBridge(modifiers) || MethodModifier.isSynthetic(modifiers)) {
+                    continue;
+                }
+                List<String> paramTypes = parameterTypesOf(method);
+                boolean arityMatches = paramTypes.size() == arity
+                        || (MethodModifier.isVarargs(modifiers) && paramTypes.size() - 1 <= arity);
+                if (arityMatches && !paramTypes.equals(candidate.parameterTypes())) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException | LinkageError e) {
+            return true;
+        }
+    }
+
     /** 宣言 class 自身の全 callable method (bridge / synthetic 除外)。 */
     public Resolution resolveDeclaredCallableMethods(String declaringType) {
         return declaredCallableMethods(declaringType, null);

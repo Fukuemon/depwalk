@@ -44,7 +44,8 @@ final class UnresolvedCallClassifier {
     }
 
     Classification classifyMethodCall(MethodCallExpr mce, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
-        BytecodeRescue.Rescue rescue = bytecodeRescue.methodRescue(mce, enclosingTypeNode, verifySupertypeOverloads);
+        boolean[] sawStackOverflow = {verifySupertypeOverloads};
+        BytecodeRescue.Rescue rescue = bytecodeRescue.methodRescue(mce, enclosingTypeNode, sawStackOverflow[0]);
         if (rescue != null) {
             return new Rescued(rescue);
         }
@@ -55,18 +56,19 @@ final class UnresolvedCallClassifier {
             return EXTERNAL;
         }
         if (receiverOwner == null && mce.getScope().isPresent()) {
-            String forwardOwner = bytecodeRescue.chainForwardOwner(mce.getScope().get(), enclosingTypeNode);
+            String forwardOwner = bytecodeRescue.chainForwardOwner(
+                    mce.getScope().get(), enclosingTypeNode, sawStackOverflow);
             if (forwardOwner == null) {
                 // erasure だけでは辿れない JDK の stream と collection の連鎖と lambda の parameter は、
                 // generic の型を前に導いて owner を復元する。
-                forwardOwner = bytecodeRescue.genericChainOwner(mce.getScope().get());
+                forwardOwner = bytecodeRescue.genericChainOwner(mce.getScope().get(), sawStackOverflow);
             }
             if (forwardOwner != null) {
                 if (bytecodeRescue.isOutsideScope(forwardOwner)) {
                     return EXTERNAL;
                 }
                 BytecodeRescue.Rescue forwardRescue =
-                        bytecodeRescue.methodRescueWithOwner(mce, forwardOwner, verifySupertypeOverloads);
+                        bytecodeRescue.methodRescueWithOwner(mce, forwardOwner, sawStackOverflow[0]);
                 if (forwardRescue != null) {
                     return new Rescued(forwardRescue);
                 }
@@ -76,21 +78,23 @@ final class UnresolvedCallClassifier {
         // 受ける functional interface の型が scope の外にあれば external に分類する。根拠に scope の中の
         // 型が現れるときは、偽の除外を避けて diagnostic に残す。
         if (receiverOwner == null
-                && (bytecodeRescue.chainRootIsExternal(mce, enclosingTypeNode)
+                && (bytecodeRescue.chainRootIsExternal(mce, enclosingTypeNode, sawStackOverflow[0])
                         || bytecodeRescue.lambdaParamReceiverIsExternal(mce))) {
             return EXTERNAL;
         }
         return UNRESOLVED;
     }
 
-    Classification classifyObjectCreation(ObjectCreationExpr oce) {
-        BytecodeRescue.Rescue rescue = bytecodeRescue.constructorRescue(oce);
+    Classification classifyObjectCreation(ObjectCreationExpr oce, boolean verifyVarargsOverloads) {
+        BytecodeRescue.Rescue rescue = bytecodeRescue.constructorRescue(oce, verifyVarargsOverloads);
         return rescue != null ? new Rescued(rescue) : UNRESOLVED;
     }
 
     /** {@code super(...)} は親の型、{@code this(...)} は囲みの型の constructor を探す。 */
-    Classification classifyExplicitConstructorInvocation(ExplicitConstructorInvocationStmt ecis, Node enclosingTypeNode) {
-        BytecodeRescue.Rescue rescue = bytecodeRescue.explicitCtorRescue(ecis, enclosingTypeNode);
+    Classification classifyExplicitConstructorInvocation(
+            ExplicitConstructorInvocationStmt ecis, Node enclosingTypeNode, boolean verifyVarargsOverloads) {
+        BytecodeRescue.Rescue rescue =
+                bytecodeRescue.explicitCtorRescue(ecis, enclosingTypeNode, verifyVarargsOverloads);
         if (rescue != null) {
             return new Rescued(rescue);
         }
