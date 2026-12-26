@@ -18,6 +18,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -576,10 +577,55 @@ class CompilerClassNameTest {
                 AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
 
         assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
-        assertEdgeWithFlag(ran, "java:com.example.E$1#run()", "java:com.example.E#f()", "viaMethodReference");
-        assertEdgeWithFlag(ran, "java:com.example.E$1#run()", "java:com.example.E#f()", "viaCallableInvocation");
-        assertEdgeWithFlag(
-                ran, "java:com.example.E#use(java.lang.Runnable)", "java:com.example.E#f()", "viaCallableInvocation");
+        assertEdgeWithFlagAtLine(
+                ran, "java:com.example.E$1#run()", "java:com.example.E#f()", "viaMethodReference", 7);
+        assertEdgeWithFlagAtLine(
+                ran, "java:com.example.E$1#run()", "java:com.example.E#f()", "viaMethodReference", 9);
+        assertEdgeWithFlagAtLine(
+                ran, "java:com.example.E$1#run()", "java:com.example.E#f()", "viaCallableInvocation", 8);
+        assertEdgeWithFlagAtLine(
+                ran, "java:com.example.E#use(java.lang.Runnable)", "java:com.example.E#f()",
+                "viaCallableInvocation", 14);
+    }
+
+    @Test
+    @DisplayName("複数の定数が外部 interface の default メソッドを override するとき、this.f() と f() の各 call site から全 override への候補 edge が出る")
+    void externalDefaultMethodCandidatesIncludeAllOverridingConstantsPerCallSite(
+            @TempDir Path temp) throws Exception {
+        Path apiJar = buildExternalApiJar(temp);
+        String source = """
+                package com.example;
+                public enum E implements api.I {
+                    A {
+                        void run() {
+                            this.f();
+                            f();
+                        }
+                        public void f() {}
+                    },
+                    B {
+                        public void f() {}
+                    }
+                }
+                """;
+        Path workspace = temp.resolve("workspace");
+        Path classes = temp.resolve("classes");
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(apiJar),
+                Map.of("com/example/E.java", source));
+        Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata(apiJar.toString(), classes.toString());
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        // constraint: abstract メソッドを持たない enum E は bytecode 上で具象型扱いになるため、継承元の api.I#f() も候補に入る。
+        Set<String> expectedCandidates = Set.of(
+                "java:api.I#f()", "java:com.example.E$1#f()", "java:com.example.E$2#f()");
+        assertAll(
+                () -> assertEquals(expectedCandidates, candidateCalleesAtLine(ran, "java:com.example.E$1#run()", 5),
+                        () -> "this.f() at line 5: " + ran.byType("callEdge")),
+                () -> assertEquals(expectedCandidates, candidateCalleesAtLine(ran, "java:com.example.E$1#run()", 6),
+                        () -> "f() at line 6: " + ran.byType("callEdge")));
     }
 
     private static Path buildExternalApiJar(Path root) throws Exception {
@@ -620,13 +666,36 @@ class CompilerClassNameTest {
         assertNull(AnalysisTestSupport.metadataOf(overrideNode).get("inherited"), overrideNode::toString);
     }
 
-    private static void assertEdgeWithFlag(
-            AnalysisTestSupport.Ran ran, String caller, String callee, String flagKey) {
-        assertTrue(ran.byType("callEdge").stream().anyMatch(edge ->
-                        caller.equals(edge.get("callerMethodId"))
-                                && callee.equals(edge.get("calleeMethodId"))
-                                && Boolean.TRUE.equals(AnalysisTestSupport.metadataOf(edge).get(flagKey))),
-                () -> caller + " -> " + callee + " with " + flagKey + "=true not found in " + ran.byType("callEdge"));
+    private static Set<String> candidateCalleesAtLine(AnalysisTestSupport.Ran ran, String caller, int line) {
+        Set<String> callees = new TreeSet<>();
+        for (Map<String, Object> edge : ran.byType("callEdge")) {
+            if (!caller.equals(edge.get("callerMethodId"))) {
+                continue;
+            }
+            Map<String, Object> callSite = AnalysisTestSupport.field(edge, "callSite");
+            int startLine = callSite != null ? ((Number) callSite.get("startLine")).intValue() : -1;
+            if (startLine != line) {
+                continue;
+            }
+            if (AnalysisTestSupport.metadataOf(edge).containsKey("provenance")) {
+                callees.add((String) edge.get("calleeMethodId"));
+            }
+        }
+        return callees;
+    }
+
+    private static void assertEdgeWithFlagAtLine(
+            AnalysisTestSupport.Ran ran, String caller, String callee, String flagKey, int line) {
+        assertTrue(ran.byType("callEdge").stream().anyMatch(edge -> {
+                    Map<String, Object> callSite = AnalysisTestSupport.field(edge, "callSite");
+                    int startLine = callSite != null ? ((Number) callSite.get("startLine")).intValue() : -1;
+                    return caller.equals(edge.get("callerMethodId"))
+                            && callee.equals(edge.get("calleeMethodId"))
+                            && startLine == line
+                            && Boolean.TRUE.equals(AnalysisTestSupport.metadataOf(edge).get(flagKey));
+                }),
+                () -> caller + " -> " + callee + " with " + flagKey + "=true at line " + line
+                        + " not found in " + ran.byType("callEdge"));
     }
 
     /** workspace と classpath のどちらにも無い型 {@code Missing} を引数に使う source を解析する。 */
