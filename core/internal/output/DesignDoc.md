@@ -47,9 +47,9 @@ Output Engine は、探索の結果の呼び出しグラフを、人が読む用
 
 ### 公開の entry point と Formatter と View
 
-`output.Write` を、描画の唯一の entry point とする。  
+`output.Write` を、探索結果の描画の唯一の entry point とする。  
 `Write` は、format の検証、`View` の構築、formatter の選択、描画の 4 つを担う。  
-呼び出す側は合成ルートである CLI の層で、formatter と `View` を知らずに、`Write` と `RegisteredFormats` だけを使う。  
+呼び出す側は合成ルートである CLI の層で、formatter と `View` を知らずに、探索結果には `Write` と `RegisteredFormats`、要約の注意には `WriteOmissionNotice` だけを使う。  
 formatter の interface は package の中に閉じ、公開しない。  
 新しい形式の追加を、package の中の変更で済ませるためである。
 
@@ -65,7 +65,7 @@ formatter を registry へ登録するだけで、CLI へ自動で現れるよ�
 2. `Input` から `View` を作る。symbol を解決し、要素を並べ替える。
 3. 形式に合う formatter を選び、`View` を描く。
 
-`--method` を指定しない実行で抜けの注意だけを出すために、`output.WriteOmissionNotice` も公開する。
+`--method` を指定しない実行の要約の末尾に抜けの注意だけを出すために、`output.WriteOmissionNotice` を別用途の API として公開する。
 
 `View` は、すべての formatter が共有する中間の表現で、次を持つ。
 
@@ -85,7 +85,7 @@ formatter と `View` の規則は次のとおり。
   - Console と JSON のどの出力の項目も、`View`、`NodeView`、`EdgeView`、`CutoffView`、`Omission` の field からだけ得る。`traversal.Result` と `graph.Graph` へ直接触れない。
 - 決定性の規約は、`View` の構築に 1 つにまとめる。
   - `Nodes`、`Edges`、`Cutoffs` は id の辞書順に固定する。
-  - `Omissions` は `path`、`startLine`、`kind`（同じときは `startColumn`、`relatedMethodId`、`message`）の順に固定し、同じ入力から常に同じバイト列を出す。
+  - `Omissions` は `path`、`startLine`、`kind`（同じときは `startColumn`、`relatedMethodId`、`message`、`endLine`、`endColumn`）の順に固定する。
   - 位置を持たない `Omission` は先頭に並べる。
 - symbol（`QualifiedName`、`Signature`、`Source`、`CallSite`）は、Graph の読み取りの API から解決する。
   - 属性の定義は Graph の Design Doc が持つ。`NodeView` は、symbol の欠落（ID だけ。`startNotFound` のときの起点など）を許す。
@@ -175,12 +175,14 @@ com.example.UserService#findById(java.lang.Long)  [UserService.java:42]
 #### 抜けの注意
 
 解析した対象の全体に抜けが 1 件以上あるときは、tree の末尾に注意を出す。  
-`startNotFound` の文言と、`--method` を省いたときの件数の要約の末尾にも、同じ注意を出す。  
+Formatter 単体の `startNotFound` の文言と、`--method` を省いたときの件数の要約の末尾にも注意を出す。  
 抜けが 0 件のときは何も出さない。
 
 - 抜けがすべて `call` のときは「`N 件の呼び出しを解析できませんでした`」、`declaration` か `index` を含むときは「`N か所を解析できませんでした`」と表示する。
 - 位置を持つ最初の 1 件の `path:startLine` を次の行に出す。位置を持つ項目が 1 つもないときは、場所の行を出さない。
-- 抜けが 2 件以上で場所の行を出したときは、「`ほか M 件（全件は --format json）`」を続けて出す。`M` は総数から 1 を引いた数である。
+- 抜けが 2 件以上で場所の行を出したときは、続けて残り件数と全件の確認方法を出す。`M` は総数から 1 を引いた数である。
+  - `--method` を指定した Console 出力では「`ほか M 件（全件は --format json）`」を出す。
+  - `--method` を省いた要約では「`ほか M 件（全件は --method と --format json を指定）`」を出す。
 
 ```text
 注意: プロジェクト全体で 5 件の呼び出しを解析できませんでした。この結果には抜けがあります。
@@ -254,7 +256,7 @@ field の名前は、Analyzer Protocol の語を踏襲する。
 - `omissions` は、解析した対象の全体の抜けの件数（`total`）と明細の配列（`items`）を持つ。
   - 抜けが 0 件でも `"total": 0` と空の配列 `[]` を出す。`omissions` のない古い出力と区別するためである。
   - `items[]` の各要素は `kind` と `message` を必須にし、`relatedMethodId` と `sourceLocation` は欠けるときに省く。
-  - `items[]` の順序は、`View` が固定した `path`、`startLine`、`kind`（同じときは `startColumn`、`relatedMethodId`、`message`）の順とする。
+  - `items[]` の順序は、`View` が固定した `path`、`startLine`、`kind`（同じときは `startColumn`、`relatedMethodId`、`message`、`endLine`、`endColumn`）の順とする。
 - `edges[].cycle` は `Result.Cycles`（同じ SCC の誘導 edge）に対応し、false でも省かない。
 - `nodes[].minDepth` は起点からの最短の距離である。定義は Traversal の Design Doc の `minDepth` にある。
 - `sourceLocation` と `callSite` は、欠けるときは field ごと省く。

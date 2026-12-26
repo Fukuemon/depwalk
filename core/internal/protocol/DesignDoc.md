@@ -210,7 +210,7 @@ Analyzer が `error` を出力したら、Analyzer のプロセスは非ゼロ�
 - `index`: 索引を作れず、候補が抜けた可能性がある。
 
 `omission` を省いた `diagnostic` は、抜けに数えない。  
-未知の `omission` の値は、Core の validation error として拒否する。  
+空文字が明示された `omission` と未知の `omission` の値は、Core の validation error として拒否する。  
 Core は `diagnostic.omission` だけを参照し、Analyzer に固有の `code` と `metadata` の中身を解釈しない。  
 最上位の任意の field の追加は互換のため、`schemaVersion` は `"1"` のままにする。  
 抜けの件数は呼び出しの箇所の数で、呼び出し元ごとに分かれる `error.details` の件数と違うことがある。
@@ -366,7 +366,7 @@ ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の p
 - 必須の field の削除、型の変更、意味の変更を、非互換の変更として検出できること。
 - 正しい `diagnostic` を Core が利用者へ伝え、`diagnostic` だけを理由に致命的な失敗にしないこと。
 - `diagnostic.omission` の `call`、`declaration`、`index` を受け付け、`omission` を省いた古い Analyzer の出力をエラーなしで読み込めること。
-- `diagnostic.omission` に未知の値が入った record を、Core が validation error として拒否すること。
+- `diagnostic.omission` に空文字が明示された record と未知の値が入った record を、Core が validation error として拒否すること。
 - 正しい `error` を Core が致命的な失敗として扱うこと。
 - Analyzer が `error` の record を出した後に、非ゼロの終了コードで終わること。
 - `error.details` を決定的な順で保持し、Core と CLI が Analyzer に固有の code に依存せずに表示できること。
