@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.spring.EventListenerIndex;
@@ -91,7 +92,8 @@ final class EventEdgeEmitter {
             }
             // 解決できた非 reference 引数 (null literal / primitive) はイベントではない。
             // 解決自体は成功しているため、診断は出さず黙って対象外にする。
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             argumentUnresolved = true;
         }
         if (argumentUnresolved) {
@@ -146,7 +148,8 @@ final class EventEdgeEmitter {
     private static boolean isEventPublisher(Expression scope) {
         try {
             return isEventPublisherType(scope.calculateResolvedType());
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
         }
     }
@@ -164,7 +167,8 @@ final class EventEdgeEmitter {
                 }
             }
             return false;
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
         }
     }
@@ -183,7 +187,8 @@ final class EventEdgeEmitter {
                     return true;
                 }
             }
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
         }
         return false;
@@ -197,7 +202,8 @@ final class EventEdgeEmitter {
             for (ResolvedReferenceType ancestor : reference.getAllAncestors()) {
                 types.add(BinaryNames.erasureOf(ancestor));
             }
-        } catch (RuntimeException | LinkageError ignored) {
+        } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
             // 部分的にしか解決できない階層は、解決できた prefix だけを保持する (raw 近似)。
         }
         return List.copyOf(types);

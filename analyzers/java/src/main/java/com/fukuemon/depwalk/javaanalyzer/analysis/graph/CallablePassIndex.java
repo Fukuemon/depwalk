@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 
@@ -68,7 +69,8 @@ public final class CallablePassIndex {
                                 .computeIfAbsent(parameterKey(targetId, i), key -> new ArrayList<>())
                                 .add(callable);
                     }
-                } catch (RuntimeException | LinkageError ignored) {
+                } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                    ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
                     // 渡している call site 自体は必要なら通常経路が診断する。
                 }
             }

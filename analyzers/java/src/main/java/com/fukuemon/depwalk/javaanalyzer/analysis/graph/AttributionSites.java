@@ -1,6 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 
 import com.github.javaparser.ast.Node;
@@ -150,7 +151,8 @@ final class AttributionSites {
                 return null;
             }
             return typeSiteOf(decl);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
     }
@@ -183,7 +185,8 @@ final class AttributionSites {
                     return true;
                 }
             }
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return true;
         }
         return false;
@@ -198,7 +201,8 @@ final class AttributionSites {
                 ResolvedType type = oce.calculateResolvedType();
                 return type.isReferenceType() ? type.asReferenceType().getTypeDeclaration().orElse(null) : null;
             }
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
         return null;

@@ -202,7 +202,8 @@ public final class CallSiteInventory {
                 ResolvedMethodDeclaration resolved = md.resolve();
                 return MethodIds.methodId(MethodIds.signature(
                         BinaryNames.forTypeLikeNode(enclosingType), resolved.getName(), paramTypes(resolved)));
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return placeholder(md, path);
             }
         }
@@ -219,7 +220,8 @@ public final class CallSiteInventory {
                 ResolvedConstructorDeclaration resolved = cd.resolve();
                 return MethodIds.methodId(MethodIds.signature(
                         BinaryNames.forTypeLikeNode(enclosingType), MethodIds.CONSTRUCTOR_TOKEN, paramTypes(resolved)));
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return placeholder(cd, path);
             }
         }
@@ -244,7 +246,8 @@ public final class CallSiteInventory {
                 }
                 return MethodIds.methodId(MethodIds.signature(
                         BinaryNames.forTypeLikeNode(enclosingType), MethodIds.CONSTRUCTOR_TOKEN, paramTypes));
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return placeholder(ccd, path);
             }
         }

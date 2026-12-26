@@ -16,6 +16,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteOutcomeLe
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteId;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisException;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.ContextScope;
@@ -232,7 +233,8 @@ public final class AnalysisRunner {
             callablePassIndex.accept(unit);
             try {
                 springDiIndex.accept(unit);
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 String recordPath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
                 accumulator.incrementUnresolved();
                 accumulator.addDiagnostic(Diagnostic.of(

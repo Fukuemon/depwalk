@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
@@ -96,7 +97,8 @@ final class CallableInvocationEdgeEmitter {
             if (!invoked.isAbstract() || redeclaresObjectMethod(invoked) || !isFunctionalInterfaceSam(invoked)) {
                 return;
             }
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return;
         }
         List<CallablePassIndex.CallableTarget> callables;
@@ -107,7 +109,8 @@ final class CallableInvocationEdgeEmitter {
             Object receiverDecl;
             try {
                 receiverDecl = receiver.resolve();
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return;
             }
             if (receiverDecl instanceof ResolvedParameterDeclaration) {
@@ -176,7 +179,8 @@ final class CallableInvocationEdgeEmitter {
             // 1 件と数えて対象にしうる。継承まで辿る判定は解決コストが大きいため
             // 採らない。
             return abstractCount == 1;
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
         }
     }
@@ -227,7 +231,8 @@ final class CallableInvocationEdgeEmitter {
         try {
             CallablePassIndex.CallableTarget target = CallablePassIndex.targetOf(initializer);
             return target != null ? List.of(target) : List.<CallablePassIndex.CallableTarget>of();
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return List.of();
         }
     }

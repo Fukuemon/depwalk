@@ -4,6 +4,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResolve
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResult;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteId;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
 import com.fukuemon.depwalk.javaanalyzer.protocol.MethodSymbol;
@@ -116,7 +117,7 @@ final class MethodReferenceResolver {
         ResolvedMethodDeclaration resolved;
         try {
             resolved = mre.resolve();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
             recorder.recordResolutionFailure(
                     mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
@@ -179,7 +180,8 @@ final class MethodReferenceResolver {
                 reportUnresolvedConstructorReferenceScope(mre, ctx, null);
                 return;
             }
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             reportUnresolvedConstructorReferenceScope(mre, ctx, e);
             return;
         }
@@ -275,7 +277,8 @@ final class MethodReferenceResolver {
                     return methodUsage.getNoParams();
                 }
             }
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return -1;
         }
         return -1;

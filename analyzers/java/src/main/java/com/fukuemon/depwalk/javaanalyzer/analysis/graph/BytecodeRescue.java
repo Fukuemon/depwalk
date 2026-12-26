@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.augment.SynthesizedBytecodeMethodDeclaration;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
@@ -175,7 +176,8 @@ final class BytecodeRescue {
     static boolean isTypeNameScope(Expression scope) {
         try {
             scope.calculateResolvedType();
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
         }
         try {
@@ -187,7 +189,8 @@ final class BytecodeRescue {
                 fieldAccess.resolve();
                 return false;
             }
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return true;
         }
         return false;
@@ -320,7 +323,8 @@ final class BytecodeRescue {
                 return null;
             }
             return BinaryNames.erasureOf(scopeType);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return enumConstantThisFieldType(scope);
         }
     }
@@ -355,7 +359,8 @@ final class BytecodeRescue {
         if (ecis.isThis()) {
             try {
                 return BinaryNames.forTypeLikeNode(enclosingTypeNode);
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return null;
             }
         }
@@ -363,7 +368,8 @@ final class BytecodeRescue {
                 && !cid.getExtendedTypes().isEmpty()) {
             try {
                 return BinaryNames.erasureOf(cid.getExtendedTypes().get(0).resolve());
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 return null;
             }
         }
@@ -375,7 +381,8 @@ final class BytecodeRescue {
         String ownerBinaryName;
         try {
             ownerBinaryName = BinaryNames.erasureOf(oce.getType().resolve());
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
         return constructorRescueWithOwner(ownerBinaryName, () -> oce.getArguments().size());
@@ -416,7 +423,8 @@ final class BytecodeRescue {
                     }
                 }
                 return null;
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 // `var` の型推論が壊れていると resolve() 自体が失敗するので、AST 上で
                 // 見つかる local の宣言の initializer を確定 AST として前進解決する。
                 // local に該当が無ければ囲み型の bytecode field 型で補完する
@@ -484,7 +492,8 @@ final class BytecodeRescue {
     private static String tryBinaryNameOfEnclosing(Node enclosingTypeNode) {
         try {
             return BinaryNames.forTypeLikeNode(enclosingTypeNode);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
     }
@@ -631,7 +640,8 @@ final class BytecodeRescue {
                 return declarator.getInitializer().orElse(null);
             }
             return null;
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return LocalDeclarations.initializerOf(LocalDeclarations.visibleAt(nameExpr, nameExpr.getNameAsString()));
         }
     }
@@ -670,7 +680,8 @@ final class BytecodeRescue {
                 try {
                     String owner = BinaryNames.erasureOf(declarator.getType().resolve());
                     return isOutsideScope(owner);
-                } catch (RuntimeException | LinkageError e) {
+                } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                    ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                     return false;
                 }
             }
@@ -694,7 +705,8 @@ final class BytecodeRescue {
                 return null;
             }
             return BinaryNames.erasureOf(type);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
     }
@@ -720,7 +732,8 @@ final class BytecodeRescue {
                 return BinaryNames.erasureOf(scopeType);
             }
             return enclosingTypeNode != null ? BinaryNames.forTypeLikeNode(enclosingTypeNode) : null;
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             // receiver が source に無い bytecode-only field (Lombok logging field 等)
             // の場合、囲み型の bytecode field 型で receiver を補完する。
             return bytecodeFieldReceiverType(mce, enclosingTypeNode);

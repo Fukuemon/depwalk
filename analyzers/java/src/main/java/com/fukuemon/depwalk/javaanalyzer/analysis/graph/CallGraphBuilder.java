@@ -8,6 +8,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteInventory
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.InjectedDeclarations;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteOutcomeLedger;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResult;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
@@ -323,7 +324,8 @@ public final class CallGraphBuilder {
         MethodSymbol symbol;
         try {
             symbol = symbolFactory.get();
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             reportUnresolvedDeclaration(node, declarationName, failureMessage, e);
             recurseChildren(node, ctx.withCaller(List.of(fallbackCallerId.get())));
             return;
@@ -381,7 +383,7 @@ public final class CallGraphBuilder {
         ResolvedMethodDeclaration resolved;
         try {
             resolved = mce.resolve();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             // resolve に失敗した call は callable invocation 追跡の対象外
             // (CallableInvocationEdgeEmitter は解決済み宣言を前提とする)。
             ResolutionFailures.rethrowUnlessIsolable(e);
@@ -444,7 +446,7 @@ public final class CallGraphBuilder {
         ResolvedConstructorDeclaration resolved;
         try {
             resolved = oce.resolve();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
             recordResolutionFailure(
                     oce, CallSiteId.CallKind.OBJECT_CREATION, ctx,
@@ -462,7 +464,7 @@ public final class CallGraphBuilder {
         ResolvedConstructorDeclaration resolved;
         try {
             resolved = ecis.resolve();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
             recordResolutionFailure(
                     ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx,
@@ -787,7 +789,8 @@ public final class CallGraphBuilder {
                 List<String> paramTypes = AttributionSites.paramBinaryNames(cd.resolve());
                 String signature = MethodIds.signature(declaringBinaryName, MethodIds.CONSTRUCTOR_TOKEN, paramTypes);
                 ids.add(MethodIds.methodId(signature));
-            } catch (RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 reportUnresolvedDeclaration(
                         cd, cd.getNameAsString(), "failed to resolve constructor declaration: " + cd.getNameAsString(), e);
                 ids.add(CallSiteInventory.CallerIdentities.constructorCallerId(enclosingType, cd, currentPath));

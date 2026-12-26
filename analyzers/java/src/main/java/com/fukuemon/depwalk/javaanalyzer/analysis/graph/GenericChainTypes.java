@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.GenericSignatureReader;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
@@ -163,7 +164,8 @@ final class GenericChainTypes {
         }
         try {
             return toModel(expression.calculateResolvedType(), 0);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
     }
@@ -190,7 +192,8 @@ final class GenericChainTypes {
                 args.add(model != null ? model : Model.OBJECT);
             }
             return new Model(BinaryNames.erasureOf(reference.erasure()), List.copyOf(args));
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
     }
@@ -226,7 +229,8 @@ final class GenericChainTypes {
         }
         try {
             return toModel(type.resolve(), 0);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return null;
         }
     }
@@ -438,7 +442,8 @@ final class GenericChainTypes {
     private static boolean isJdkCollectorsFactory(MethodCallExpr factory) {
         try {
             return COLLECTORS.equals(BinaryNames.forResolvedDeclaration(factory.resolve().declaringType()));
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
         }
     }
@@ -483,7 +488,8 @@ final class GenericChainTypes {
                 String owner;
                 try {
                     owner = BinaryNames.erasureOf(typeExpr.getType().resolve());
-                } catch (RuntimeException | LinkageError e) {
+                } catch (RuntimeException | LinkageError | StackOverflowError e) {
+                    ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                     return null;
                 }
                 return instanceBytecodeReturnModel(owner, reference.getIdentifier(), 0);
