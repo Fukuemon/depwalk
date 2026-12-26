@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
@@ -221,7 +222,8 @@ public final class BinaryNames {
     }
 
     private static boolean isLocalClass(Node node) {
-        return node instanceof ClassOrInterfaceDeclaration cid && cid.isLocalClassDeclaration();
+        return (node instanceof ClassOrInterfaceDeclaration cid && cid.isLocalClassDeclaration())
+                || (node instanceof RecordDeclaration rd && rd.isLocalRecordDeclaration());
     }
 
     /**
@@ -245,7 +247,7 @@ public final class BinaryNames {
                 } while (reservedNames.contains(enclosingPrefix + "$" + anonymousOrdinal));
                 segments.putIfAbsent(candidate, String.valueOf(anonymousOrdinal));
             } else if (isLocalClass(candidate)) {
-                String name = ((ClassOrInterfaceDeclaration) candidate).getNameAsString();
+                String name = ((TypeDeclaration<?>) candidate).getNameAsString();
                 int ordinal = localOrdinals.getOrDefault(name, 0);
                 do {
                     ordinal++;
