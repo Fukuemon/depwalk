@@ -102,6 +102,113 @@ class BinaryNameNumberingTest {
         }
     }
 
+    @Test
+    @DisplayName("メソッド内で宣言したローカル record は番号付きの binary name になり、SootUp の警告が出ない")
+    void localRecordUsesNumberedBinaryNameWithoutSootUpWarning(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+
+                public class Outer {
+                    void run() {
+                        record LocalRec() {
+                            void m() {}
+                        }
+                        new LocalRec().m();
+                    }
+                }
+                """;
+        AnalysisTestSupport.writeSource(workspace, "example/Outer.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("example/Outer.java", source));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classesDirMetadata(classes));
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        Set<String> ids = methodIds(ran);
+        assertTrue(ids.contains("java:example.Outer$1LocalRec#m()"), ids.toString());
+        assertTrue(ids.contains("java:example.Outer$1LocalRec#<init>()"), ids.toString());
+        assertTrue(ran.byType("diagnostic").stream()
+                        .noneMatch(d -> "JAVA_SOOTUP_UNAVAILABLE".equals(d.get("code"))),
+                () -> "must not emit JAVA_SOOTUP_UNAVAILABLE for local record: " + ran.byType("diagnostic"));
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$1LocalRec#m()".equals(e.get("calleeMethodId"))),
+                () -> "expected edge to numbered local record method: " + ran.byType("callEdge"));
+    }
+
+    @Test
+    @DisplayName("同名のローカル class とローカル record や入れ子のローカル record は、javac のクラス名と同じ連番になる")
+    void localRecordsShareNumberingWithSameNameLocalClassesAndMatchJavac(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+
+                public class LocalMix {
+                    void first() {
+                        class Same {
+                            void a() {}
+                        }
+                        record Rec(int x) {
+                            void m() {}
+                        }
+                        new Same().a();
+                        new Rec(1).m();
+                    }
+
+                    void second() {
+                        record Same() {
+                            void b() {}
+                        }
+                        record Rec(String s) {
+                            void m() {
+                                record Deep() {
+                                    void d() {}
+                                }
+                                new Deep().d();
+                            }
+                        }
+                        new Same().b();
+                        new Rec("x").m();
+                    }
+                }
+                """;
+        AnalysisTestSupport.writeSource(workspace, "example/LocalMix.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("example/LocalMix.java", source));
+
+        Set<String> javacBinaryNames;
+        try (Stream<Path> walk = Files.walk(classes)) {
+            javacBinaryNames = walk.filter(p -> p.toString().endsWith(".class"))
+                    .map(p -> {
+                        String relative = classes.relativize(p).toString().replace(java.io.File.separatorChar, '/');
+                        return relative.substring(0, relative.length() - ".class".length()).replace('/', '.');
+                    })
+                    .collect(Collectors.toSet());
+        }
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classesDirMetadata(classes));
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        Set<String> ids = methodIds(ran);
+        assertTrue(ids.contains("java:example.LocalMix$1Same#a()"), ids.toString());
+        assertTrue(ids.contains("java:example.LocalMix$2Same#b()"), ids.toString());
+        assertTrue(ids.contains("java:example.LocalMix$1Rec#m()"), ids.toString());
+        assertTrue(ids.contains("java:example.LocalMix$2Rec#m()"), ids.toString());
+        assertTrue(ids.contains("java:example.LocalMix$2Rec$1Deep#d()"), ids.toString());
+        Set<String> emittedBinaryNames = ids.stream()
+                .map(BinaryNameNumberingTest::declaringBinaryNameOf)
+                .collect(Collectors.toSet());
+        for (String binaryName : emittedBinaryNames) {
+            assertTrue(javacBinaryNames.contains(binaryName),
+                    "emitted binary name " + binaryName + " not in javac classes " + javacBinaryNames);
+        }
+    }
+
     /** methodId ({@code java:<binaryName>#<name>(<params>)}) から宣言型 binary name を取り出す。 */
     private static String declaringBinaryNameOf(String methodId) {
         String withoutPrefix = methodId.substring("java:".length());
