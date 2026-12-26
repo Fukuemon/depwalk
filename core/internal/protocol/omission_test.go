@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestDiagnosticsToDomainCarriesOmission(t *testing.T) {
 	t.Parallel()
@@ -27,5 +30,18 @@ func TestParseRecordAcceptsDiagnosticWithoutOmission(t *testing.T) {
 	}
 	if got := record.(Diagnostic).Omission; got != "" {
 		t.Errorf("Omission = %q, want empty", got)
+	}
+}
+
+func TestParseRecordRejectsEmptyOmission(t *testing.T) {
+	t.Parallel()
+
+	_, err := ParseRecord(readFixture(t, fixturePath("records", "invalid", "empty-omission.jsonl")))
+	var validationError ValidationError
+	if !errors.As(err, &validationError) {
+		t.Fatalf("ParseRecord() error = %v, want ValidationError", err)
+	}
+	if validationError.Field != "omission" {
+		t.Errorf("ValidationError.Field = %q, want omission", validationError.Field)
 	}
 }

@@ -178,6 +178,9 @@ type Diagnostic struct {
 	RelatedMethodID string          `json:"relatedMethodId,omitempty"`
 	Metadata        Metadata        `json:"metadata,omitempty"`
 	Omission        Omission        `json:"omission,omitempty"`
+	// omissionExplicitlyEmpty は JSONL に空の omission が明示されたことを記録する。
+	// 省略時は false のままにし、有効な record の構造体比較に影響させない。
+	omissionExplicitlyEmpty bool
 }
 
 func (Diagnostic) record() {}

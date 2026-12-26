@@ -132,7 +132,11 @@ func (r Diagnostic) Validate() error {
 		return invalid("severity", "must be info, warning, or partialFailure")
 	}
 	switch r.Omission {
-	case "", OmissionCall, OmissionDeclaration, OmissionIndex:
+	case OmissionCall, OmissionDeclaration, OmissionIndex:
+	case "":
+		if r.omissionExplicitlyEmpty {
+			return invalid("omission", "must be call, declaration, or index")
+		}
 	default:
 		return invalid("omission", "must be call, declaration, or index")
 	}

@@ -53,6 +53,13 @@ func ParseRecord(line []byte) (Record, error) {
 		record, err = decodeRecord[CallEdge](line)
 	case RecordTypeDiagnostic:
 		record, err = decodeRecord[Diagnostic](line)
+		if err == nil {
+			diagnostic := record.(Diagnostic)
+			if _, present := raw["omission"]; present && diagnostic.Omission == "" {
+				diagnostic.omissionExplicitlyEmpty = true
+				record = diagnostic
+			}
+		}
 	case RecordTypeError:
 		record, err = decodeRecord[AnalyzerError](line)
 	default:
