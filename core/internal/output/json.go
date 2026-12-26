@@ -9,7 +9,7 @@ import (
 	"github.com/Fukuemon/depwalk/core/internal/traversal"
 )
 
-const jsonSchemaVersion = "1.0"
+const jsonSchemaVersion = "1.1"
 
 type jsonFormatter struct{}
 
@@ -29,11 +29,24 @@ func (jsonFormatter) Format(w io.Writer, view View) error {
 type jsonDocument struct {
 	SchemaVersion string           `json:"schemaVersion"`
 	Status        traversal.Status `json:"status"`
+	Omissions     jsonOmissions    `json:"omissions"`
 	Direction     graph.Direction  `json:"direction"`
 	Start         string           `json:"start"`
 	Nodes         []jsonNode       `json:"nodes"`
 	Edges         []jsonEdge       `json:"edges"`
 	DepthCutoffs  []jsonCutoff     `json:"depthCutoffs"`
+}
+
+type jsonOmissions struct {
+	Total int            `json:"total"`
+	Items []jsonOmission `json:"items"`
+}
+
+type jsonOmission struct {
+	Kind            string              `json:"kind"`
+	Message         string              `json:"message"`
+	RelatedMethodID string              `json:"relatedMethodId,omitempty"`
+	Source          *jsonSourceLocation `json:"sourceLocation,omitempty"`
 }
 
 type jsonNode struct {
@@ -90,11 +103,18 @@ func newJSONDocument(view View) jsonDocument {
 	document := jsonDocument{
 		SchemaVersion: jsonSchemaVersion,
 		Status:        view.Status,
+		Omissions:     jsonOmissions{Total: len(view.Omissions), Items: make([]jsonOmission, 0, len(view.Omissions))},
 		Direction:     view.Direction,
 		Start:         view.Start.ID,
 		Nodes:         make([]jsonNode, 0, len(view.Nodes)),
 		Edges:         make([]jsonEdge, 0, len(view.Edges)),
 		DepthCutoffs:  make([]jsonCutoff, 0, len(view.Cutoffs)),
+	}
+	for _, omission := range view.Omissions {
+		document.Omissions.Items = append(document.Omissions.Items, jsonOmission{
+			Kind: omission.Kind, Message: omission.Message,
+			RelatedMethodID: omission.RelatedMethodID, Source: jsonLocation(omission.Location),
+		})
 	}
 	for _, node := range view.Nodes {
 		document.Nodes = append(document.Nodes, jsonNode{

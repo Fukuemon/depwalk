@@ -34,7 +34,7 @@ func TestAnalyzeCommandWritesJSONBytes(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	want := `{"schemaVersion":"1.0","status":"ok","direction":"callee","start":"m:\u003ca\u003e",` +
+	want := `{"schemaVersion":"1.1","status":"ok","omissions":{"total":0,"items":[]},"direction":"callee","start":"m:\u003ca\u003e",` +
 		`"nodes":[{"methodId":"m:\u003ca\u003e","qualifiedName":"example.A.\u003cinit\u003e","signature":"example.A#\u003cinit\u003e(a\u0026b)","minDepth":0,` +
 		`"sourceLocation":{"path":"src/A.java","startLine":1,"startColumn":2,"endLine":3,"endColumn":4},"metadata":` +
 		fidelityMetadataRendered +

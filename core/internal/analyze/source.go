@@ -77,4 +77,6 @@ type Diagnostic struct {
 	Location        *graph.SourceLocation
 	RelatedMethodID string
 	Metadata        map[string]any
+	// Omission は抜けの種類。抜けでなければ空。
+	Omission string
 }

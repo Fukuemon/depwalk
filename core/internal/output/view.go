@@ -14,6 +14,7 @@ func buildView(in Input) View {
 		Nodes:     make([]NodeView, 0, len(in.Result.Nodes)),
 		Edges:     make([]EdgeView, 0, len(in.Result.Edges)),
 		Cutoffs:   make([]CutoffView, 0, len(in.Result.DepthCutoffs)),
+		Omissions: sortedOmissions(in.Omissions),
 	}
 
 	for id := range in.Result.Nodes {

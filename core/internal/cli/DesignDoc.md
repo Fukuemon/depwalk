@@ -53,7 +53,7 @@ depwalk analyze [path] --language <lang> [--analyzer-cmd <cmd>] [--analyzer-meta
 
 | flag          | 型                           | デフォルト値                              | 説明                                                                                                                    |
 | ------------- | ---------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `--method`    | string                       | なし                                      | method selector。省くと、件数の要約と diagnostic だけを出す                                                             |
+| `--method`    | string                       | なし                                      | method selector。省くと、件数の要約（抜けがあれば注意を含む）と diagnostic を出す                                       |
 | `--direction` | string（`caller`、`callee`） | `caller`                                  | 探索の方向（`graph.Direction` に対応）。不正な値は、許す値の一覧を添えてエラーにする                                    |
 | `--max-depth` | int（非負）                  | 無制限                                    | 深さの上限（`traversal.Request.MaxDepth`）。0 は起点だけ。負の値はエラー                                                |
 | `--format`    | string                       | `console`                                 | 出力の形式。値の範囲は output の registry に登録した formatter だけ（`output.RegisteredFormats()`）。ハードコードしない |

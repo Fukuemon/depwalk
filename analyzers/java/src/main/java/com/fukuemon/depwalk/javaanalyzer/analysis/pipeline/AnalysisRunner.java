@@ -219,10 +219,10 @@ public final class AnalysisRunner {
                 accumulator.addDiagnostic(Diagnostic.of(
                         JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.severity(),
                         JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.code(),
-                        "failed to index Spring DI metadata: " + e.getMessage(),
+                        "failed to index Spring DI metadata (" + e.getClass().getName() + ")",
                         SourceLocation.of(recordPath, 1),
                         null,
-                        null));
+                        null).withOmission(Diagnostic.OMISSION_INDEX));
                 gapLedger.recordSpringDiIndexFailure(JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.code(), recordPath, e);
                 // Spring DI 索引に失敗した unit は source method 索引も見送る。
                 continue;
@@ -567,11 +567,31 @@ public final class AnalysisRunner {
         if (sootUpUnavailableContexts > 0) {
             topMetadata.put("sootUpUnavailableContexts", sootUpUnavailableContexts);
         }
-        return new IncompleteAnalysisException(
-                "unresolved in-scope call sites, declarations, or Spring DI indexes remain"
-                        + " after all resolvers and bytecode recovery",
-                details,
-                topMetadata);
+        return new IncompleteAnalysisException(incompleteMessage(primary.keySet(), gaps.size()), details, topMetadata);
+    }
+
+    /**
+     * 失敗の案内の文。件数は箇所の数で、呼び出し元ごとに分かれる call site は 1 件にする。
+     * そのため {@code details} の件数より少ないことがある。
+     */
+    private static String incompleteMessage(Set<CallSiteId> callSites, int gapCount) {
+        long callPlaces = callSites.stream()
+                .map(id -> new CallSiteId(id.path(), id.beginLine(), id.beginColumn(), id.endLine(), id.endColumn(),
+                        id.callKind(), ""))
+                .distinct()
+                .count();
+        String found;
+        if (gapCount == 0) {
+            found = callPlaces == 1
+                    ? "failed to resolve 1 call."
+                    : "failed to resolve " + callPlaces + " calls.";
+        } else {
+            long places = callPlaces + gapCount;
+            found = places == 1
+                    ? "failed to analyze 1 location."
+                    : "failed to analyze " + places + " locations.";
+        }
+        return found + " Pass --analyzer-meta allowIncompleteAnalysis=true to output a result with omissions.";
     }
 
     /** call site の集計の後ろに、call site に属さない欠けの集計 ({@code gap[...]}) を続ける。 */

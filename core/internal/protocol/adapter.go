@@ -119,6 +119,7 @@ func diagnosticsToDomain(records []Diagnostic) []analyze.Diagnostic {
 			Location:        copySourceLocation(record.Source),
 			RelatedMethodID: record.RelatedMethodID,
 			Metadata:        copyMetadataObject(record.Metadata),
+			Omission:        string(record.Omission),
 		})
 	}
 	return diagnostics
