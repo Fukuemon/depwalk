@@ -4,11 +4,18 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedMethodLikeDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
@@ -18,6 +25,7 @@ import com.github.javaparser.resolution.types.ResolvedType;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 帰属型決定の入力となる {@link TypeSite} (宣言型 / レシーバ型)、dispatch 種別、
@@ -71,7 +79,94 @@ final class AttributionSites {
      * 上限境界に含まれない実装を dispatch 候補へ混入させない。型解決または erasure に失敗した場合は
      * {@code null} を返す。
      */
+    /** 括弧を外した式を返す。 */
+    static Expression unwrapParentheses(Expression expr) {
+        Expression current = expr;
+        while (current instanceof EnclosedExpr enclosed) {
+            current = enclosed.getInner();
+        }
+        return current;
+    }
+
+    /** 修飾の無い {@code this} (括弧で囲んだものを含む) かを返す。{@code E.this} は偽。 */
+    static boolean isUnqualifiedThis(Expression expr) {
+        return unwrapParentheses(expr) instanceof ThisExpr thisExpr && thisExpr.getTypeName().isEmpty();
+    }
+
+    /**
+     * 式が enum の定数の本体の中の修飾の無い {@code this} (括弧を含む) なら、その定数を返す。
+     * {@code E.this} や、定数の本体の中の匿名クラス・ローカルクラスの {@code this} には空を返す。
+     *
+     * <p>JavaParser の {@code JavaParserFacade} は {@code this} の型を探すときに
+     * {@code TypeDeclaration} と {@code ObjectCreationExpr} だけを調べ、enum の定数の本体を
+     * 飛ばして enum 自身を返すため、AST から定数を直接特定する。
+     */
+    static Optional<EnumConstantDeclaration> enumConstantForUnqualifiedThis(Expression expr) {
+        Expression unwrapped = unwrapParentheses(expr);
+        if (!(unwrapped instanceof ThisExpr thisExpr) || thisExpr.getTypeName().isPresent()) {
+            return Optional.empty();
+        }
+        Node enclosing = BinaryNames.enclosingClassOf(thisExpr).orElse(null);
+        return enclosing instanceof EnumConstantDeclaration constant && BinaryNames.hasClassBody(constant)
+                ? Optional.of(constant)
+                : Optional.empty();
+    }
+
+    /**
+     * 式が enum の定数の本体の中の {@code this.field} (括弧を含む) で、定数の本体が同名の field を
+     * 宣言しているかを返す。JavaParser は {@code this} を enum として解くため、enum の同名 field に
+     * 誤って結び付くのを検出する。
+     */
+    static boolean isEnumConstantDeclaredThisField(Expression expr) {
+        if (!(unwrapParentheses(expr) instanceof FieldAccessExpr fieldAccess)) {
+            return false;
+        }
+        Optional<EnumConstantDeclaration> constant = enumConstantForUnqualifiedThis(fieldAccess.getScope());
+        if (constant.isEmpty()) {
+            return false;
+        }
+        String fieldName = fieldAccess.getNameAsString();
+        for (BodyDeclaration<?> member : constant.get().getClassBody()) {
+            if (member instanceof FieldDeclaration field
+                    && field.getVariables().stream().anyMatch(v -> fieldName.equals(v.getNameAsString()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * enum の定数の本体が、指定された名前と引数数 (または可変長引数) で候補になりうる method を
+     * 宣言しているかを返す。
+     */
+    static boolean declaresApplicableMethod(EnumConstantDeclaration constant, String methodName, int arity) {
+        for (BodyDeclaration<?> member : constant.getClassBody()) {
+            if (member instanceof MethodDeclaration md
+                    && md.getNameAsString().equals(methodName)
+                    && (md.getParameters().size() == arity
+                            || md.getParameters().stream().anyMatch(Parameter::isVarArgs))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** enum の定数の本体が、指定された名前の method を 1 つ以上宣言しているかを返す。 */
+    static boolean declaresMethodNamed(EnumConstantDeclaration constant, String methodName) {
+        for (BodyDeclaration<?> member : constant.getClassBody()) {
+            if (member instanceof MethodDeclaration md && md.getNameAsString().equals(methodName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static TypeSite typeSiteOfExpression(Expression expr) {
+        Optional<EnumConstantDeclaration> constant = enumConstantForUnqualifiedThis(expr);
+        if (constant.isPresent()) {
+            return new TypeSite(
+                    BinaryNames.forTypeLikeNode(constant.get()), SourceLocations.filePathOf(constant.get()));
+        }
         try {
             ResolvedType erasedReceiverType = expr.calculateResolvedType().erasure();
             if (!erasedReceiverType.isReferenceType()) {

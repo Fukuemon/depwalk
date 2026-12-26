@@ -294,7 +294,12 @@ method reference では edge に `viaMethodReference: true` も付ける。
 
 - 同じ名前で引数の数が同じか可変長引数を持つ、型の違う method が、匿名クラスや定数の本体か、enum 自身と supertype を含む継承元にあるときは、救済しない。
   - 呼び出し先が 1 つに決まらないため、未解決の diagnostic として数える。
-- 継承元の解決に失敗したときも救済しない。
+  - この一意性の判定は、method の戻り値から後続の呼び出しの receiver の型を復元するときにも適用する。決まらないときは型の復元と external の判定を止め、未解決の diagnostic として残す。
+- 継承元の解決に失敗したとき（isolable な解決の失敗、または継承元の型宣言を取得できないとき）も救済しない。
+  - 未知の RuntimeException と LinkageError は競合として扱わず伝播させる。
+
+enum の定数の本体にある修飾のない `this`（括弧で囲んだ式を含む）は、囲む enum ではなく定数の匿名クラスとして扱う。  
+`this` の呼び出し、`this::method`、`this.field` を対象にし、`E.this` と入れ子の匿名クラスやローカルクラスの `this` は対象外にする。
 
 名前付きのクラスの救済は変えない。  
 既存の `project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge のままにする。

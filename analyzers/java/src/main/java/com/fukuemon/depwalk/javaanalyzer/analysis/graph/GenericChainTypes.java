@@ -3,8 +3,10 @@ package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.GenericSignatureReader;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
+import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.EnclosedExpr;
@@ -25,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiPredicate;
 
 /**
  * JavaParser の generic 推論が失敗した式の型を、確定した根拠だけで前進導出する。
@@ -90,9 +93,13 @@ final class GenericChainTypes {
             "allMatch", "noneMatch", "removeIf", "takeWhile", "dropWhile", "ifPresent");
 
     private final ProjectBytecodeMemberIndex bytecodeIndex;
+    private final BiPredicate<String, SootUpTypeHierarchyIndex.MethodCandidate> candidateFilter;
 
-    GenericChainTypes(ProjectBytecodeMemberIndex bytecodeIndex) {
+    GenericChainTypes(
+            ProjectBytecodeMemberIndex bytecodeIndex,
+            BiPredicate<String, SootUpTypeHierarchyIndex.MethodCandidate> candidateFilter) {
         this.bytecodeIndex = bytecodeIndex;
+        this.candidateFilter = candidateFilter;
     }
 
     /** 式の型 model。導出できなければ null。 */
@@ -147,6 +154,13 @@ final class GenericChainTypes {
 
     /** JavaParser 自身が解決できる式はその結果を正とする (前進導出は fallback)。 */
     private static Model trySolvedModel(Expression expression) {
+        Optional<EnumConstantDeclaration> constant = AttributionSites.enumConstantForUnqualifiedThis(expression);
+        if (constant.isPresent()) {
+            return new Model(BinaryNames.forTypeLikeNode(constant.get()), List.of());
+        }
+        if (AttributionSites.isEnumConstantDeclaredThisField(expression)) {
+            return null;
+        }
         try {
             return toModel(expression.calculateResolvedType(), 0);
         } catch (RuntimeException | LinkageError e) {
@@ -241,13 +255,17 @@ final class GenericChainTypes {
 
     /** project bytecode の一意 instance member に限る戻り値 model (method reference 用)。 */
     private Model instanceBytecodeReturnModel(String owner, String methodName, int arity) {
-        var candidate = bytecodeIndex.uniqueMethod(owner, methodName, arity).orElse(null);
+        var candidate = bytecodeIndex.uniqueMethod(owner, methodName, arity)
+                .filter(found -> candidateFilter.test(owner, found))
+                .orElse(null);
         return candidate != null && !candidate.isStatic() ? candidateReturnModel(candidate) : null;
     }
 
     /** project bytecode の一意 member の generic 戻り値 (Signature が無ければ erasure)。 */
     private Model bytecodeReturnModel(String owner, String methodName, int arity) {
-        var candidate = bytecodeIndex.uniqueMethod(owner, methodName, arity).orElse(null);
+        var candidate = bytecodeIndex.uniqueMethod(owner, methodName, arity)
+                .filter(found -> candidateFilter.test(owner, found))
+                .orElse(null);
         return candidate != null ? candidateReturnModel(candidate) : null;
     }
 

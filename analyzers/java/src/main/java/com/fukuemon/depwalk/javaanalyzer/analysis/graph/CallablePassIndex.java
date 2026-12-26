@@ -6,6 +6,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
@@ -52,6 +53,19 @@ public final class CallablePassIndex {
      */
     public void accept(CompilationUnit unit) {
         for (MethodCallExpr call : unit.findAll(MethodCallExpr.class)) {
+            if (call.getScope().isPresent()) {
+                Expression scope = call.getScope().get();
+                if (AttributionSites.isEnumConstantDeclaredThisField(scope)) {
+                    continue;
+                }
+                EnumConstantDeclaration thisConstant =
+                        AttributionSites.enumConstantForUnqualifiedThis(scope).orElse(null);
+                if (thisConstant != null
+                        && AttributionSites.declaresApplicableMethod(
+                                thisConstant, call.getNameAsString(), call.getArguments().size())) {
+                    continue;
+                }
+            }
             String targetId = null;
             for (int i = 0; i < call.getArguments().size(); i++) {
                 Expression argument = call.getArgument(i);
@@ -112,6 +126,14 @@ public final class CallablePassIndex {
     }
 
     private static CallableTarget referenceTarget(MethodReferenceExpr reference) {
+        if (AttributionSites.isEnumConstantDeclaredThisField(reference.getScope())) {
+            return null;
+        }
+        EnumConstantDeclaration thisConstant =
+                AttributionSites.enumConstantForUnqualifiedThis(reference.getScope()).orElse(null);
+        if (thisConstant != null && AttributionSites.declaresMethodNamed(thisConstant, reference.getIdentifier())) {
+            return null;
+        }
         Object resolved = reference.resolve();
         if (resolved instanceof ResolvedMethodDeclaration method) {
             List<String> parameterTypes = new ArrayList<>();

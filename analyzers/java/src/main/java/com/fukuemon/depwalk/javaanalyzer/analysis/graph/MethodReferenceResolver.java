@@ -4,12 +4,14 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResolve
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResult;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteId;
+import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
 import com.fukuemon.depwalk.javaanalyzer.protocol.MethodSymbol;
 import com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.resolution.MethodUsage;
 import com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration;
@@ -77,6 +79,7 @@ final class MethodReferenceResolver {
 
     private final AttributionResolver attributionResolver;
     private final MethodSymbolFactory methodSymbols;
+    private final SourceMethodIndex sourceMethodIndex;
     private final BytecodeRescue bytecodeRescue;
     private final UnresolvedCallClassifier unresolvedCallClassifier;
     private final UnresolvedDiagnostics diagnostics;
@@ -86,6 +89,7 @@ final class MethodReferenceResolver {
     MethodReferenceResolver(
             AttributionResolver attributionResolver,
             MethodSymbolFactory methodSymbols,
+            SourceMethodIndex sourceMethodIndex,
             BytecodeRescue bytecodeRescue,
             UnresolvedCallClassifier unresolvedCallClassifier,
             UnresolvedDiagnostics diagnostics,
@@ -93,6 +97,7 @@ final class MethodReferenceResolver {
             CallSiteRecorder recorder) {
         this.attributionResolver = attributionResolver;
         this.methodSymbols = methodSymbols;
+        this.sourceMethodIndex = sourceMethodIndex;
         this.bytecodeRescue = bytecodeRescue;
         this.unresolvedCallClassifier = unresolvedCallClassifier;
         this.diagnostics = diagnostics;
@@ -113,6 +118,16 @@ final class MethodReferenceResolver {
             return;
         }
 
+        if (AttributionSites.isEnumConstantDeclaredThisField(mre.getScope())) {
+            recorder.recordResolutionFailure(
+                    mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
+                    unresolvedCallClassifier.classifyMethodReference(mre, () -> inferFunctionalInterfaceArity(mre)),
+                    new PendingDiagnostic(
+                            "unresolved-method-reference", mre.getIdentifier(),
+                            () -> diagnostics.metadataOf(
+                                    UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, null, mre.getScope(), null)));
+            return;
+        }
         ResolvedMethodDeclaration resolved;
         try {
             resolved = mre.resolve();
@@ -125,6 +140,30 @@ final class MethodReferenceResolver {
                             "unresolved-method-reference", mre.getIdentifier(),
                             () -> diagnostics.metadataOf(
                                     UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, mre.getScope(), null)));
+            return;
+        }
+        EnumConstantDeclaration thisConstant =
+                AttributionSites.enumConstantForUnqualifiedThis(mre.getScope()).orElse(null);
+        if (thisConstant != null && AttributionSites.declaresMethodNamed(thisConstant, mre.getIdentifier())) {
+            SourceMethodIndex.AnonymousMember member = sourceMethodIndex
+                    .findAnonymousMember(new SootUpTypeHierarchyIndex.MethodCandidate(
+                            BinaryNames.forTypeLikeNode(thisConstant),
+                            resolved.getName(),
+                            AttributionSites.paramBinaryNames(resolved)))
+                    .orElse(null);
+            if (member != null) {
+                recorder.emitResolvedEdge(
+                        mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx, member.symbol(),
+                        CallEdgeMetadata.forMethodReference(member.dispatch(), ctx.viaLambda()));
+            } else {
+                recorder.recordResolutionFailure(
+                        mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
+                        unresolvedCallClassifier.classifyMethodReference(mre, () -> inferFunctionalInterfaceArity(mre)),
+                        new PendingDiagnostic(
+                                "unresolved-method-reference", mre.getIdentifier(),
+                                () -> diagnostics.metadataOf(
+                                        UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, null, mre.getScope(), null)));
+            }
             return;
         }
 

@@ -13,6 +13,7 @@ import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -20,7 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Stream;
 
 /**
  * 解析対象ソースに宣言されたメソッドを、安定した method ID で検索するための索引。
@@ -62,15 +62,18 @@ public final class SourceMethodIndex {
      */
     public void accept(CompilationUnit unit) {
         for (MethodDeclaration method : unit.findAll(MethodDeclaration.class)) {
+            ResolvedMethodDeclaration resolved;
+            List<String> parameterTypes;
+            String methodId;
             try {
-                ResolvedMethodDeclaration resolved = method.resolve();
+                resolved = method.resolve();
                 String declaringType = BinaryNames.declaringTypeOf(resolved);
-                List<String> parameterTypes = new ArrayList<>();
+                parameterTypes = new ArrayList<>();
                 for (int i = 0; i < resolved.getNumberOfParams(); i++) {
                     parameterTypes.add(BinaryNames.erasureOf(resolved.getParam(i).getType()));
                 }
                 String signature = MethodIds.signature(declaringType, resolved.getName(), parameterTypes);
-                String methodId = MethodIds.methodId(signature);
+                methodId = MethodIds.methodId(signature);
                 String qualifiedName = declaringType.replace('$', '.') + "." + resolved.getName();
                 SourceLocation sourceLocation = method.getBegin().flatMap(position -> unit.getStorage().map(storage -> {
                     Path path = storage.getPath().toAbsolutePath().normalize();
@@ -86,9 +89,6 @@ public final class SourceMethodIndex {
                         signature,
                         sourceLocation,
                         null));
-                if (isMemberOfAnonymousClass(method) && !hasRivalOverload(method, resolved, parameterTypes)) {
-                    anonymousMemberDispatches.putIfAbsent(methodId, resolved.isStatic() ? "static" : "virtual");
-                }
                 // アノテーション FQN はこの時点で解決する (この pass の後 AST は破棄される) が、
                 // entry point への対応付けは find() まで遅延する。合成アノテーションの宣言が
                 // 未 accept の file にありうるため。
@@ -98,6 +98,11 @@ public final class SourceMethodIndex {
                 }
             } catch (RuntimeException | LinkageError ignored) {
                 // 解決できない宣言は、CallGraphBuilder が second pass で unresolved declaration として診断する。
+                continue;
+            }
+            Node parent = method.getParentNode().orElse(null);
+            if (isAnonymousClassBodyParent(parent) && !hasRivalOverload(parent, resolved, parameterTypes)) {
+                anonymousMemberDispatches.putIfAbsent(methodId, resolved.isStatic() ? "static" : "virtual");
             }
         }
     }
@@ -125,28 +130,34 @@ public final class SourceMethodIndex {
                 : find(candidate).map(symbol -> new AnonymousMember(symbol, dispatch));
     }
 
-    private static boolean isMemberOfAnonymousClass(MethodDeclaration method) {
-        Node parent = method.getParentNode().orElse(null);
+    private static boolean isAnonymousClassBodyParent(Node parent) {
         return parent instanceof ObjectCreationExpr || parent instanceof EnumConstantDeclaration;
     }
 
     private static boolean hasRivalOverload(
-            MethodDeclaration method, ResolvedMethodDeclaration resolved, List<String> parameterTypes) {
+            Node parent, ResolvedMethodDeclaration resolved, List<String> parameterTypes) {
         try {
             // constraint: 定数の本体の method の declaringType は enum なので、本体の兄弟の宣言は AST から辿る。
-            Stream<ResolvedMethodDeclaration> siblings = method.getParentNode().orElseThrow().getChildNodes().stream()
-                    .filter(MethodDeclaration.class::isInstance)
-                    .map(sibling -> ((MethodDeclaration) sibling).resolve());
-            Stream<ResolvedMethodDeclaration> inherited = Stream.concat(
-                            Stream.of(resolved.declaringType()),
-                            resolved.declaringType().getAllAncestors().stream()
-                                    .map(ancestor -> ancestor.getTypeDeclaration().orElseThrow()))
-                    .flatMap(type -> type.getDeclaredMethods().stream());
-            return Stream.concat(siblings, inherited).anyMatch(other ->
+            List<ResolvedMethodDeclaration> candidates = new ArrayList<>();
+            for (Node child : parent.getChildNodes()) {
+                if (child instanceof MethodDeclaration sibling) {
+                    candidates.add(sibling.resolve());
+                }
+            }
+            candidates.addAll(resolved.declaringType().getDeclaredMethods());
+            for (var ancestor : resolved.declaringType().getAllAncestors()) {
+                Optional<ResolvedReferenceTypeDeclaration> ancestorDecl = ancestor.getTypeDeclaration();
+                if (ancestorDecl.isEmpty()) {
+                    return true;
+                }
+                candidates.addAll(ancestorDecl.get().getDeclaredMethods());
+            }
+            return candidates.stream().anyMatch(other ->
                     other.getName().equals(resolved.getName())
                             && (other.getNumberOfParams() == parameterTypes.size() || other.hasVariadicParameter())
                             && !AttributionSites.paramBinaryNames(other).equals(parameterTypes));
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException e) {
+            ResolutionFailures.rethrowUnlessIsolable(e);
             return true;
         }
     }

@@ -87,7 +87,18 @@ class CompilerClassNameTest {
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classpathMetadata());
 
         assertTrue(ran.exitCode() != 0, ran.records().toString());
-        assertTrue(ran.records().toString().contains("twice"), ran.records().toString());
+        Map<String, Object> error = ran.byType("error").stream()
+                .filter(rec -> "JAVA_INCOMPLETE_ANALYSIS".equals(rec.get("code")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("JAVA_INCOMPLETE_ANALYSIS not found: " + ran.records()));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> details = (List<Map<String, Object>>) error.get("details");
+        assertTrue(details != null && details.stream().anyMatch(detail -> {
+                    Map<String, Object> meta = AnalysisTestSupport.metadataOf(detail);
+                    return "twice".equals(meta.get("target"))
+                            && "unresolved-method-call".equals(meta.get("reason"));
+                }),
+                () -> "expected unresolved-method-call for twice in details: " + details);
     }
 
     @Test
@@ -98,7 +109,9 @@ class CompilerClassNameTest {
                 package com.example;
                 public enum Operation {
                     PLUS {
-                        void run() { f("x"); }
+                        void run() {
+                            f("x");
+                        }
                         private void f(int value) {}
                         private void f(String value) {}
                     };
@@ -107,7 +120,29 @@ class CompilerClassNameTest {
                 """);
 
         assertNoEdgeFrom(ran, "java:com.example.Operation$1#run()");
-        assertGapFor(ran, "java:com.example.Operation$1#run()");
+        assertGapAtLine(ran, "java:com.example.Operation$1#run()", 5);
+    }
+
+    @Test
+    @DisplayName("定数の本体に可変長引数の競合 overload があるときは、呼び出し先を選ばず抜けとして記録する")
+    void variadicOverloadInConstantBodyIsNotGuessed(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        AnalysisTestSupport.Ran ran = runIncomplete(workspace, build, classes, """
+                package com.example;
+                public enum Operation {
+                    PLUS {
+                        void run() {
+                            f("x");
+                        }
+                        private void f(int value) {}
+                        private void f(String head, String... rest) {}
+                    };
+                    abstract void run();
+                }
+                """);
+
+        assertNoEdgeFrom(ran, "java:com.example.Operation$1#run()");
+        assertGapAtLine(ran, "java:com.example.Operation$1#run()", 5);
     }
 
     @Test
@@ -118,7 +153,9 @@ class CompilerClassNameTest {
                 package com.example;
                 public enum Operation {
                     PLUS {
-                        void run() { f("x"); }
+                        void run() {
+                            f("x");
+                        }
                         private void f(int value) {}
                     };
                     abstract void run();
@@ -160,7 +197,10 @@ class CompilerClassNameTest {
                 package com.example;
                 public class Caller {
                     Object anonymous = new Object() {
-                        void run() { helper(Missing.value()); }
+                        void run() {
+                            helper(
+                                    Missing.value());
+                        }
                         void helper(Object value) {}
                         void helper(String value) {}
                     };
@@ -168,7 +208,7 @@ class CompilerClassNameTest {
                 """);
 
         assertNoEdgeFrom(ran, "java:com.example.Caller$1#run()");
-        assertGapFor(ran, "java:com.example.Caller$1#run()");
+        assertGapAtLine(ran, "java:com.example.Caller$1#run()", 5);
     }
 
     @Test
@@ -186,6 +226,181 @@ class CompilerClassNameTest {
         String callee = "java:com.example.Caller#helper(java.lang.Object)";
         assertEquals(Map.of("calleeOrigin", "project-bytecode-member"), edgeTo(ran, callee).get("metadata"));
         assertEquals("project-bytecode", AnalysisTestSupport.metadataOf(node(ran, callee)).get("declarationOrigin"));
+    }
+
+    @Test
+    @DisplayName("定数の本体の候補が 1 つに決まらないメソッドの戻り値で、後続の呼び出し先を復元しない")
+    void ambiguousMethodReturnTypeInConstantBodyIsNotUsedForChainRecovery(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package com.example;
+                class W { void hit() {} }
+                class R { void hit() {} }
+                public enum E {
+                    A {
+                        W f(int x) { return new W(); }
+                        R f(String x, String... ys) { return new R(); }
+                        void run() {
+                            f("x")
+                                    .hit();
+                        }
+                    }
+                }
+                """;
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/E.java", source));
+        AnalysisTestSupport.Ran ran = analyzeAllowingGaps(workspace, classes);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        "java:com.example.W#hit()".equals(edge.get("calleeMethodId"))),
+                () -> ran.byType("callEdge").toString());
+        assertGapAtLine(ran, "java:com.example.E$1#run()", 9);
+    }
+
+    @Test
+    @DisplayName("定数の本体の競合メソッドが外部型を返しても、後続の呼び出しを external として除外しない")
+    void ambiguousMethodReturningExternalTypeDoesNotExcludeChainedCall(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package com.example;
+                class R { void hit() {} }
+                public enum E {
+                    A {
+                        String f(int x) { return ""; }
+                        R f(String x, String... ys) { return new R(); }
+                        void run() {
+                            f("x")
+                                    .hit();
+                        }
+                    }
+                }
+                """;
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/E.java", source));
+        AnalysisTestSupport.Ran ran = analyzeAllowingGaps(workspace, classes);
+
+        assertEquals(2, ran.byType("diagnostic").stream()
+                .filter(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                        && "java:com.example.E$1#run()".equals(d.get("relatedMethodId")))
+                .count(), () -> ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("定数の本体の this による呼び出しは、競合する enum のメソッドへ結び付けない")
+    void explicitThisCallInConstantBodyDoesNotBindToEnumOverload(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package com.example;
+                public enum E {
+                    A {
+                        void run() {
+                            this.f("x");
+                            (this).f("x");
+                        }
+                        void f(String s) {}
+                    };
+                    void f(int i) {}
+                    class Inner {
+                        void go() {
+                            E.this.f(1);
+                        }
+                    }
+                }
+                """;
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/E.java", source));
+        AnalysisTestSupport.Ran ran = analyzeAllowingGaps(workspace, classes);
+
+        // this.f("x") (5行目) と (this).f("x") (6行目) は E#f(int) へ結び付かず抜けになる。
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        "java:com.example.E$1#run()".equals(edge.get("callerMethodId"))
+                                && "java:com.example.E#f(int)".equals(edge.get("calleeMethodId"))),
+                () -> ran.byType("callEdge").toString());
+        assertGapAtLine(ran, "java:com.example.E$1#run()", 5);
+        assertGapAtLine(ran, "java:com.example.E$1#run()", 6);
+        // E.this.f(1) は enum E への呼び出しのまま残る。
+        assertEdge(ran, "java:com.example.E$Inner#go()", "java:com.example.E#f(int)");
+    }
+
+    @Test
+    @DisplayName("定数の本体の this による呼び出しが enum のより広い型に解決できても、定数の本体の overload を飛ばさない")
+    void explicitThisCallDoesNotSkipConstantBodyOverloadWhenEnumMatches(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package com.example;
+                import java.util.function.Consumer;
+                public enum E {
+                    A {
+                        void run() {
+                            this.f("x");
+                            Consumer<String> ref = this::f;
+                            ref.accept("x");
+                        }
+                        void f(String s) {}
+                    };
+                    void f(Object o) {}
+                }
+                """;
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/E.java", source));
+        AnalysisTestSupport.Ran ran = analyzeAllowingGaps(workspace, classes);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        "java:com.example.E#f(java.lang.Object)".equals(edge.get("calleeMethodId"))),
+                () -> ran.byType("callEdge").toString());
+        assertGapAtLine(ran, "java:com.example.E$1#run()", 6);
+        assertGapAtLine(ran, "java:com.example.E$1#run()", 7);
+    }
+
+    @Test
+    @DisplayName("定数の本体の this.field と入れ子の匿名・ローカルクラスの this は、それぞれの型に従う")
+    void constantBodyThisFieldAndNestedClassThisRespectEnclosingType(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package com.example;
+                class W { void hit() {} }
+                class R { void hit() {} }
+                public enum E {
+                    A {
+                        R field = new R();
+                        void run() {
+                            this.field.hit();
+                            (this).field.hit();
+                            Object inner = new Object() {
+                                void go() { this.onlyInner(); }
+                                void onlyInner() {}
+                            };
+                            class Local {
+                                void go() { this.onlyLocal(); }
+                                void onlyLocal() {}
+                            }
+                        }
+                    };
+                    W field = new W();
+                }
+                """;
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/E.java", source));
+        AnalysisTestSupport.Ran ran =
+                AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        "java:com.example.W#hit()".equals(edge.get("calleeMethodId"))),
+                () -> ran.byType("callEdge").toString());
+        assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.R#hit()");
+        assertEdge(ran, "java:com.example.E$1$1#go()", "java:com.example.E$1$1#onlyInner()");
+        assertEdge(ran, "java:com.example.E$1$1Local#go()", "java:com.example.E$1$1Local#onlyLocal()");
     }
 
     /** workspace と classpath のどちらにも無い型 {@code Missing} を引数に使う source を解析する。 */
@@ -242,10 +457,16 @@ class CompilerClassNameTest {
                 () -> ran.byType("callEdge").toString());
     }
 
-    private static void assertGapFor(AnalysisTestSupport.Ran ran, String caller) {
-        assertTrue(ran.byType("diagnostic").stream().anyMatch(diagnostic ->
-                        caller.equals(diagnostic.get("relatedMethodId"))),
-                () -> ran.records().toString());
+    private static void assertGapAtLine(AnalysisTestSupport.Ran ran, String caller, int line) {
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(diagnostic -> {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> location = (Map<String, Object>) diagnostic.get("sourceLocation");
+                    int startLine = location != null ? ((Number) location.get("startLine")).intValue() : -1;
+                    return caller.equals(diagnostic.get("relatedMethodId"))
+                            && "JAVA_UNRESOLVED_SYMBOL".equals(diagnostic.get("code"))
+                            && startLine == line;
+                }),
+                () -> "expected JAVA_UNRESOLVED_SYMBOL for " + caller + " at line " + line + " in " + ran.records());
     }
 
     private static AnalysisTestSupport.Ran runOperation(Path workspace, Path build, Path classes) throws Exception {

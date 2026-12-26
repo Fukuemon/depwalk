@@ -9,6 +9,7 @@ import com.fukuemon.depwalk.javaanalyzer.protocol.MethodSymbol;
 import com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
@@ -21,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BiFunction;
@@ -187,6 +189,10 @@ final class DispatchCandidateEdgeEmitter {
         Expression scope = CallScopes.scopeOf(callNode);
         if (scope == null) {
             return List.of(fallback);
+        }
+        Optional<EnumConstantDeclaration> constant = AttributionSites.enumConstantForUnqualifiedThis(scope);
+        if (constant.isPresent()) {
+            return List.of(BinaryNames.forTypeLikeNode(constant.get()));
         }
         try {
             ResolvedType receiverType = scope.calculateResolvedType();
