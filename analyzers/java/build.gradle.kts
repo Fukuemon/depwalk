@@ -23,7 +23,7 @@ repositories {
 
 dependencies {
     implementation("com.fasterxml.jackson.core:jackson-databind:2.22.2")
-    implementation("com.github.javaparser:javaparser-symbol-solver-core:3.28.2")
+    implementation("com.github.javaparser:javaparser-symbol-solver-core:3.29.0")
     implementation("org.soot-oss:sootup.core:3.0.1")
     implementation("org.soot-oss:sootup.java.core:3.0.1")
     implementation("org.soot-oss:sootup.java.bytecode.frontend:3.0.1")

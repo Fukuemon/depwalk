@@ -53,7 +53,10 @@ final class SpringInjectionMatcher {
         String receiverName;
         if (scope instanceof NameExpr name) {
             try {
-                declaration = name.resolve();
+                if (!(name.resolve() instanceof ResolvedValueDeclaration value)) {
+                    return null;
+                }
+                declaration = value;
             } catch (RuntimeException | LinkageError ignored) {
                 return null;
             }
