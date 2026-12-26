@@ -531,6 +531,7 @@ public final class JavacCallIndex {
         private final Types types;
         private final Set<SiteKey> indexedSites;
         private final Map<SiteKey, ResolvedCall> resolvedCalls;
+        private final Map<TypeElement, Boolean> brokenHierarchyCache = new HashMap<>();
 
         CallSiteScanner(
                 CompilationUnitTree cu,
@@ -788,7 +789,7 @@ public final class JavacCallIndex {
             if (select instanceof MemberSelectTree ms) {
                 TreePath receiverPath = new TreePath(callPath, ms.getExpression());
                 TypeMirror receiverMirror = trees.getTypeMirror(receiverPath);
-                if (receiverMirror != null && receiverMirror.getKind() == TypeKind.ERROR) {
+                if (containsErrorType(receiverMirror)) {
                     return null;
                 }
                 if (!isStatic && isTypeNameReceiver(receiverPath)) {
@@ -797,6 +798,9 @@ public final class JavacCallIndex {
                 }
                 if (receiverMirror != null) {
                     ReceiverInfo receiver = extractReceiverInfo(receiverMirror);
+                    if (receiver.hasBrokenHierarchy()) {
+                        return null;
+                    }
                     receiverBinary = receiver.binaryName();
                     receiverSource = receiver.sourceFile();
                     receiverConstraints = receiver.constraints();
@@ -804,6 +808,9 @@ public final class JavacCallIndex {
             } else {
                 TypeElement enclosingReceiver = findImplicitReceiverType(callPath, declaringType, isStatic);
                 if (enclosingReceiver != null) {
+                    if (hasErrorInHierarchy(enclosingReceiver)) {
+                        return null;
+                    }
                     receiverBinary = elements.getBinaryName(enclosingReceiver).toString();
                     receiverSource = sourceFileOfType(enclosingReceiver);
                     receiverConstraints = List.of(receiverBinary);
@@ -845,7 +852,13 @@ public final class JavacCallIndex {
             Path receiverSource = null;
             List<String> receiverConstraints = List.of();
             if (qualifierMirror != null) {
+                if (containsErrorType(qualifierMirror)) {
+                    return null;
+                }
                 ReceiverInfo receiver = extractReceiverInfo(qualifierMirror);
+                if (receiver.hasBrokenHierarchy()) {
+                    return null;
+                }
                 receiverBinary = receiver.binaryName();
                 receiverSource = receiver.sourceFile();
                 receiverConstraints = receiver.constraints();
@@ -909,7 +922,8 @@ public final class JavacCallIndex {
             return isStatic ? declaringType : firstEnclosing;
         }
 
-        private record ReceiverInfo(String binaryName, Path sourceFile, List<String> constraints) {
+        private record ReceiverInfo(
+                String binaryName, Path sourceFile, List<String> constraints, boolean hasBrokenHierarchy) {
         }
 
         private ReceiverInfo extractReceiverInfo(TypeMirror mirror) {
@@ -918,11 +932,13 @@ public final class JavacCallIndex {
             TypeMirror erased = types.erasure(mirror);
             String binaryName = null;
             Path sourceFile = null;
+            boolean broken = false;
             if (erased instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te) {
                 binaryName = elements.getBinaryName(te).toString();
                 sourceFile = sourceFileOfType(te);
+                broken = hasErrorInHierarchy(te);
             }
-            return new ReceiverInfo(binaryName, sourceFile, List.copyOf(constraints));
+            return new ReceiverInfo(binaryName, sourceFile, List.copyOf(constraints), broken);
         }
 
         private void collectReceiverConstraints(TypeMirror mirror, Set<String> out, Set<TypeVariable> visiting) {
@@ -1003,19 +1019,106 @@ public final class JavacCallIndex {
         }
 
         private boolean isWellTyped(ExecutableElement exec) {
-            if (exec.asType() == null || exec.asType().getKind() == TypeKind.ERROR) {
+            if (exec.asType() == null || containsErrorType(exec.asType())) {
                 return false;
             }
             Element enclosing = exec.getEnclosingElement();
-            return enclosing instanceof TypeElement te
-                    && te.asType() != null
-                    && te.asType().getKind() != TypeKind.ERROR;
+            if (!(enclosing instanceof TypeElement te)
+                    || te.asType() == null
+                    || containsErrorType(te.asType())) {
+                return false;
+            }
+            // 推移的な継承先クラスが classpath から欠けている型は解決が不完全なため採用しない。
+            return !hasErrorInHierarchy(te);
         }
 
         private boolean hasErrorArgument(TreePath callPath, List<? extends ExpressionTree> arguments) {
             for (ExpressionTree arg : arguments) {
                 TypeMirror argType = trees.getTypeMirror(new TreePath(callPath, arg));
-                if (argType != null && argType.getKind() == TypeKind.ERROR) {
+                if (containsErrorType(argType)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean containsErrorType(TypeMirror mirror) {
+            return mirror != null && containsErrorType(mirror, new HashSet<>());
+        }
+
+        private boolean containsErrorType(TypeMirror mirror, Set<TypeMirror> visiting) {
+            if (mirror == null || !visiting.add(mirror)) {
+                return false;
+            }
+            if (mirror.getKind() == TypeKind.ERROR) {
+                return true;
+            }
+            if (mirror instanceof DeclaredType declared) {
+                for (TypeMirror arg : declared.getTypeArguments()) {
+                    if (containsErrorType(arg, visiting)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (mirror instanceof ArrayType array) {
+                return containsErrorType(array.getComponentType(), visiting);
+            }
+            if (mirror instanceof WildcardType wildcard) {
+                return containsErrorType(wildcard.getExtendsBound(), visiting)
+                        || containsErrorType(wildcard.getSuperBound(), visiting);
+            }
+            if (mirror instanceof IntersectionType intersection) {
+                for (TypeMirror bound : intersection.getBounds()) {
+                    if (containsErrorType(bound, visiting)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (mirror instanceof javax.lang.model.type.ExecutableType execType) {
+                if (containsErrorType(execType.getReturnType(), visiting)) {
+                    return true;
+                }
+                for (TypeMirror param : execType.getParameterTypes()) {
+                    if (containsErrorType(param, visiting)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean hasErrorInHierarchy(TypeElement typeElement) {
+            Boolean cached = brokenHierarchyCache.get(typeElement);
+            if (cached != null) {
+                return cached;
+            }
+            boolean broken = hasErrorInHierarchy(typeElement, new HashSet<>());
+            brokenHierarchyCache.put(typeElement, broken);
+            return broken;
+        }
+
+        private boolean hasErrorInHierarchy(TypeElement typeElement, Set<TypeElement> visiting) {
+            if (!visiting.add(typeElement)) {
+                return false;
+            }
+            TypeMirror superMirror = typeElement.getSuperclass();
+            if (superMirror != null && superMirror.getKind() != TypeKind.NONE) {
+                if (superMirror.getKind() == TypeKind.ERROR) {
+                    return true;
+                }
+                if (superMirror instanceof DeclaredType dt && dt.asElement() instanceof TypeElement superTe
+                        && hasErrorInHierarchy(superTe, visiting)) {
+                    return true;
+                }
+            }
+            for (TypeMirror iface : typeElement.getInterfaces()) {
+                if (iface.getKind() == TypeKind.ERROR) {
+                    return true;
+                }
+                if (iface instanceof DeclaredType dt && dt.asElement() instanceof TypeElement ifaceTe
+                        && hasErrorInHierarchy(ifaceTe, visiting)) {
                     return true;
                 }
             }
