@@ -4,6 +4,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -99,6 +100,10 @@ final class AttributionSites {
         String enclosingBinaryName = BinaryNames.forTypeLikeNode(enclosingTypeNode);
         if (declaringBinaryName.equals(enclosingBinaryName)) {
             return true;
+        }
+        // constraint: 定数の本体は enum の subclass なので、enum 自身とその継承階層を引き継ぐ。
+        if (enclosingTypeNode instanceof EnumConstantDeclaration constant) {
+            return declaringTypeInEnclosingHierarchy(constant.getParentNode().orElseThrow(), declaringType);
         }
         ResolvedReferenceTypeDeclaration enclosingDecl = resolveTypeLikeNode(enclosingTypeNode);
         if (enclosingDecl == null) {

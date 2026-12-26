@@ -1,0 +1,301 @@
+package com.fukuemon.depwalk.javaanalyzer.analysis;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@DisplayName("enum の定数の本体と匿名クラスの binary name")
+class CompilerClassNameTest {
+
+    private static final Path FIXTURE = Path.of("src/test/resources/fixtures/classnames");
+
+    private static final String OPERATION = """
+            package com.example;
+            public enum Operation {
+                PLUS {
+                    int apply(int a) { return twice(a); }
+                    private int twice(int a) { return a + a; }
+                },
+                MINUS {
+                    int apply(int a) { return -a; }
+                };
+                abstract int apply(int a);
+                static int use(Operation operation) { return operation.apply(1); }
+            }
+            """;
+
+    @Test
+    @DisplayName("class と method の組が、javac が生成する class file と一致する")
+    void classAndMethodPairsMatchJavac(@TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = Files.readString(FIXTURE.resolve("com/example/Mix.java"));
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/Mix.java", source));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(FIXTURE, AnalysisTestSupport.classpathMetadata());
+
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.byType("diagnostic") + ran.byType("error"));
+        assertEquals(declaredByJavac(classes), declaredByAnalyzer(ran));
+    }
+
+    @Test
+    @DisplayName("定数の本体の中の呼び出しは、定数の本体の method を呼び出し元と呼び出し先にする")
+    void callInsideConstantBodyBecomesAnEdge(@TempDir Path workspace, @TempDir Path build, @TempDir Path classes)
+            throws Exception {
+        AnalysisTestSupport.Ran ran = runOperation(workspace, build, classes);
+
+        assertEdge(ran, "java:com.example.Operation$1#apply(int)", "java:com.example.Operation$1#twice(int)");
+        Map<String, Object> callee = ran.byType("methodSymbol").stream()
+                .filter(node -> "java:com.example.Operation$1#twice(int)".equals(node.get("methodId")))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(callee.get("sourceLocation") != null, callee.toString());
+    }
+
+    @Test
+    @DisplayName("enum の method の呼び出しから、定数ごとの override への候補の edge が出る")
+    void enumMethodCallHasCandidateEdgesToConstantOverrides(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        AnalysisTestSupport.Ran ran = runOperation(workspace, build, classes);
+
+        String caller = "java:com.example.Operation#use(com.example.Operation)";
+        assertEdge(ran, caller, "java:com.example.Operation#apply(int)");
+        assertEdge(ran, caller, "java:com.example.Operation$1#apply(int)");
+        assertEdge(ran, caller, "java:com.example.Operation$2#apply(int)");
+    }
+
+    @Test
+    @DisplayName("compile 済みのクラスが無いとき、定数の本体の中の解決できない呼び出しは除外せず、抜けとして記録する")
+    void callInsideConstantBodyWithoutClassesIsNotSilentlyExcluded(@TempDir Path workspace) throws Exception {
+        AnalysisTestSupport.writeSource(workspace, "com/example/Operation.java", OPERATION);
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classpathMetadata());
+
+        assertTrue(ran.exitCode() != 0, ran.records().toString());
+        assertTrue(ran.records().toString().contains("twice"), ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("定数の本体の同じ名前と引数の数の overload は、呼び出し先を選ばず抜けとして記録する")
+    void overloadsInConstantBodyAreNotGuessed(@TempDir Path workspace, @TempDir Path build, @TempDir Path classes)
+            throws Exception {
+        AnalysisTestSupport.Ran ran = runIncomplete(workspace, build, classes, """
+                package com.example;
+                public enum Operation {
+                    PLUS {
+                        void run() { f("x"); }
+                        private void f(int value) {}
+                        private void f(String value) {}
+                    };
+                    abstract void run();
+                }
+                """);
+
+        assertNoEdgeFrom(ran, "java:com.example.Operation$1#run()");
+        assertGapFor(ran, "java:com.example.Operation$1#run()");
+    }
+
+    @Test
+    @DisplayName("enum が持つ overload が候補になりうる呼び出しは、定数の本体の method に結び付けない")
+    void overloadInheritedByConstantBodyIsNotGuessed(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        AnalysisTestSupport.Ran ran = runIncomplete(workspace, build, classes, """
+                package com.example;
+                public enum Operation {
+                    PLUS {
+                        void run() { f("x"); }
+                        private void f(int value) {}
+                    };
+                    abstract void run();
+                    void f(String value) {}
+                }
+                """);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        "java:com.example.Operation$1#f(int)".equals(edge.get("calleeMethodId"))),
+                () -> ran.byType("callEdge").toString());
+    }
+
+    @Test
+    @DisplayName("匿名クラスの解決できない呼び出しは、source の宣言が 1 つに決まるとき、その宣言への edge になる")
+    void callInsideAnonymousClassBindsToTheSourceDeclaration(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        AnalysisTestSupport.Ran ran = runWithMissingType(workspace, build, classes, """
+                package com.example;
+                public class Caller {
+                    Object anonymous = new Object() {
+                        void run() { helper(Missing.value()); }
+                        void helper(Object value) {}
+                    };
+                }
+                """);
+
+        String callee = "java:com.example.Caller$1#helper(java.lang.Object)";
+        assertEdge(ran, "java:com.example.Caller$1#run()", callee);
+        Map<String, Object> edge = edgeTo(ran, callee);
+        assertEquals(Map.of("dispatch", "virtual"), edge.get("metadata"));
+        assertTrue(node(ran, callee).get("sourceLocation") != null, () -> node(ran, callee).toString());
+    }
+
+    @Test
+    @DisplayName("匿名クラスの同じ名前と引数の数の overload は、呼び出し先を選ばない")
+    void overloadsInAnonymousClassAreNotGuessed(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        AnalysisTestSupport.Ran ran = runWithMissingType(workspace, build, classes, """
+                package com.example;
+                public class Caller {
+                    Object anonymous = new Object() {
+                        void run() { helper(Missing.value()); }
+                        void helper(Object value) {}
+                        void helper(String value) {}
+                    };
+                }
+                """);
+
+        assertNoEdgeFrom(ran, "java:com.example.Caller$1#run()");
+        assertGapFor(ran, "java:com.example.Caller$1#run()");
+    }
+
+    @Test
+    @DisplayName("名前付きのクラスの救済は、project-bytecode の node と calleeOrigin の edge のまま変えない")
+    void rescueInNamedClassKeepsItsOutput(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        AnalysisTestSupport.Ran ran = runWithMissingType(workspace, build, classes, """
+                package com.example;
+                public class Caller {
+                    void run() { helper(Missing.value()); }
+                    void helper(Object value) {}
+                }
+                """);
+
+        String callee = "java:com.example.Caller#helper(java.lang.Object)";
+        assertEquals(Map.of("calleeOrigin", "project-bytecode-member"), edgeTo(ran, callee).get("metadata"));
+        assertEquals("project-bytecode", AnalysisTestSupport.metadataOf(node(ran, callee)).get("declarationOrigin"));
+    }
+
+    /** workspace と classpath のどちらにも無い型 {@code Missing} を引数に使う source を解析する。 */
+    private static AnalysisTestSupport.Ran runWithMissingType(
+            Path workspace, Path build, Path classes, String source) throws Exception {
+        Path library = build.resolve("library");
+        AnalysisTestSupport.compileFixture(
+                build.resolve("library-source"), library, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/Missing.java",
+                        "package com.example; public class Missing { public static String value() { return \"\"; } }"));
+        AnalysisTestSupport.writeSource(workspace, "com/example/Caller.java", source);
+        AnalysisTestSupport.compileFixture(
+                build.resolve("source"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(library),
+                Map.of("com/example/Caller.java", source));
+        return analyzeAllowingGaps(workspace, classes);
+    }
+
+    private static AnalysisTestSupport.Ran runIncomplete(
+            Path workspace, Path build, Path classes, String source) throws Exception {
+        AnalysisTestSupport.writeSource(workspace, "com/example/Operation.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/Operation.java", source));
+        return analyzeAllowingGaps(workspace, classes);
+    }
+
+    private static AnalysisTestSupport.Ran analyzeAllowingGaps(Path workspace, Path classes) throws Exception {
+        Map<String, Object> metadata = AnalysisTestSupport.classesDirMetadata(classes);
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        return ran;
+    }
+
+    private static Map<String, Object> node(AnalysisTestSupport.Ran ran, String methodId) {
+        return ran.byType("methodSymbol").stream()
+                .filter(node -> methodId.equals(node.get("methodId")))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static Map<String, Object> edgeTo(AnalysisTestSupport.Ran ran, String callee) {
+        return ran.byType("callEdge").stream()
+                .filter(edge -> callee.equals(edge.get("calleeMethodId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError(callee + " not found in " + ran.records()));
+    }
+
+    private static void assertNoEdgeFrom(AnalysisTestSupport.Ran ran, String caller) {
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        caller.equals(edge.get("callerMethodId"))
+                                && String.valueOf(edge.get("calleeMethodId")).startsWith(
+                                        caller.substring(0, caller.indexOf('#')))),
+                () -> ran.byType("callEdge").toString());
+    }
+
+    private static void assertGapFor(AnalysisTestSupport.Ran ran, String caller) {
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(diagnostic ->
+                        caller.equals(diagnostic.get("relatedMethodId"))),
+                () -> ran.records().toString());
+    }
+
+    private static AnalysisTestSupport.Ran runOperation(Path workspace, Path build, Path classes) throws Exception {
+        AnalysisTestSupport.writeSource(workspace, "com/example/Operation.java", OPERATION);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("com/example/Operation.java", OPERATION));
+        AnalysisTestSupport.Ran ran =
+                AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        return ran;
+    }
+
+    private static void assertEdge(AnalysisTestSupport.Ran ran, String caller, String callee) {
+        assertTrue(
+                ran.byType("callEdge").stream().anyMatch(edge ->
+                        caller.equals(edge.get("callerMethodId")) && callee.equals(edge.get("calleeMethodId"))),
+                () -> caller + " -> " + callee + " not found in " + ran.byType("callEdge"));
+    }
+
+    /** fixture が宣言する method の {@code binaryName#name}。constructor と initializer は含めない。 */
+    private static Set<String> declaredByAnalyzer(AnalysisTestSupport.Ran ran) {
+        Set<String> declared = new TreeSet<>();
+        for (Map<String, Object> node : ran.byType("methodSymbol")) {
+            if ("method".equals(node.get("symbolKind")) && node.get("sourceLocation") != null) {
+                String signature = (String) node.get("signature");
+                declared.add(signature.substring(0, signature.indexOf('(')));
+            }
+        }
+        return declared;
+    }
+
+    private static Set<String> declaredByJavac(Path classes) throws IOException, ClassNotFoundException {
+        Set<String> declared = new TreeSet<>();
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes.toUri().toURL()});
+                Stream<Path> files = Files.walk(classes)) {
+            for (Path file : files.filter(path -> path.toString().endsWith(".class")).toList()) {
+                String relative = classes.relativize(file).toString();
+                String binaryName = relative.substring(0, relative.length() - ".class".length()).replace('/', '.');
+                Class<?> type = loader.loadClass(binaryName);
+                for (Method method : type.getDeclaredMethods()) {
+                    // constraint: enum の values と valueOf は javac が足す method で、source に宣言が無い。
+                    boolean implicitEnumMethod = type.isEnum()
+                            && (method.getName().equals("values") || method.getName().equals("valueOf"));
+                    if (!method.isSynthetic() && !implicitEnumMethod) {
+                        declared.add(binaryName + "#" + method.getName());
+                    }
+                }
+            }
+        }
+        return declared;
+    }
+}

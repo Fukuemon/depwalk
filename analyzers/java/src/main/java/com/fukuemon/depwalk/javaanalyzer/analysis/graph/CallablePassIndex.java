@@ -103,7 +103,7 @@ public final class CallablePassIndex {
     }
 
     private static String methodIdOf(ResolvedMethodDeclaration resolved) {
-        String declaringType = BinaryNames.forResolvedDeclaration(resolved.declaringType());
+        String declaringType = BinaryNames.declaringTypeOf(resolved);
         List<String> parameterTypes = new ArrayList<>();
         for (int i = 0; i < resolved.getNumberOfParams(); i++) {
             parameterTypes.add(BinaryNames.erasureOf(resolved.getParam(i).getType()));
@@ -119,7 +119,7 @@ public final class CallablePassIndex {
                 parameterTypes.add(BinaryNames.erasureOf(method.getParam(i).getType()));
             }
             return new CallableTarget(
-                    BinaryNames.forResolvedDeclaration(method.declaringType()), method.getName(),
+                    BinaryNames.declaringTypeOf(method), method.getName(),
                     List.copyOf(parameterTypes));
         }
         if (resolved instanceof ResolvedConstructorDeclaration constructor) {
@@ -145,7 +145,7 @@ public final class CallablePassIndex {
                 parameterTypes.add(BinaryNames.erasureOf(resolved.getParam(i).getType()));
             }
             return new CallableTarget(
-                    BinaryNames.forResolvedDeclaration(resolved.declaringType()), resolved.getName(),
+                    BinaryNames.declaringTypeOf(resolved), resolved.getName(),
                     List.copyOf(parameterTypes));
         }
         ConstructorDeclaration constructor = node.findAncestor(ConstructorDeclaration.class).orElse(null);

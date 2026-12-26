@@ -21,7 +21,7 @@ import com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.NodeList;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.CompactConstructorDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
@@ -82,6 +82,7 @@ public final class CallGraphBuilder {
     private final UnresolvedDiagnostics diagnostics;
     private final CallSiteOutcomeLedger ledger;
     private final AnalysisGapLedger gapLedger;
+    private final SourceMethodIndex sourceMethodIndex;
     /** 現在処理中 CU の workspace 相対 path ({@link #process} が設定する)。 */
     private String currentPath;
 
@@ -121,6 +122,7 @@ public final class CallGraphBuilder {
         this.bytecodeRescue = new BytecodeRescue(sootUpIndex, declIndex, bytecodeIndex, reachableOwners);
         this.ledger = ledger;
         this.gapLedger = gapLedger;
+        this.sourceMethodIndex = sourceMethodIndex;
         this.unresolvedCallClassifier = new UnresolvedCallClassifier(bytecodeRescue);
         this.diagnostics = new UnresolvedDiagnostics(accumulator, sourceLocations);
         this.eventEdges = new EventEdgeEmitter(
@@ -272,6 +274,14 @@ public final class CallGraphBuilder {
                     walk(member, bodyCtx);
                 }
             }
+            return;
+        }
+        if (node instanceof EnumConstantDeclaration constant && BinaryNames.hasClassBody(constant)) {
+            // constraint: 定数の引数は enum の側、本体は定数の匿名クラスの側で走査する。
+            constant.getAnnotations().forEach(annotation -> walk(annotation, ctx));
+            constant.getArguments().forEach(argument -> walk(argument, ctx));
+            WalkContext bodyCtx = ctx.withEnclosingType(constant);
+            constant.getClassBody().forEach(member -> walk(member, bodyCtx));
             return;
         }
         if (node instanceof ExplicitConstructorInvocationStmt ecis) {
@@ -571,12 +581,37 @@ public final class CallGraphBuilder {
             Node callNode, CallSiteId.CallKind kind, WalkContext ctx,
             UnresolvedCallClassifier.Classification classification, PendingDiagnostic pending) {
         switch (classification) {
+            case UnresolvedCallClassifier.Rescued rescued when rescued.rescue().owner().anonymous() ->
+                    emitAnonymousMemberCall(callNode, kind, ctx, rescued.rescue(), pending);
             case UnresolvedCallClassifier.Rescued rescued ->
                     emitBytecodeOnlyCall(callNode, kind, ctx, rescued.rescue());
             case UnresolvedCallClassifier.External _ -> commitExcludedExternal(callNode, kind, ctx);
             case UnresolvedCallClassifier.Unresolved _ -> reportAndCommitUnresolved(
                     callNode, kind, ctx, pending.reason(), pending.target(), pending.metadata().get());
         }
+    }
+
+    /**
+     * 匿名クラス (enum の定数の本体を含む) の member への救済は、source の宣言が 1 つに決まるときだけ
+     * その宣言への edge にし、決まらないときは解決の失敗として記録する。匿名クラスの member は source に
+     * 宣言があるので、bytecode だけにある member の形では出力しない。
+     */
+    private void emitAnonymousMemberCall(
+            Node callNode, CallSiteId.CallKind kind, WalkContext ctx, BytecodeRescue.Rescue rescue,
+            PendingDiagnostic pending) {
+        SourceMethodIndex.AnonymousMember member = sourceMethodIndex
+                .findAnonymousMember(new SootUpTypeHierarchyIndex.MethodCandidate(
+                        rescue.declaringType(), rescue.methodNameToken(), rescue.parameterTypes()))
+                .orElse(null);
+        if (member == null) {
+            reportAndCommitUnresolved(
+                    callNode, kind, ctx, pending.reason(), pending.target(), pending.metadata().get());
+            return;
+        }
+        Map<String, Object> metadata = kind == CallSiteId.CallKind.METHOD_REFERENCE
+                ? CallEdgeMetadata.forMethodReference(member.dispatch(), ctx.viaLambda())
+                : CallEdgeMetadata.forCall(member.dispatch(), ctx.viaLambda());
+        emitResolvedEdge(callNode, kind, ctx, member.symbol(), metadata);
     }
 
     private void commitDiagnostic(
@@ -719,7 +754,7 @@ public final class CallGraphBuilder {
 
     private List<String> constructorCallerIdsFor(Node enclosingType) {
         List<ConstructorDeclaration> constructors = new ArrayList<>();
-        for (Node member : membersOf(enclosingType)) {
+        for (Node member : BinaryNames.membersOf(enclosingType)) {
             // 注入 constructor は caller 帰属に数えない (source 宣言の帰属集合を
             // 注入で変えない。inventory は注入前 AST を数えるため対称になる)。
             if (member instanceof ConstructorDeclaration cd
@@ -744,21 +779,6 @@ public final class CallGraphBuilder {
             }
         }
         return ids;
-    }
-
-    private List<Node> membersOf(Node typeLikeNode) {
-        List<Node> members = new ArrayList<>();
-        if (typeLikeNode instanceof TypeDeclaration<?> td) {
-            for (BodyDeclaration<?> member : td.getMembers()) {
-                members.add(member);
-            }
-        } else if (typeLikeNode instanceof ObjectCreationExpr oce) {
-            NodeList<BodyDeclaration<?>> body = oce.getAnonymousClassBody().orElseGet(NodeList::new);
-            for (BodyDeclaration<?> member : body) {
-                members.add(member);
-            }
-        }
-        return members;
     }
 
 }

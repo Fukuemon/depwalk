@@ -8,7 +8,10 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.spring.EntryPointIndex;
 import com.fukuemon.depwalk.javaanalyzer.protocol.MethodSymbol;
 import com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 
 import java.nio.file.Path;
@@ -17,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * 解析対象ソースに宣言されたメソッドを、安定した method ID で検索するための索引。
@@ -34,6 +38,7 @@ public final class SourceMethodIndex {
     private final EntryPointIndex entryPointIndex;
     private final Map<String, MethodSymbol> symbolsByMethodId = new LinkedHashMap<>();
     private final Map<String, List<String>> annotationFqnsByMethodId = new LinkedHashMap<>();
+    private final Map<String, String> anonymousMemberDispatches = new LinkedHashMap<>();
 
     /**
      * @param workspaceRoot source location を相対化する基準。絶対・正規化済みであること
@@ -59,7 +64,7 @@ public final class SourceMethodIndex {
         for (MethodDeclaration method : unit.findAll(MethodDeclaration.class)) {
             try {
                 ResolvedMethodDeclaration resolved = method.resolve();
-                String declaringType = BinaryNames.forResolvedDeclaration(resolved.declaringType());
+                String declaringType = BinaryNames.declaringTypeOf(resolved);
                 List<String> parameterTypes = new ArrayList<>();
                 for (int i = 0; i < resolved.getNumberOfParams(); i++) {
                     parameterTypes.add(BinaryNames.erasureOf(resolved.getParam(i).getType()));
@@ -81,6 +86,9 @@ public final class SourceMethodIndex {
                         signature,
                         sourceLocation,
                         null));
+                if (isMemberOfAnonymousClass(method) && !hasRivalOverload(method, resolved, parameterTypes)) {
+                    anonymousMemberDispatches.putIfAbsent(methodId, resolved.isStatic() ? "static" : "virtual");
+                }
                 // アノテーション FQN はこの時点で解決する (この pass の後 AST は破棄される) が、
                 // entry point への対応付けは find() まで遅延する。合成アノテーションの宣言が
                 // 未 accept の file にありうるため。
@@ -91,6 +99,55 @@ public final class SourceMethodIndex {
             } catch (RuntimeException | LinkageError ignored) {
                 // 解決できない宣言は、CallGraphBuilder が second pass で unresolved declaration として診断する。
             }
+        }
+    }
+
+    /**
+     * 匿名クラス (enum の定数の本体を含む) が宣言する method のうち、名前と引数の数だけで選んだ救済先を
+     * 結び付けてよいもの。
+     *
+     * @param symbol source の宣言の symbol
+     * @param dispatch 呼び出しの edge に付ける dispatch 種別
+     */
+    record AnonymousMember(MethodSymbol symbol, String dispatch) {
+    }
+
+    /**
+     * bytecode の候補と型、名前、引数型が一致する匿名クラスの source の宣言を返す。
+     * 継承した method を含めて、同じ名前で引数型の違う overload が呼び出しの候補になりうる宣言は、
+     * 呼び出し先が 1 つに決まらないので空を返す。
+     */
+    Optional<AnonymousMember> findAnonymousMember(SootUpTypeHierarchyIndex.MethodCandidate candidate) {
+        String dispatch = anonymousMemberDispatches.get(MethodIds.methodId(MethodIds.signature(
+                candidate.declaringType(), candidate.methodName(), candidate.parameterTypes())));
+        return dispatch == null
+                ? Optional.empty()
+                : find(candidate).map(symbol -> new AnonymousMember(symbol, dispatch));
+    }
+
+    private static boolean isMemberOfAnonymousClass(MethodDeclaration method) {
+        Node parent = method.getParentNode().orElse(null);
+        return parent instanceof ObjectCreationExpr || parent instanceof EnumConstantDeclaration;
+    }
+
+    private static boolean hasRivalOverload(
+            MethodDeclaration method, ResolvedMethodDeclaration resolved, List<String> parameterTypes) {
+        try {
+            // constraint: 定数の本体の method の declaringType は enum なので、本体の兄弟の宣言は AST から辿る。
+            Stream<ResolvedMethodDeclaration> siblings = method.getParentNode().orElseThrow().getChildNodes().stream()
+                    .filter(MethodDeclaration.class::isInstance)
+                    .map(sibling -> ((MethodDeclaration) sibling).resolve());
+            Stream<ResolvedMethodDeclaration> inherited = Stream.concat(
+                            Stream.of(resolved.declaringType()),
+                            resolved.declaringType().getAllAncestors().stream()
+                                    .map(ancestor -> ancestor.getTypeDeclaration().orElseThrow()))
+                    .flatMap(type -> type.getDeclaredMethods().stream());
+            return Stream.concat(siblings, inherited).anyMatch(other ->
+                    other.getName().equals(resolved.getName())
+                            && (other.getNumberOfParams() == parameterTypes.size() || other.hasVariadicParameter())
+                            && !AttributionSites.paramBinaryNames(other).equals(parameterTypes));
+        } catch (RuntimeException | LinkageError e) {
+            return true;
         }
     }
 

@@ -83,9 +83,13 @@ public final class CallSiteInventory {
                     recurse(node, path, enclosingType, fd.isStatic()
                             ? List.of(CallerIdentities.staticInitializerId(enclosingType))
                             : CallerIdentities.instanceInitializerCallerIds(enclosingType, path));
-            // enum constant の引数評価は <clinit> 意味論。
-            case EnumConstantDeclaration enumConstant ->
-                    recurse(node, path, enclosingType, List.of(CallerIdentities.staticInitializerId(enclosingType)));
+            // enum constant の引数評価は <clinit> 意味論。本体は定数の匿名クラスに属する。
+            case EnumConstantDeclaration constant -> {
+                List<String> initializer = List.of(CallerIdentities.staticInitializerId(enclosingType));
+                constant.getAnnotations().forEach(annotation -> walk(annotation, path, enclosingType, initializer));
+                constant.getArguments().forEach(argument -> walk(argument, path, enclosingType, initializer));
+                constant.getClassBody().forEach(member -> walk(member, path, constant, List.of()));
+            }
             case LambdaExpr lambda -> recurse(node, path, enclosingType, callers);
             case MethodCallExpr mce -> {
                 register(mce, path, CallSiteId.CallKind.METHOD_CALL, enclosingType, callers);
@@ -254,20 +258,12 @@ public final class CallSiteInventory {
         /** instance initializer / field initializer の caller = 宣言済み全 constructor (無ければ default)。 */
         public static List<String> instanceInitializerCallerIds(Node enclosingType, String path) {
             List<ConstructorDeclaration> constructors = new ArrayList<>();
-            if (enclosingType instanceof TypeDeclaration<?> td) {
-                for (BodyDeclaration<?> member : td.getMembers()) {
-                    // 注入宣言は caller 帰属に数えない。inventory は注入前の AST を数える
-                    // ため通常ここには現れないが、graph builder 側と同じ基準
-                    // (InjectedDeclarations) で守っておく。
-                    if (member instanceof ConstructorDeclaration cd && !InjectedDeclarations.isInjected(cd)) {
-                        constructors.add(cd);
-                    }
-                }
-            } else if (enclosingType instanceof ObjectCreationExpr oce && oce.getAnonymousClassBody().isPresent()) {
-                for (BodyDeclaration<?> member : oce.getAnonymousClassBody().get()) {
-                    if (member instanceof ConstructorDeclaration cd) {
-                        constructors.add(cd);
-                    }
+            for (BodyDeclaration<?> member : BinaryNames.membersOf(enclosingType)) {
+                // 注入宣言は caller 帰属に数えない。inventory は注入前の AST を数える
+                // ため通常ここには現れないが、graph builder 側と同じ基準
+                // (InjectedDeclarations) で守っておく。
+                if (member instanceof ConstructorDeclaration cd && !InjectedDeclarations.isInjected(cd)) {
+                    constructors.add(cd);
                 }
             }
             if (constructors.isEmpty()) {
