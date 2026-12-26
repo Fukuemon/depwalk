@@ -186,8 +186,9 @@ public final class CallSiteInventory {
         }
 
         static String placeholder(Node declarationNode, String path) {
-            int line = declarationNode.getRange().map(r -> r.begin.line).orElse(0);
-            return PLACEHOLDER_PREFIX + path + ":" + line;
+            return declarationNode.getRange()
+                    .map(r -> PLACEHOLDER_PREFIX + path + ":" + r.begin.line + ":" + r.begin.column)
+                    .orElse(PLACEHOLDER_PREFIX + path + ":0:0");
         }
 
         /**
