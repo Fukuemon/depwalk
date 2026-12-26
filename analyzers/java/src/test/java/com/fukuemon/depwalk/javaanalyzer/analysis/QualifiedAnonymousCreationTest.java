@@ -158,13 +158,20 @@ class QualifiedAnonymousCreationTest {
 
     private static void assertCallAccountedFor(
             AnalysisTestSupport.Ran ran, String callerMethodId, String expectedCalleeMethodId, int line) {
-        boolean hasEdge = ran.byType("callEdge").stream().anyMatch(e -> {
-            Map<String, Object> callSite = AnalysisTestSupport.field(e, "callSite");
-            int startLine = callSite != null ? ((Number) callSite.get("startLine")).intValue() : -1;
-            return callerMethodId.equals(e.get("callerMethodId"))
-                    && expectedCalleeMethodId.equals(e.get("calleeMethodId"))
-                    && startLine == line;
-        });
+        List<Map<String, Object>> edgesAtLine = ran.byType("callEdge").stream()
+                .filter(e -> {
+                    Map<String, Object> callSite = AnalysisTestSupport.field(e, "callSite");
+                    int startLine = callSite != null ? ((Number) callSite.get("startLine")).intValue() : -1;
+                    return callerMethodId.equals(e.get("callerMethodId")) && startLine == line;
+                })
+                .toList();
+        List<Map<String, Object>> unexpectedEdges = edgesAtLine.stream()
+                .filter(e -> !expectedCalleeMethodId.equals(e.get("calleeMethodId")))
+                .toList();
+        assertTrue(unexpectedEdges.isEmpty(),
+                () -> "unexpected edge(s) for " + callerMethodId + " at line " + line
+                        + " (expected only " + expectedCalleeMethodId + "): " + unexpectedEdges);
+        boolean hasEdge = !edgesAtLine.isEmpty();
         boolean hasOmission = ran.byType("diagnostic").stream().anyMatch(d -> {
             Map<String, Object> loc = AnalysisTestSupport.field(d, "sourceLocation");
             int startLine = loc != null ? ((Number) loc.get("startLine")).intValue() : -1;
@@ -512,8 +519,8 @@ class QualifiedAnonymousCreationTest {
     }
 
     @Test
-    @DisplayName("must 1 補完: 外側の呼び出しが別例外で失敗しても途中の link が StackOverflowError なら競合検査が動く")
-    void chainForwardChecksRivalWhenOuterFailureIsNotStackOverflow(
+    @DisplayName("must 1 補完: 修飾式内の 2 段 chain に未解決引数があっても競合 overload へ誤って前進解決しない")
+    void chainForwardWithUnresolvedArgumentDoesNotEmitFalseEdge(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String missingSource = """
                 package example;
@@ -726,13 +733,304 @@ class QualifiedAnonymousCreationTest {
                         "java:example.Fac#<init>(int)".equals(e.get("calleeMethodId"))),
                 () -> "must not emit false edge to Fac#<init>(int): " + ran.byType("callEdge"));
         assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
-                        "java:example.Outer$1$1Self#<init>(int)".equals(e.get("calleeMethodId"))),
-                () -> "must not emit false edge to Self#<init>(int): " + ran.byType("callEdge"));
+                        "java:example.Outer$1$1Self#<init>()".equals(e.get("callerMethodId"))
+                                && String.valueOf(e.get("calleeMethodId")).startsWith("java:example.Outer$1$1Self#<init>(")),
+                () -> "must not emit false edge from Self#<init>() to any Self constructor: " + ran.byType("callEdge"));
         assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
                         "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
                                 && "call".equals(d.get("omission"))
                                 && "failed to resolve ExplicitConstructorInvocationStmt".equals(d.get("message"))),
                 () -> "expected unresolved ExplicitConstructorInvocationStmt diagnostics: " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("3 回目レビュー must 1 再現 1: 非 static 内部クラスの new で隠れた enclosing 引数を数えて別コンストラクタへ誤救済しない")
+    void nonStaticInnerClassNewDoesNotMisrescueUsingHiddenEnclosingParameter(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                public class Outer {
+                    class Inner {}
+                    class Box {
+                        Box() {}
+                        Box(String s) {}
+                    }
+                    class VarBox {
+                        VarBox() {}
+                        VarBox(String s, Object... rest) {}
+                    }
+                    Outer make() { return this; }
+                    String str() { return ""; }
+                    void run() {
+                        make().new Inner() {
+                            void w() {
+                                new Box(str());
+                                new VarBox(str());
+                            }
+                        };
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer$1#w()".equals(e.get("callerMethodId"))
+                                && (String.valueOf(e.get("calleeMethodId")).startsWith("java:example.Outer$Box#<init>(")
+                                        || String.valueOf(e.get("calleeMethodId"))
+                                                .startsWith("java:example.Outer$VarBox#<init>("))),
+                () -> "must not misrescue inner class constructors using hidden enclosing param: "
+                        + ran.byType("callEdge"));
+        assertEquals(2, ran.byType("diagnostic").stream()
+                        .filter(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer$1#w()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve ObjectCreationExpr".equals(d.get("message")))
+                        .count(),
+                () -> "expected both inner class new calls as call omissions: " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("3 回目レビュー must 1 再現 3: enum の this(...) と匿名クラス外の非 static 内部クラス new で隠れた引数を数えて誤救済しない")
+    void enumThisAndOuterInnerClassNewDoNotMisrescueUsingHiddenParameters(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                public class Outer {
+                    class Inner {}
+                    class Box {
+                        Box() {}
+                        Box(String s) {}
+                    }
+                    Outer make() { return this; }
+                    void run() {
+                        new Box(make().new Inner() { String up() { return ""; } }.up());
+                        make().new Inner() {
+                            {
+                                enum E {
+                                    A(1, 2);
+                                    E() {}
+                                    E(Inner i, int b) {}
+                                    E(int a, int b) { this(null, 1); }
+                                }
+                            }
+                        };
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && String.valueOf(e.get("calleeMethodId")).startsWith("java:example.Outer$Box#<init>(")),
+                () -> "must not misrescue Outer$Box#<init> outside anonymous class: " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        String.valueOf(e.get("calleeMethodId")).contains("$1E#<init>(")),
+                () -> "must not misrescue enum E#<init>(String,int): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer#run()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve ObjectCreationExpr".equals(d.get("message"))),
+                () -> "expected unresolved ObjectCreationExpr for new Box(...): " + ran.byType("diagnostic"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "failed to resolve ExplicitConstructorInvocationStmt".equals(d.get("message"))),
+                () -> "expected unresolved ExplicitConstructorInvocationStmt for enum this(...): "
+                        + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("3 回目レビュー must 1 再現 4: StackOverflowError 以外の失敗でも非 static 内部クラスのコンストラクタ参照を誤救済しない")
+    void nonStaticInnerClassConstructorReferenceDoesNotMisrescueOnNonStackOverflowFailure(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String missingSource = """
+                package example;
+                public class Missing {}
+                """;
+        String outerSource = """
+                package example;
+                import java.util.function.Function;
+                class Sub extends Missing {}
+                public class Outer {
+                    class Box {
+                        Box() {}
+                        Box(Missing m) {}
+                    }
+                    void run() {
+                        Function<Sub, Box> f = Box::new;
+                    }
+                }
+                """;
+        Path libClasses = build.resolve("lib");
+        AnalysisTestSupport.compileFixture(
+                build.resolve("lib-src"), libClasses, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("example/Missing.java", missingSource));
+        AnalysisTestSupport.writeSource(workspace, "example/Outer.java", outerSource);
+        AnalysisTestSupport.compileFixture(
+                build.resolve("src"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(libClasses),
+                Map.of("example/Outer.java", outerSource));
+        Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classesDirMetadata(classes));
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && String.valueOf(e.get("calleeMethodId")).startsWith("java:example.Outer$Box#<init>(")),
+                () -> "must not misrescue Box::new to Outer$Box#<init>(Outer): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer#run()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve MethodReferenceExpr".equals(d.get("message"))),
+                () -> "expected unresolved MethodReferenceExpr for Box::new: " + ran.byType("diagnostic"));
+    }
+
+    @Test
+    @DisplayName("3 回目レビュー must 1 補完: 隠れた引数を持たない型（最上位・static 入れ子・interface メンバー・入れ子/ローカル record）のコンストラクタ救済は維持される")
+    void typesWithoutHiddenConstructorParametersKeepConstructorRescue(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                class TopBox {
+                    TopBox(String s) {}
+                }
+                interface Holder {
+                    class IfaceMember {
+                        IfaceMember(String s) {}
+                    }
+                }
+                @interface AnnoHolder {
+                    class AnnoMember {
+                        AnnoMember(String s) {}
+                    }
+                }
+                public class Outer {
+                    class Inner {}
+                    static class StaticBox {
+                        StaticBox(String s) {}
+                    }
+                    record NestedRec(String s) {}
+                    Outer make() { return this; }
+                    String arg() { return make().new Inner() { String up() { return ""; } }.up(); }
+                    void run() {
+                        record LocalRec(String s) {}
+                        new TopBox(make().new Inner() { String up() { return ""; } }.up());
+                        new StaticBox(make().new Inner() { String up() { return ""; } }.up());
+                        new Holder.IfaceMember(make().new Inner() { String up() { return ""; } }.up());
+                        new AnnoHolder.AnnoMember(make().new Inner() { String up() { return ""; } }.up());
+                        new NestedRec(make().new Inner() { String up() { return ""; } }.up());
+                        new LocalRec(make().new Inner() { String up() { return ""; } }.up());
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        List<String> expectedCallees = List.of(
+                "java:example.TopBox#<init>(java.lang.String)",
+                "java:example.Outer$StaticBox#<init>(java.lang.String)",
+                "java:example.Holder$IfaceMember#<init>(java.lang.String)",
+                "java:example.AnnoHolder$AnnoMember#<init>(java.lang.String)",
+                "java:example.Outer$NestedRec#<init>(java.lang.String)",
+                "java:example.Outer$1LocalRec#<init>(java.lang.String)");
+        for (String callee : expectedCallees) {
+            assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                            "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                    && callee.equals(e.get("calleeMethodId"))
+                                    && "project-bytecode-member".equals(metadataOf(e).get("calleeOrigin"))),
+                    () -> "expected bytecode constructor rescue edge to " + callee + ": " + ran.byType("callEdge"));
+        }
+    }
+
+    @Test
+    @DisplayName("3 回目レビュー テスト補完: 最上位クラスの super(...) と this(...) で StackOverflowError 後の可変長引数競合検査が動く")
+    void topLevelSuperAndThisCheckVarargsConstructorRivalsAfterStackOverflow(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
+        String source = """
+                package example;
+                class Fac {
+                    Fac(int i) {}
+                    Fac(Object a, Object... b) {}
+                }
+                class FacUnique {
+                    FacUnique(Object o) {}
+                }
+                class SuperRival extends Fac {
+                    class Inner {}
+                    static SuperRival make() { return null; }
+                    SuperRival() {
+                        super(make().new Inner() {});
+                    }
+                }
+                class SuperUnique extends FacUnique {
+                    class Inner {}
+                    static SuperUnique make() { return null; }
+                    SuperUnique() {
+                        super(make().new Inner() {});
+                    }
+                }
+                public class Outer {
+                    class Inner {}
+                    static Outer make() { return null; }
+                    Outer(int i) {}
+                    Outer(Object a, Object... b) {}
+                    Outer() {
+                        this(make().new Inner() {});
+                    }
+                }
+                class ThisUnique {
+                    class Inner {}
+                    static ThisUnique make() { return null; }
+                    ThisUnique(Object o) {}
+                    ThisUnique() {
+                        this(make().new Inner() {});
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+
+        // 対照群: 競合が無い場合は super(...) と this(...) が実際に constructorRescueWithOwner に到達して救済される
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.SuperUnique#<init>()".equals(e.get("callerMethodId"))
+                                && "java:example.FacUnique#<init>(java.lang.Object)".equals(e.get("calleeMethodId"))
+                                && "project-bytecode-member".equals(metadataOf(e).get("calleeOrigin"))),
+                () -> "control case must prove super(...) reaches constructorRescueWithOwner: "
+                        + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.ThisUnique#<init>()".equals(e.get("callerMethodId"))
+                                && "java:example.ThisUnique#<init>(java.lang.Object)".equals(e.get("calleeMethodId"))
+                                && "project-bytecode-member".equals(metadataOf(e).get("calleeOrigin"))),
+                () -> "control case must prove this(...) reaches constructorRescueWithOwner: "
+                        + ran.byType("callEdge"));
+
+        // 本番検証: 可変長引数の競合がある super(...) と this(...) は StackOverflowError 後に誤救済せず診断に残る
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.SuperRival#<init>()".equals(e.get("callerMethodId"))
+                                && String.valueOf(e.get("calleeMethodId")).startsWith("java:example.Fac#<init>(")),
+                () -> "super(...) must not misrescue to Fac#<init>(int): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer#<init>()".equals(e.get("callerMethodId"))
+                                && String.valueOf(e.get("calleeMethodId")).startsWith("java:example.Outer#<init>(")),
+                () -> "this(...) must not misrescue to Outer#<init>(int): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.SuperRival#<init>()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve ExplicitConstructorInvocationStmt".equals(d.get("message"))
+                                && StackOverflowError.class.getName().equals(metadataOf(d).get("exceptionClass"))),
+                () -> "expected StackOverflowError unresolved ExplicitConstructorInvocationStmt for SuperRival: "
+                        + ran.byType("diagnostic"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && "java:example.Outer#<init>()".equals(d.get("relatedMethodId"))
+                                && "failed to resolve ExplicitConstructorInvocationStmt".equals(d.get("message"))
+                                && StackOverflowError.class.getName().equals(metadataOf(d).get("exceptionClass"))),
+                () -> "expected StackOverflowError unresolved ExplicitConstructorInvocationStmt for Outer: "
+                        + ran.byType("diagnostic"));
     }
 
     private static AnalysisTestSupport.Ran compileAndRunAllowingIncomplete(

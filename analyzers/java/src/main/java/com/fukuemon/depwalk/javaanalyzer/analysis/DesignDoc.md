@@ -317,7 +317,11 @@ chain の途中の link で `StackOverflowError` が起きた場合も同じで�
 - メソッドの救済、chain の前進解決、総称型の前進導出では、owner とその継承階層（superclass と interface）を確認する。
   - 同じ名前で同じ引数数または可変長引数の別型 overload があるときは救済せず、external の除外にも進まない。
   - `java.lang.Object` 以外の継承先を classpath から引けないときも同様である。
-- constructor の救済では、owner に可変長引数の競合する constructor があるとき、または owner を classpath から引けないときは救済しない。
+- constructor の救済では、classfile に隠れた引数を持ちうる型は失敗の種類を問わず救済せず未解決の diagnostic として残す。
+  - 対象は static でない内部クラス、ローカルクラス、匿名クラス、enum である。
+  - classfile の constructor には外側のインスタンス、捕捉したローカル変数、enum の名前と番号が入るため、ソースの引数数とずれて別の constructor に一致する。
+  - 最上位のクラス、static な入れ子クラス、暗黙に static になる型（interface や annotation のメンバークラス、入れ子やローカルの record）は救済の対象のままにする。
+- `StackOverflowError` を隔離した後の constructor の救済では、owner に可変長引数の競合する constructor があるとき、または owner を classpath から引けないときも救済しない。
 
 ### 呼び出し元の型が分からないとき
 

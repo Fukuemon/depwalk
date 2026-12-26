@@ -319,7 +319,13 @@ final class BytecodeRescue {
     /**
      * 確定済み owner の一意 bytecode constructor による救済 (object creation / 明示 constructor
      * invocation / constructor reference の共通実体)。owner が到達可能な scope 内 source 型で、
-     * かつ {@code arity} の constructor が classfile 上で一意なときだけ採用する。
+     * 隠れた constructor 引数を持たない型であり、かつ {@code arity} の constructor が classfile 上で
+     * 一意なときだけ採用する。
+     *
+     * <p>非 static 内部クラス・ローカルクラス・匿名クラス・enum は classfile の constructor に
+     * enclosing instance・捕捉変数・enum の name / ordinal といった隠れた引数が入り、
+     * ソースの呼び出し引数数と比較すると別の constructor に誤って一致するため、失敗の種類を問わず
+     * 救済せず診断に残す。
      *
      * @param ownerBinaryName 救済先 owner。特定できていない場合は {@code null}
      * @param arity 引数個数。owner の到達可能性を確認できた場合のみ評価する。負値は「推論不能」を表し
@@ -332,7 +338,7 @@ final class BytecodeRescue {
             return null;
         }
         WorkspaceSourceDeclarationIndex.TypeLocation owner = reachableOwners.find(ownerBinaryName).orElse(null);
-        if (owner == null) {
+        if (owner == null || owner.mayHaveHiddenConstructorParameters()) {
             return null;
         }
         int argumentCount = arity.getAsInt();

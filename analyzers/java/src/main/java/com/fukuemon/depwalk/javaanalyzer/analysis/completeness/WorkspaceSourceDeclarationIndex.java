@@ -7,6 +7,9 @@ import com.fukuemon.depwalk.javaanalyzer.preflight.AnalyzerFatalException;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.AnnotationDeclaration;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 
 import java.nio.file.Path;
@@ -30,8 +33,15 @@ public final class WorkspaceSourceDeclarationIndex {
      * @param path workspace 相対 path
      * @param beginLine 宣言の開始行 (1-based)
      * @param anonymous 匿名クラス (enum の定数の本体を含む) かどうか
+     * @param mayHaveHiddenConstructorParameters classfile 上の constructor がソースに書かれない
+     *     隠れた引数 (enclosing instance・捕捉変数・enum の name / ordinal) を持ちうる型かどうか
      */
-    public record TypeLocation(String contextId, String path, int beginLine, boolean anonymous) {
+    public record TypeLocation(
+            String contextId,
+            String path,
+            int beginLine,
+            boolean anonymous,
+            boolean mayHaveHiddenConstructorParameters) {
     }
 
     private final Path workspaceRoot;
@@ -73,7 +83,11 @@ public final class WorkspaceSourceDeclarationIndex {
             int line = type.getRange().map(r -> r.begin.line).orElse(1);
             TypeLocation existing =
                     typesByBinaryName.putIfAbsent(binaryName, new TypeLocation(
-                            contextId, path, line, !(type instanceof TypeDeclaration<?>)));
+                            contextId,
+                            path,
+                            line,
+                            !(type instanceof TypeDeclaration<?>),
+                            mayHaveHiddenConstructorParameters(type)));
             if (existing != null && !existing.contextId().equals(contextId)) {
                 throw new AnalyzerFatalException(
                         JavaErrorCode.JAVA_INVALID_SOURCE_ROOTS,
@@ -85,5 +99,35 @@ public final class WorkspaceSourceDeclarationIndex {
 
     public Optional<TypeLocation> find(String binaryName) {
         return Optional.ofNullable(typesByBinaryName.get(binaryName));
+    }
+
+    /**
+     * classfile の constructor がソースの呼び出し引数に現れない隠れた引数を持ちうる型かを返す。
+     * 対象は非 static 内部クラス・ローカルクラス・匿名クラス (enum 定数本体を含む)・enum。
+     * 最上位クラス・static 入れ子クラス・暗黙に static な interface / annotation メンバークラス・
+     * record (最上位・入れ子・ローカル) は対象外。
+     */
+    private static boolean mayHaveHiddenConstructorParameters(Node type) {
+        if (!(type instanceof TypeDeclaration<?>)) {
+            return true;
+        }
+        if (type instanceof EnumDeclaration) {
+            return true;
+        }
+        if (type instanceof ClassOrInterfaceDeclaration cid && !cid.isInterface()) {
+            if (cid.isLocalClassDeclaration()) {
+                return true;
+            }
+            if (cid.isTopLevelType() || cid.isStatic()) {
+                return false;
+            }
+            Node parent = cid.getParentNode().orElse(null);
+            if ((parent instanceof ClassOrInterfaceDeclaration parentCid && parentCid.isInterface())
+                    || parent instanceof AnnotationDeclaration) {
+                return false;
+            }
+            return true;
+        }
+        return false;
     }
 }
