@@ -54,6 +54,8 @@ Java Analyzer（`analyzers/java/`）のツールの役割は次のとおり。
 - Shadow のプラグイン: Java Analyzer を 1 つの fat jar にする。Core は `java -jar` の 1 つのコマンドで起動する。
 - JavaParser: ソースを構文木にする。
 - SymbolSolver: 呼び出しの型を解決する。
+- `jdk.compiler`（javac の Compiler Tree API）: JavaParser が解決できない呼び出し先を特定する。`java.lang.classfile` で compile 済み `.class` の生成 member を補う。
+  - ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](../adr/adopt-javac-compiler-tree-api.md)
 - SootUp: 型の階層と、override と interface の実装の候補を引く。使う範囲は [Java Analyzer の Design Doc の「解析の 3 段」](../analyzers/java/DesignDoc.md#解析の-3-段) にある。
   - ADR: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](../adr/adopt-sootup-and-spring-di-resolution.md)
 - Gradle Tooling API: source root を自動で discovery するときに、対象の build の model を取得する。
@@ -147,6 +149,8 @@ SootUp か、Analyzer が動く JDK のバージョンを変えるときは、�
     - 警告の文は `WARNING: A restricted method in java.lang.System has been called` 系である。
   - fat jar の manifest に `Enable-Native-Access: ALL-UNNAMED` を設定して警告を抑えている。設定は `analyzers/java/build.gradle.kts` の `shadowJar` にある。
   - E2E の CLI 層の `TestGradleMultiProjectCLI` が、stderr が depwalk の固定の行だけであることを確認し、この回帰を検出する。
+- JDK を上げたときは、`jdk.compiler` の `--release` 下限・`--enable-preview` の条件・`java.lang.classfile` API の互換も確認する。
+  - `JavacCallIndexTest` で位置合わせ、生成 member スタブ注入、`-proc:none`、利用不可フォールバックが通ることを確認する。
 
 ## Scaffolding
 

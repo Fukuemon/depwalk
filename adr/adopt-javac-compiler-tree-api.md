@@ -1,0 +1,52 @@
+# Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する
+
+## Context
+
+JavaParser の SymbolSolver だけでは解決できない呼び出しが公開されている Java プロジェクトに残る。  
+型伝播の救済層（`GenericChainTypes` と `BytecodeRescue`）では、書き方ごとに規則を増やし続ける必要がある。  
+また、Lombok などが生成する member に同じ名前・同じ引数数の overload があるケースや、enum の定数の本体・可変長引数・三項演算子内の method reference と lambda などで解決の限界がある。
+
+Java Analyzer は JDK 上で動作するため、外部の jar を増やさずに標準の `jdk.compiler`（`com.sun.source`、`javax.tools`、`javax.lang.model`）を利用できる。
+
+## Decision
+
+JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持したまま、呼び出し先の特定に javac の Compiler Tree API を追加して併用する。
+
+- **併用と解決の順序**: JavaParser の AST 走査と symbol 解決を継続し、JavaParser が呼び出しを解決できないときに既存のバイトコード救済より先に javac の呼び出し先索引を引く。
+- **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
+  - `ArchitectureTest`（ArchUnit）で隔離を機械的にチェックする。
+- **対象コード非実行の境界**: javac は常に `-proc:none` で起動し、annotation processor を一切実行しない。
+  - 言語レベルは解析 context の設定から `--release` 相当へ写像する。
+- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member（同名・同引数数の overload を含む）は、自 context と到達可能な依存 context の `classesOutputs` から読む。
+  - `.class` から宣言を組み立て、メモリ上の `JavaFileObject` に差し込んで javac に渡す。
+  - 元ソースの行・列とスタブ境界を保ち、外部 jar からはスタブを注入しない。
+- **宣言位置による結び付けと帰属規則の維持**: 呼び出し先が実ソースにあるときは宣言位置で `SourceMethodIndex` と結び付け、`methodId` は `BinaryNames` の規則を維持する。
+  - 外部の型を継承する匿名クラスの constructor は親型の constructor を `AttributionResolver` へ通し、edge を出さない規則を維持する。
+- **フォールバックと観測性**: javac が使えない環境（JRE、非対応の言語レベル、実行時の例外）では fatal にせず、`JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して既存の解決で継続する。
+  - 位置が一致しない call site は既存の解決へフォールバックし、stderr の `callSites=` 行に不一致件数を出力する。
+- **SootUp の範囲**: SootUp は型階層と実装候補の索引のまま変えない。
+
+## Considered Options
+
+| 選択肢                                                   | 強み                                                                                      | 弱み                                                                                   |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| **採用:** JavaParser を残して javac の呼び出し索引を足す | 依存 jar が増えない。Spring 解析と完全性 gate を維持しながら、JavaParser の未解決を補える | ソースを 2 回読む。JRE では javac が使えないためフォールバックが要る                   |
+| JavaParser の救済層を書き方ごとに広げ続ける              | 構成を変えずに済む                                                                        | 構文や型推論の組み合わせごとに規則が増え続け、保守コストが高い                         |
+| Eclipse JDT Core を追加する                              | 解決精度は javac と同等                                                                   | 同梱する jar が大幅に増え、実行中 JDK とは別の release 向け API 切り替えに手間がかかる |
+| 解析全体を javac へ全面的に置き換える                    | ソースの読み取りが 1 回で済む                                                             | Spring 解析・呼び出し台帳・帰属規則の大規模な書き直しになり、後退リスクが大きい        |
+| バイトコード解析を主にする                               | コンパイル済みの呼び出し先が正確                                                          | コンパイル済みの `.class` が必須になり、同一行の複数呼び出しを列まで区別できない       |
+
+## Consequences
+
+### Positive
+
+- 外部の依存を増やさずに、JavaParser が解決できない合法 Java の呼び出しと生成 member の overload を正確に解決できる。
+- `analysis/javac` へ隔離して軽量な索引だけを残すため、既存の Spring 解析・SootUp 候補統合・Protocol 契約を変えずに段階導入できる。
+- javac が使えない環境でも warning を出して既存の解決で継続できる。
+
+### Negative
+
+- 解析 context ごとに javac を実行するため、解析時間と一時的なメモリ使用量が増える。
+  - 索引の構築直後に `JavacTask` と構文木を解放してピークメモリを抑える。
+- JavaParser と javac の 2 つの構文木の間で呼び出し位置の正規化を揃え続ける必要がある。
+  - 位置の不一致件数を `callSites=` 行に記録して回帰を検知する。

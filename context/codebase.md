@@ -87,10 +87,11 @@ Core の規則は、golangci-lint の depguard でチェックする。
   - 規則のない package を拒む catch-all のルールだけは、`internal` の全体を禁じるために前方一致にする。
 - CI の Go の job は、`go list -deps ./...` に `github.com/Fukuemon/depwalk/analyzers/` が含まれないことを確認し、Core が Analyzer に依存していないことを見る。設定は `.github/workflows/ci.yml` にある。
 
-Java Analyzer が外部のライブラリを import してよい範囲は、次の 3 つ。  
+Java Analyzer が外部のライブラリとコンパイラ API を import してよい範囲は次のとおり。  
 ArchUnit のテスト `ArchitectureTest` でチェックし、`./gradlew test` で実行される。
 
 - SootUp: `analysis/sootup` の adapter にだけ閉じ込め、facade が自前の型で公開する。他の package は `sootup.*` を import しない。
+- javac（Compiler Tree API）: `analysis/javac` にだけ閉じ込め、自前の型で公開する。他の package は `com.sun.source..`、`javax.tools..`、`javax.lang.model..` を import しない。
 - Gradle Tooling API: `discovery` にだけ閉じ込める。`org.gradle.*` を import してよいのは `discovery` だけにする。
   - `org.gradle.tooling.*` だけに絞らず、`org.gradle.*` 全体を禁じる。gradle-tooling-api の jar は `org.gradle.api`、`util`、`internal` も同梱するため、tooling の下だけを禁じると隔離を抜けられる。
 - JavaParser と SymbolSolver: 解析の中心として、`analysis` の下では自由に使ってよい。`analysis` の外では `com.github.javaparser.*` を import しない。

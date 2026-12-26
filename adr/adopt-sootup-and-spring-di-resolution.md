@@ -26,6 +26,8 @@ Spring DI 側が dispatch 候補の表現と正規化に依存し、両者で sy
 ### 責務境界
 
 - JavaParser / SymbolSolver は、ソースの AST、呼び出し式、annotation、source symbol を抽出する。
+- javac（Compiler Tree API）は、JavaParser が解決できない呼び出し先の特定を補う。
+  - ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](adopt-javac-compiler-tree-api.md)
 - SootUp は、bytecode と依存 jar を含む型階層、override、interface の実装候補を補い、bytecode の member と型の情報を取得する。
 - Spring DI 解析は、stereotype、`@Bean`、constructor / field / setter injection、`@Qualifier`、`@Primary`、一意候補の規則で Bean の候補を絞り込む。
 - Core は、Spring / JVM / SootUp の意味を解釈せず、Analyzer Protocol で受け取った graph を処理する。

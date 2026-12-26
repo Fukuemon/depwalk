@@ -5,6 +5,7 @@ description: 型の解決、bytecode member の補完、Spring DI、完全性の
 status: stable
 governs:
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/sootup
+  - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/javac
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/context
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/augment
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/spring
@@ -103,6 +104,27 @@ SootUp の依存は、`sootup.core`、`sootup.java.core`、`sootup.java.bytecode
 `sootup.callgraph` は足さない。  
 SootUp に任せる範囲は [Java Analyzer の Design Doc の「解析の 3 段」](../../../../../../../../DesignDoc.md#解析の-3-段) にある。  
 ADR: [SootUp と Spring DI の解決を導入する](../../../../../../../../../../adr/adopt-sootup-and-spring-di-resolution.md)
+
+### javac 呼び出し先索引による補完
+
+JavaParser の SymbolSolver が呼び出しを解決できないときは、既存のバイトコード救済より先に `analysis/javac` の呼び出し先索引を引く。  
+ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](../../../../../../../../../../adr/adopt-javac-compiler-tree-api.md)
+
+- **起動と非実行の境界**: context ごとに `ToolProvider.getSystemJavaCompiler()` を `-proc:none` で起動し、annotation processor を実行しない。
+  - 言語レベルは context の設定から `--release`（および対応時は `--enable-preview`）へ写像する。
+- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
+  - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。
+  - 同名・同引数数の overload もすべてスタブ注入して javac に選ばせる。出力は `project-bytecode` の契約（`sourceLocation: null`、`ownerSourceLocation`、`calleeOrigin: "project-bytecode-member"`）を保つ。
+  - 挿入区間を記録することで、元ソースの行・列をずらさず、実ソース宣言と注入スタブ宣言を区別する。
+  - 外部 jar にある同名クラスからはスタブ注入せず、型名経由の生成 instance メソッド呼び出しも偽の edge にしない。
+- **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
+  - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
+  - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
+  - 外部の型を継承する匿名クラス（`new HashMap<>() {}` など）は親型の constructor を `AttributionResolver` へ通し、不要な constructor edge を出さない。
+  - 解決した呼び出しに対しても、`DispatchCandidateEdgeEmitter`（SootUp と Spring DI の実装候補）と `CallableInvocationEdgeEmitter` を同じ規則で適用する。
+- **フォールバックと観測性**: javac が利用できない環境（JRE、非対応 release、実行例外）では fatal にしない。
+  - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して既存の解決で継続する。
+  - 位置が一致しない call site は既存の解決へフォールバックし、stderr の `callSites=` 行に `javacMismatch=<N>` を出力する。
 
 ### solver の層での bytecode member の合成
 
@@ -282,9 +304,9 @@ outcome ledger の分類のロジック、帰属の意味論、emit される ed
 
 ### 救済と除外の分類が当たる範囲
 
-bytecode の救済（project の bytecode member の index）と `external-target` の除外の分類は、method call だけに当てるのではない。  
-method reference（constructor reference を含む）と、明示の constructor invocation（`super(...)` と `this(...)`）の resolve の失敗にも当てる。  
-救済と分類を試みてから diagnostic にする。  
+JavaParser の解決に失敗した call site では、まず `analysis/javac` の呼び出し先索引を引く。  
+対象は method call、object creation、method reference、constructor reference、明示の constructor invocation である。  
+javac が利用できないとき、位置が一致しないとき、または javac でも解決できないときだけ、次の bytecode の救済と `external-target` の除外の分類を試みてから diagnostic にする。  
 outcome ledger の 3 つの終端と帰属の意味論は、method call と同じものを当てる。
 
 匿名クラスと、本体を持つ enum の定数も、workspace のソースの宣言の索引に登録する。  
