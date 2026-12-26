@@ -146,6 +146,12 @@ class ChainTypePropagationTest {
         assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
                         String.valueOf(edge.get("calleeMethodId")).startsWith("java:com.example.Item#getCode")),
                 () -> "downstream-dependent value type must not be derived: " + ran.byType("callEdge"));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(diagnostic ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(diagnostic.get("code"))
+                                && "java:com.example.GroupingUseCase#run(java.util.List)"
+                                        .equals(diagnostic.get("relatedMethodId"))),
+                () -> "invalid downstream call must still surface unresolved diagnostics with javac: "
+                        + ran.byType("diagnostic"));
 
         // javac が使えず型伝播救済層へフォールバックするときも、誤った要素型への edge を作らず診断を残す。
         AnalysisTestSupport.Ran fallback = AnalysisTestSupport.runWithJavacIndexBuilder(

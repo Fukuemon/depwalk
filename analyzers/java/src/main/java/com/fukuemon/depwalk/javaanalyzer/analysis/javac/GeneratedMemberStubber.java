@@ -19,11 +19,14 @@ import java.io.Writer;
 import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
+import java.lang.classfile.ClassSignature;
 import java.lang.classfile.FieldModel;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodSignature;
 import java.lang.classfile.Signature;
 import java.lang.classfile.attribute.InnerClassInfo;
+import java.lang.classfile.attribute.RecordComponentInfo;
+import java.lang.classfile.constantpool.ClassEntry;
 import java.lang.reflect.AccessFlag;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -32,15 +35,17 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.stream.Collectors;
+import javax.tools.ForwardingJavaFileManager;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
 import javax.tools.SimpleJavaFileObject;
 import javax.tools.StandardJavaFileManager;
+import javax.tools.StandardLocation;
 
 /**
  * ソースに現れない生成 member (Lombok などが生成する getter / constructor / builder 等) を
@@ -75,16 +80,30 @@ final class GeneratedMemberStubber {
      * @param stubbedText javac に渡すスタブ挿入後ソース全文
      * @param lineMap 元ソース基準の行・列変換表
      * @param insertions {@code stubbedStart} 昇順の挿入区間一覧
+     * @param incompleteStubTypes 継承関係や型構文を正しくスタブ化できなかった生成入れ子型の binary name 集合
      */
     record StubbedSource(
             Path realPath,
             String originalText,
             String stubbedText,
             SourceLineMap lineMap,
-            List<Insertion> insertions) {
+            List<Insertion> insertions,
+            Set<String> incompleteStubTypes) {
 
         static StubbedSource unmodified(Path realPath, String originalText) {
-            return new StubbedSource(realPath, originalText, originalText, SourceLineMap.of(originalText), List.of());
+            return new StubbedSource(
+                    realPath, originalText, originalText, SourceLineMap.of(originalText), List.of(), Set.of());
+        }
+
+        static StubbedSource unmodifiedWithIncomplete(
+                Path realPath, String originalText, Set<String> incompleteStubTypes) {
+            return new StubbedSource(
+                    realPath,
+                    originalText,
+                    originalText,
+                    SourceLineMap.of(originalText),
+                    List.of(),
+                    Set.copyOf(incompleteStubTypes));
         }
 
         /** {@code stubbedOffset} が注入スタブ区間内にあるかを返す。 */
@@ -149,7 +168,31 @@ final class GeneratedMemberStubber {
         }
     }
 
+    /**
+     * 対象の classpath にある javac plugin や annotation processor のロードを防ぐため、
+     * processor path / classpath 用のクラスローダー要求に対象外 (platform) のローダーを返す file manager。
+     */
+    static class PluginBlockingFileManager extends ForwardingJavaFileManager<StandardJavaFileManager> {
+
+        PluginBlockingFileManager(StandardJavaFileManager fileManager) {
+            super(fileManager);
+        }
+
+        @Override
+        public ClassLoader getClassLoader(Location location) {
+            if (location == StandardLocation.ANNOTATION_PROCESSOR_PATH
+                    || location == StandardLocation.ANNOTATION_PROCESSOR_MODULE_PATH
+                    || location == StandardLocation.CLASS_PATH) {
+                return ClassLoader.getPlatformClassLoader();
+            }
+            return super.getClassLoader(location);
+        }
+    }
+
     private record MethodKey(String name, List<String> simpleParamTypes) {
+    }
+
+    private record StubMethod(boolean constructor, int sourceArity, String declaration) {
     }
 
     private final JavaCompiler compiler;
@@ -187,7 +230,9 @@ final class GeneratedMemberStubber {
                 originalTexts.put(real, Files.readString(real, StandardCharsets.UTF_8));
             }
         }
-        try (StandardJavaFileManager fm = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+        try (StandardJavaFileManager standardFm =
+                        compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
+             PluginBlockingFileManager fm = new PluginBlockingFileManager(standardFm)) {
             List<JavaFileObject> fileObjects = new ArrayList<>(realFiles.size());
             for (Path real : realFiles) {
                 fileObjects.add(new InMemoryJavaFileObject(real.toUri(), originalTexts.get(real)));
@@ -224,16 +269,24 @@ final class GeneratedMemberStubber {
                 ? ""
                 : cu.getPackageName().toString().replace('.', '/') + "/";
         TreeMap<Integer, String> insertionsByOffset = new TreeMap<>();
+        Set<String> incompleteStubTypes = new LinkedHashSet<>();
         for (Tree decl : cu.getTypeDecls()) {
             if (decl instanceof ClassTree classTree && !classTree.getSimpleName().isEmpty()) {
                 collectClassInsertions(
-                        cu, classTree, pkgPrefix + classTree.getSimpleName(), positions, insertionsByOffset);
+                        cu,
+                        classTree,
+                        pkgPrefix + classTree.getSimpleName(),
+                        positions,
+                        insertionsByOffset,
+                        incompleteStubTypes);
             }
         }
         if (insertionsByOffset.isEmpty()) {
-            return StubbedSource.unmodified(realPath, originalText);
+            return incompleteStubTypes.isEmpty()
+                    ? StubbedSource.unmodified(realPath, originalText)
+                    : StubbedSource.unmodifiedWithIncomplete(realPath, originalText, incompleteStubTypes);
         }
-        return applyInsertions(realPath, originalText, insertionsByOffset);
+        return applyInsertions(realPath, originalText, insertionsByOffset, incompleteStubTypes);
     }
 
     private void collectClassInsertions(
@@ -241,13 +294,20 @@ final class GeneratedMemberStubber {
             ClassTree classTree,
             String internalName,
             SourcePositions positions,
-            TreeMap<Integer, String> insertionsByOffset) throws IOException {
+            TreeMap<Integer, String> insertionsByOffset,
+            Set<String> incompleteStubTypes) throws IOException {
         Set<String> declaredNested = new HashSet<>();
         for (Tree member : classTree.getMembers()) {
             if (member instanceof ClassTree nested && !nested.getSimpleName().isEmpty()) {
                 String nestedName = nested.getSimpleName().toString();
                 declaredNested.add(nestedName);
-                collectClassInsertions(cu, nested, internalName + "$" + nestedName, positions, insertionsByOffset);
+                collectClassInsertions(
+                        cu,
+                        nested,
+                        internalName + "$" + nestedName,
+                        positions,
+                        insertionsByOffset,
+                        incompleteStubTypes);
             }
         }
         Tree.Kind kind = classTree.getKind();
@@ -303,8 +363,10 @@ final class GeneratedMemberStubber {
                 hasExplicitConstructor,
                 isEnum,
                 isRecord,
+                false,
                 recordComponentNames,
-                recordComponentCount);
+                recordComponentCount,
+                incompleteStubTypes);
         if (!body.isEmpty()) {
             // enum は定数末尾のセミコロンを省けるため、閉じ括弧の直前に `;` を置いて安全に member 節を開く。
             insertionsByOffset.put((int) endPos - 1, (isEnum ? ";" : "") + body);
@@ -320,13 +382,15 @@ final class GeneratedMemberStubber {
             boolean hasExplicitConstructor,
             boolean isEnum,
             boolean isRecord,
+            boolean isInterface,
             Set<String> recordComponentNames,
-            int recordComponentCount) throws IOException {
+            int recordComponentCount,
+            Set<String> incompleteStubTypes) throws IOException {
         StringBuilder sb = new StringBuilder();
         String selfInternal = cm.thisClass().asInternalName();
 
         for (FieldModel field : cm.fields()) {
-            if (field.flags().has(AccessFlag.SYNTHETIC)) {
+            if (field.flags().has(AccessFlag.SYNTHETIC) || (isEnum && field.flags().has(AccessFlag.ENUM))) {
                 continue;
             }
             String fieldName = field.fieldName().stringValue();
@@ -340,13 +404,22 @@ final class GeneratedMemberStubber {
             if (typeText == null) {
                 continue;
             }
-            // final を付けると初期化子なしフィールドで javac のエラーになるため、アクセス修飾子と static だけを出す。
-            sb.append(' ').append(formatAccess(field.flags().flagsMask()))
-                    .append(typeText).append(' ').append(fieldName).append(';');
+            if (isInterface) {
+                sb.append(' ').append(typeText).append(' ').append(fieldName)
+                        .append('=').append(defaultValueLiteral(sig)).append(';');
+            } else {
+                // final を付けると初期化子なしフィールドで javac のエラーになるため、アクセス修飾子と static だけを出す。
+                sb.append(' ').append(formatAccess(field.flags().flagsMask()))
+                        .append(typeText).append(' ').append(fieldName).append(';');
+            }
         }
 
-        boolean isNonStaticInner = isNonStaticInnerClass(cm);
+        boolean isNonStaticInner = !isInterface && !isEnum && !isRecord && isNonStaticInnerClass(cm);
         Set<String> emittedMethodKeys = new HashSet<>();
+        List<StubMethod> ctorStubs = new ArrayList<>();
+        List<StubMethod> methodStubs = new ArrayList<>();
+        boolean hasNonZeroGeneratedCtor = false;
+
         for (MethodModel method : cm.methods()) {
             if (method.flags().has(AccessFlag.SYNTHETIC) || method.flags().has(AccessFlag.BRIDGE)) {
                 continue;
@@ -356,6 +429,9 @@ final class GeneratedMemberStubber {
                 continue;
             }
             boolean isCtor = "<init>".equals(name);
+            if (isInterface && isCtor) {
+                continue;
+            }
             int outerParams = isCtor && isNonStaticInner ? 1 : 0;
             int sourceArity = method.methodTypeSymbol().parameterCount() - outerParams;
             if (sourceArity < 0) {
@@ -367,7 +443,7 @@ final class GeneratedMemberStubber {
             if (isRecord && isImplicitRecordMember(name, sourceArity, recordComponentNames, recordComponentCount)) {
                 continue;
             }
-            if (isCtor && ((!hasExplicitConstructor && sourceArity == 0) || containsAnonymousOrLocalSegment(selfInternal))) {
+            if (isCtor && containsAnonymousOrLocalSegment(selfInternal)) {
                 continue;
             }
             MethodSignature methodSig = method.findAttribute(Attributes.signature())
@@ -420,12 +496,52 @@ final class GeneratedMemberStubber {
                 }
                 params.append(paramType).append(" p").append(i);
             }
-            sb.append(' ').append(formatAccess(method.flags().flagsMask())).append(typeParams);
+            StringBuilder decl = new StringBuilder();
             if (isCtor) {
-                sb.append(simpleName).append('(').append(params).append("){}");
+                decl.append(' ').append(formatAccess(method.flags().flagsMask())).append(typeParams)
+                        .append(simpleName).append('(').append(params).append("){}");
+                if (sourceArity > 0) {
+                    hasNonZeroGeneratedCtor = true;
+                }
+                ctorStubs.add(new StubMethod(true, sourceArity, decl.toString()));
             } else {
-                sb.append(returnType).append(' ').append(name).append('(').append(params).append("){throw null;}");
+                boolean isAbstract = method.flags().has(AccessFlag.ABSTRACT);
+                boolean isStatic = method.flags().has(AccessFlag.STATIC);
+                if (isInterface) {
+                    decl.append(' ');
+                    if (isStatic) {
+                        decl.append("static ");
+                    } else if (!isAbstract) {
+                        decl.append("default ");
+                    }
+                    decl.append(typeParams).append(returnType).append(' ').append(name)
+                            .append('(').append(params).append(')')
+                            .append(isAbstract ? ";" : "{throw null;}");
+                } else {
+                    decl.append(' ').append(formatAccess(method.flags().flagsMask()));
+                    if (isAbstract) {
+                        decl.append("abstract ");
+                    }
+                    decl.append(typeParams).append(returnType).append(' ').append(name)
+                            .append('(').append(params).append(')')
+                            .append(isAbstract ? ";" : "{throw null;}");
+                }
+                methodStubs.add(new StubMethod(false, sourceArity, decl.toString()));
             }
+        }
+
+        // ソースに明示 constructor が無く、引数ありの生成 constructor も追加しない場合は、
+        // Java の暗黙デフォルト constructor と衝突させないため引数なし constructor を注入しない。
+        // 逆に引数あり生成 constructor を追加する (@NoArgsConstructor + @AllArgsConstructor 等) ときは
+        // 暗黙デフォルト constructor が消えるため、.class にある引数なし生成 constructor も併せて注入する。
+        for (StubMethod ctor : ctorStubs) {
+            if (ctor.sourceArity() == 0 && !hasExplicitConstructor && !hasNonZeroGeneratedCtor) {
+                continue;
+            }
+            sb.append(ctor.declaration());
+        }
+        for (StubMethod method : methodStubs) {
+            sb.append(method.declaration());
         }
 
         cm.findAttribute(Attributes.innerClasses()).ifPresent(innerAttr -> {
@@ -444,28 +560,200 @@ final class GeneratedMemberStubber {
                 if (nestedClassFile == null) {
                     continue;
                 }
-                try {
-                    ClassModel nestedModel = ClassFile.of().parse(nestedClassFile);
-                    String nestedTypeParams = nestedModel.findAttribute(Attributes.signature())
-                            .map(attr -> formatTypeParams(attr.asClassSignature().typeParameters()))
-                            .orElse("");
-                    if (nestedTypeParams == null) {
-                        continue;
-                    }
-                    String nestedBody = generateMissingMembers(
-                            nestedModel, innerSimple, Set.of(), Set.of(), Set.of(), false, false, false, Set.of(), 0);
-                    sb.append(" public ");
-                    if ((ic.flagsMask() & ACC_STATIC) != 0) {
-                        sb.append("static ");
-                    }
-                    sb.append("class ").append(innerSimple).append(nestedTypeParams)
-                            .append('{').append(nestedBody).append('}');
-                } catch (IOException | RuntimeException ignored) {
-                    // 壊れたネストクラスファイルはスタブ化を見送り、元ソースの解析を継続する。
+                String nestedDecl = formatGeneratedNestedType(
+                        nestedClassFile, innerSimple, innerInternal, ic.flagsMask(), incompleteStubTypes);
+                if (nestedDecl != null) {
+                    sb.append(nestedDecl);
+                } else {
+                    incompleteStubTypes.add(innerInternal.replace('/', '.'));
                 }
             }
         });
         return sb.toString();
+    }
+
+    /**
+     * ソースに現れない生成入れ子型 (Lombok Builder や生成 enum / interface / subclass 等) の宣言スタブを組み立てる。
+     * superclass / interfaces / record component 等の型構文を正確に書けない場合は {@code null} を返し、
+     * 呼び出し側で {@code incompleteStubTypes} へ記録してその型を使う呼び出しを不採用にする。
+     */
+    private String formatGeneratedNestedType(
+            Path nestedClassFile,
+            String innerSimple,
+            String innerInternal,
+            int innerFlagsMask,
+            Set<String> incompleteStubTypes) {
+        ClassModel nestedModel;
+        try {
+            nestedModel = ClassFile.of().parse(nestedClassFile);
+        } catch (RuntimeException | IOException e) {
+            return null;
+        }
+        if (nestedModel.flags().has(AccessFlag.ANNOTATION)) {
+            return null;
+        }
+
+        boolean nestedIsInterface = nestedModel.flags().has(AccessFlag.INTERFACE);
+        boolean nestedIsEnum = nestedModel.flags().has(AccessFlag.ENUM);
+        boolean nestedIsRecord = nestedModel.superclass()
+                .map(sc -> "java/lang/Record".equals(sc.asInternalName()))
+                .orElse(false);
+
+        ClassSignature classSig = nestedModel.findAttribute(Attributes.signature())
+                .map(attr -> attr.asClassSignature())
+                .orElse(null);
+        String nestedTypeParams = classSig != null ? formatTypeParams(classSig.typeParameters()) : "";
+        if (nestedTypeParams == null) {
+            return null;
+        }
+
+        String superClause = "";
+        if (!nestedIsInterface && !nestedIsEnum && !nestedIsRecord) {
+            String superType = formatSuperclass(nestedModel, classSig);
+            if (superType == null) {
+                return null;
+            }
+            if (!superType.isEmpty()) {
+                superClause = " extends " + superType;
+            }
+        }
+
+        List<String> ifaceTypes = formatSuperinterfaces(nestedModel, classSig);
+        if (ifaceTypes == null) {
+            return null;
+        }
+        String ifaceClause = "";
+        if (!ifaceTypes.isEmpty()) {
+            ifaceClause = (nestedIsInterface ? " extends " : " implements ") + String.join(",", ifaceTypes);
+        }
+
+        StringBuilder header = new StringBuilder(" public ");
+        if ((innerFlagsMask & ACC_STATIC) != 0 || nestedIsInterface || nestedIsEnum || nestedIsRecord) {
+            header.append("static ");
+        }
+
+        Set<String> nestedRecordComponentNames = new HashSet<>();
+        int nestedRecordComponentCount = 0;
+        String enumConstantsPrefix = "";
+        if (nestedIsInterface) {
+            header.append("interface ").append(innerSimple).append(nestedTypeParams).append(ifaceClause);
+        } else if (nestedIsEnum) {
+            header.append("enum ").append(innerSimple).append(ifaceClause);
+            List<String> enumConsts = new ArrayList<>();
+            for (FieldModel f : nestedModel.fields()) {
+                if (f.flags().has(AccessFlag.ENUM) && !f.flags().has(AccessFlag.SYNTHETIC)) {
+                    enumConsts.add(f.fieldName().stringValue());
+                }
+            }
+            enumConstantsPrefix = String.join(",", enumConsts) + ";";
+        } else if (nestedIsRecord) {
+            var recordAttr = nestedModel.findAttribute(Attributes.record());
+            if (recordAttr.isEmpty()) {
+                return null;
+            }
+            List<String> components = new ArrayList<>();
+            for (RecordComponentInfo comp : recordAttr.get().components()) {
+                Signature compSig = comp.findAttribute(Attributes.signature())
+                        .map(attr -> attr.asTypeSignature())
+                        .orElseGet(() -> Signature.of(comp.descriptorSymbol()));
+                String compType = formatType(compSig);
+                if (compType == null) {
+                    return null;
+                }
+                String compName = comp.name().stringValue();
+                components.add(compType + " " + compName);
+                nestedRecordComponentNames.add(compName);
+                nestedRecordComponentCount++;
+            }
+            header.append("record ").append(innerSimple).append(nestedTypeParams)
+                    .append('(').append(String.join(",", components)).append(')').append(ifaceClause);
+        } else {
+            if (nestedModel.flags().has(AccessFlag.ABSTRACT)) {
+                header.append("abstract ");
+            }
+            header.append("class ").append(innerSimple).append(nestedTypeParams)
+                    .append(superClause).append(ifaceClause);
+        }
+
+        String nestedBody;
+        try {
+            nestedBody = generateMissingMembers(
+                    nestedModel,
+                    innerSimple,
+                    Set.of(),
+                    Set.of(),
+                    Set.of(),
+                    false,
+                    nestedIsEnum,
+                    nestedIsRecord,
+                    nestedIsInterface,
+                    nestedRecordComponentNames,
+                    nestedRecordComponentCount,
+                    incompleteStubTypes);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+        return header.append('{').append(enumConstantsPrefix).append(nestedBody).append('}').toString();
+    }
+
+    /**
+     * superclass 型文字列を返す。{@code java.lang.Object} の場合は空文字、書けない型の場合は {@code null}。
+     */
+    private static String formatSuperclass(ClassModel model, ClassSignature classSig) {
+        if (classSig != null) {
+            Signature.ClassTypeSig superSig = classSig.superclassSignature();
+            if (superSig.outerType().isEmpty() && "java/lang/Object".equals(superSig.className())) {
+                return "";
+            }
+            return formatType(superSig);
+        }
+        if (model.superclass().isEmpty()) {
+            return "";
+        }
+        String superInternal = model.superclass().get().asInternalName();
+        if ("java/lang/Object".equals(superInternal)) {
+            return "";
+        }
+        return formatInternalTypeName(superInternal);
+    }
+
+    /**
+     * superinterfaces 型文字列一覧を返す。いずれかが書けない型の場合は {@code null}。
+     */
+    private static List<String> formatSuperinterfaces(ClassModel model, ClassSignature classSig) {
+        List<String> result = new ArrayList<>();
+        if (classSig != null) {
+            for (Signature.ClassTypeSig ifaceSig : classSig.superinterfaceSignatures()) {
+                String formatted = formatType(ifaceSig);
+                if (formatted == null) {
+                    return null;
+                }
+                result.add(formatted);
+            }
+            return result;
+        }
+        for (ClassEntry iface : model.interfaces()) {
+            String formatted = formatInternalTypeName(iface.asInternalName());
+            if (formatted == null) {
+                return null;
+            }
+            result.add(formatted);
+        }
+        return result;
+    }
+
+    private static String formatInternalTypeName(String internalName) {
+        if (containsAnonymousOrLocalSegment(internalName)) {
+            return null;
+        }
+        return internalName.replace('/', '.').replace('$', '.');
+    }
+
+    private static String defaultValueLiteral(Signature sig) {
+        if (sig instanceof Signature.BaseTypeSig base) {
+            return base.baseType() == 'Z' ? "false" : "0";
+        }
+        return "null";
     }
 
     private Path findProjectClassFile(String internalName) {
@@ -480,7 +768,10 @@ final class GeneratedMemberStubber {
     }
 
     private static StubbedSource applyInsertions(
-            Path realPath, String originalText, TreeMap<Integer, String> insertionsByOffset) {
+            Path realPath,
+            String originalText,
+            TreeMap<Integer, String> insertionsByOffset,
+            Set<String> incompleteStubTypes) {
         StringBuilder sb = new StringBuilder(originalText.length() + 256);
         List<Insertion> insertions = new ArrayList<>(insertionsByOffset.size());
         int lastOriginal = 0;
@@ -501,7 +792,8 @@ final class GeneratedMemberStubber {
                 originalText,
                 sb.toString(),
                 SourceLineMap.of(originalText),
-                List.copyOf(insertions));
+                List.copyOf(insertions),
+                Set.copyOf(incompleteStubTypes));
     }
 
     private static boolean isImplicitRecordMember(

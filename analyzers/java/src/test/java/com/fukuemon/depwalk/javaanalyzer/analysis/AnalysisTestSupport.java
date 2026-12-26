@@ -53,7 +53,11 @@ public final class AnalysisTestSupport {
     public static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() { };
 
     public static Ran run(Path workspaceRoot, Map<String, Object> metadata) throws Exception {
-        return run(workspaceRoot, metadata, null, null, null, null);
+        return run(workspaceRoot, List.of("."), metadata, null, null, null, null);
+    }
+
+    public static Ran run(Path workspaceRoot, List<String> sourceRoots, Map<String, Object> metadata) throws Exception {
+        return run(workspaceRoot, sourceRoots, metadata, null, null, null, null);
     }
 
     public static Ran runWithJavacIndexBuilder(
@@ -107,6 +111,17 @@ public final class AnalysisTestSupport {
             List<String> exclude,
             List<Map<String, String>> entrypoints,
             String analysisMode) throws Exception {
+        return run(workspaceRoot, List.of("."), metadata, include, exclude, entrypoints, analysisMode);
+    }
+
+    private static Ran run(
+            Path workspaceRoot,
+            List<String> sourceRoots,
+            Map<String, Object> metadata,
+            List<String> include,
+            List<String> exclude,
+            List<Map<String, String>> entrypoints,
+            String analysisMode) throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("schemaVersion", "1");
@@ -114,7 +129,7 @@ public final class AnalysisTestSupport {
         request.put("requestId", "test-request");
         request.put("workspaceRoot", workspaceRoot.toAbsolutePath().toString());
         // Gradle の discovery を走らせないため、source root を明示する。
-        request.put("sourceRoots", List.of("."));
+        request.put("sourceRoots", sourceRoots);
         request.put("language", "java");
         if (include != null) {
             request.put("include", include);

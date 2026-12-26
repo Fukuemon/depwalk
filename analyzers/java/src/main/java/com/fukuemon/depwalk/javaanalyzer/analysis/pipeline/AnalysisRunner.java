@@ -404,15 +404,24 @@ public final class AnalysisRunner {
         // 検出時点の diagnostic record と gap[...] 集計で確認できる。graph が部分的で
         // あることを隠さない。
 
-        long totalJavacMismatches = javacIndexByContext.values().stream()
-                .mapToLong(JavacCallIndex::mismatchCount)
-                .sum();
+        long totalJavacMismatches = 0;
+        long availableJavacContexts = 0;
+        long unavailableJavacContexts = 0;
+        for (JavacCallIndex index : javacIndexByContext.values()) {
+            if (index.isAvailable()) {
+                availableJavacContexts++;
+                totalJavacMismatches += index.mismatchCount();
+            } else {
+                unavailableJavacContexts++;
+            }
+        }
         return new RunStats(
                 analyzedFileCount,
                 accumulator.unresolvedCount(),
                 preflightMillis,
                 contextBuildMillis,
-                callSiteSummary(ledger, gapLedger, totalJavacMismatches));
+                callSiteSummary(
+                        ledger, gapLedger, totalJavacMismatches, availableJavacContexts, unavailableJavacContexts));
     }
 
     /** context 別 bytecode 索引の組 (いずれも key は context id)。 */
@@ -732,13 +741,24 @@ public final class AnalysisRunner {
 
     /** call site の集計の後ろに、call site に属さない欠け ({@code gap[...]}) と javac 位置不一致件数を続ける。 */
     private static String callSiteSummary(
-            CallSiteOutcomeLedger ledger, AnalysisGapLedger gapLedger, long javacMismatchCount) {
+            CallSiteOutcomeLedger ledger,
+            AnalysisGapLedger gapLedger,
+            long javacMismatchCount,
+            long availableJavacContexts,
+            long unavailableJavacContexts) {
         StringBuilder summary = new StringBuilder(ledger.summary());
         String gapSummary = gapLedger.summary();
         if (!gapSummary.isEmpty()) {
             summary.append(' ').append(gapSummary);
         }
-        summary.append(" javacMismatch=").append(javacMismatchCount);
+        if (availableJavacContexts == 0 && unavailableJavacContexts > 0) {
+            summary.append(" javacMismatch=unavailable");
+        } else {
+            summary.append(" javacMismatch=").append(javacMismatchCount);
+            if (unavailableJavacContexts > 0) {
+                summary.append(" javacUnavailableContexts=").append(unavailableJavacContexts);
+            }
+        }
         return summary.toString();
     }
 

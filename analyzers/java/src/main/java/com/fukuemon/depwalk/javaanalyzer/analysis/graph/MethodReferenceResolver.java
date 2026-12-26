@@ -192,30 +192,22 @@ final class MethodReferenceResolver {
      * のときは呼び出し先の関数型インタフェースの SAM 引数数で絞り込む)。
      */
     private void processConstructorReference(MethodReferenceExpr mre, CallGraphBuilder.WalkContext ctx) {
-        ResolvedReferenceTypeDeclaration scopeDecl;
+        ResolvedReferenceTypeDeclaration scopeDecl = null;
+        Throwable scopeFailure = null;
         try {
             ResolvedType scopeType = mre.getScope().calculateResolvedType();
-            if (!scopeType.isReferenceType()) {
-                if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
-                    return;
-                }
-                reportUnresolvedConstructorReferenceScope(mre, ctx, null);
-                return;
-            }
-            scopeDecl = scopeType.asReferenceType().getTypeDeclaration().orElse(null);
-            if (scopeDecl == null) {
-                if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
-                    return;
-                }
-                reportUnresolvedConstructorReferenceScope(mre, ctx, null);
-                return;
+            if (scopeType.isReferenceType()) {
+                scopeDecl = scopeType.asReferenceType().getTypeDeclaration().orElse(null);
             }
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            scopeFailure = e;
+        }
+        if (scopeDecl == null) {
             if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
                 return;
             }
-            reportUnresolvedConstructorReferenceScope(mre, ctx, e);
+            reportUnresolvedConstructorReferenceScope(mre, ctx, scopeFailure);
             return;
         }
 

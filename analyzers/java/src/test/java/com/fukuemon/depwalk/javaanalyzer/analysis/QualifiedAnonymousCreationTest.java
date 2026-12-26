@@ -702,9 +702,20 @@ class QualifiedAnonymousCreationTest {
                                 && "failed to resolve MethodReferenceExpr".equals(d.get("message"))),
                 () -> "expected unresolved diagnostic for L::new: " + ran.byType("diagnostic"));
 
-        // javac 利用時も異常終了せず silentOmission=0 を保つ。
+        // javac 利用時も L::new を正しいローカルクラスのコンストラクタへ解決するか未解決診断を残し、silentOmission=0 を保つ。
         AnalysisTestSupport.Ran withJavac = compileAndRunAllowingIncomplete(workspace, build, classes, source);
         assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        assertTrue(withJavac.stderr().contains("silentOmission=0"), withJavac.stderr());
+        assertTrue(
+                withJavac.byType("callEdge").stream().anyMatch(e ->
+                        String.valueOf(e.get("calleeMethodId")).endsWith("$1L#<init>(example.Outer$Inner)")
+                                && Boolean.TRUE.equals(AnalysisTestSupport.metadataOf(e).get("viaMethodReference")))
+                        || withJavac.byType("diagnostic").stream().anyMatch(d ->
+                                "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                        && "call".equals(d.get("omission"))
+                                        && "failed to resolve MethodReferenceExpr".equals(d.get("message"))),
+                () -> "expected L::new edge to $1L#<init>(example.Outer$Inner) or unresolved diagnostic: "
+                        + withJavac.records());
     }
 
     @Test
