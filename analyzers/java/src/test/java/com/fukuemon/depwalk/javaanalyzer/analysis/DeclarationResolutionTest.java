@@ -69,16 +69,14 @@ class DeclarationResolutionTest {
         assertEquals(0, ran.exitCode(), ran.stderr());
 
         List<Map<String, Object>> diagnostics = ran.byType("diagnostic");
-        long unresolvedDeclCount = diagnostics.stream()
-                .filter(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code")) && "warning".equals(d.get("severity")))
-                .count();
-        assertTrue(unresolvedDeclCount >= 2,
-                "expected JAVA_UNRESOLVED_SYMBOL/warning diagnostics for the broken method and constructor: " + diagnostics);
-        // constructor の resolve の失敗は、field の初期化子の走査と constructor 自身の走査の 2 回起きる。
-        assertEquals(2, diagnostics.stream()
-                        .filter(d -> "failed to resolve constructor declaration: BadDecl".equals(d.get("message")))
-                        .count(),
-                () -> "the constructor failure must be detected on both paths: " + diagnostics);
+        // constructor の resolve の失敗は field の初期化子と constructor 自身の両方の走査で起きるが、
+        // 同じ宣言の diagnostic は重複を除いて 1 回だけ出す。初期化子の呼び出し自体は caller 未解決の call として出す。
+        assertSingleOmissionDiagnostic(
+                diagnostics, "failed to resolve constructor declaration: BadDecl", "declaration");
+        assertSingleOmissionDiagnostic(
+                diagnostics, "failed to resolve method declaration: broken", "declaration");
+        assertSingleOmissionDiagnostic(
+                diagnostics, "failed to resolve the caller of MethodCallExpr", "call");
         assertTrue(ran.stderr().contains("gap[JAVA_UNRESOLVED_SYMBOL:unresolved-declaration]=2"),
                 () -> "callSiteSummary must report the unresolvable declarations: " + ran.stderr());
 
@@ -93,5 +91,19 @@ class DeclarationResolutionTest {
                         "java:com.example.Caller#run()".equals(e.get("callerMethodId"))
                                 && "java:com.example.Caller#helper()".equals(e.get("calleeMethodId"))),
                 "other files' declarations and call edges must still be produced: " + edges);
+    }
+
+    /** 同じ message の diagnostic が全部で 1 件であることを先に確認し、その 1 件の属性を検証する。 */
+    private static void assertSingleOmissionDiagnostic(
+            List<Map<String, Object>> diagnostics, String message, String expectedOmission) {
+        List<Map<String, Object>> matched = diagnostics.stream()
+                .filter(d -> message.equals(d.get("message")))
+                .toList();
+        assertEquals(1, matched.size(),
+                () -> "expected exactly 1 diagnostic with message '" + message + "': " + diagnostics);
+        Map<String, Object> diagnostic = matched.get(0);
+        assertEquals("JAVA_UNRESOLVED_SYMBOL", diagnostic.get("code"), () -> "diagnostic: " + diagnostic);
+        assertEquals("warning", diagnostic.get("severity"), () -> "diagnostic: " + diagnostic);
+        assertEquals(expectedOmission, diagnostic.get("omission"), () -> "diagnostic: " + diagnostic);
     }
 }

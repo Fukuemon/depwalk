@@ -40,4 +40,21 @@ public class IncompleteAnalysisException extends Exception {
     public Map<String, Object> metadata() {
         return metadata;
     }
+
+    /**
+     * 既存の {@code details} と {@code metadata} を保ったまま、失敗の案内文を末尾へ追加した
+     * 新しい例外を返す。案内が空のときは自身を返す。
+     *
+     * @param hints 追加する案内文の一覧
+     * @return 案内文を末尾へ足した例外
+     */
+    public IncompleteAnalysisException withHints(List<String> hints) {
+        if (hints == null || hints.isEmpty()) {
+            return this;
+        }
+        return new IncompleteAnalysisException(
+                getMessage() + "\n" + String.join("\n", hints),
+                details,
+                metadata);
+    }
 }

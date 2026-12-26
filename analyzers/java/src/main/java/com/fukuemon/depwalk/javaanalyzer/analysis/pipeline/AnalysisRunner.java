@@ -106,6 +106,16 @@ public final class AnalysisRunner {
             String callSiteSummary) {
     }
 
+    @FunctionalInterface
+    interface HintDiagnoser {
+        List<String> diagnose(
+                Path workspaceRoot,
+                List<SourceSetAnalysisContext> contexts,
+                ContextScope.Scope scope,
+                Map<String, Set<String>> reachableDependencies,
+                boolean discovered);
+    }
+
     /**
      * 解析要求を実行し、method symbol、call edge、diagnostic を writer へ出力する。
      *
@@ -124,6 +134,15 @@ public final class AnalysisRunner {
             AnalysisContextFactory.Result contextResult,
             RecordWriter writer,
             boolean allowIncompleteAnalysis) throws IOException, AnalyzerFatalException, IncompleteAnalysisException {
+        return run(request, contextResult, writer, allowIncompleteAnalysis, IncompleteAnalysisHints::diagnose);
+    }
+
+    static RunStats run(
+            AnalysisRequest request,
+            AnalysisContextFactory.Result contextResult,
+            RecordWriter writer,
+            boolean allowIncompleteAnalysis,
+            HintDiagnoser hintDiagnoser) throws IOException, AnalyzerFatalException, IncompleteAnalysisException {
         // source root は real path で保持されるため、record path / glob の基準も
         // real path の workspaceRoot に揃える (symlink を含む workspace 対策)。
         Path workspaceRoot;
@@ -219,10 +238,10 @@ public final class AnalysisRunner {
                 accumulator.addDiagnostic(Diagnostic.of(
                         JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.severity(),
                         JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.code(),
-                        "failed to index Spring DI metadata: " + e.getMessage(),
+                        "failed to index Spring DI metadata (" + e.getClass().getName() + ")",
                         SourceLocation.of(recordPath, 1),
                         null,
-                        null));
+                        null).withOmission(Diagnostic.OMISSION_INDEX));
                 gapLedger.recordSpringDiIndexFailure(JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.code(), recordPath, e);
                 // Spring DI 索引に失敗した unit は source method 索引も見送る。
                 continue;
@@ -297,7 +316,22 @@ public final class AnalysisRunner {
             long sootUpUnavailableContexts = contexts.stream()
                     .filter(SourceSetAnalysisContext::sootUpUnavailable)
                     .count();
-            throw incompleteAnalysis(primary, gaps, sootUpUnavailableContexts);
+            IncompleteAnalysisException failure = incompleteAnalysis(primary, gaps, sootUpUnavailableContexts);
+            List<String> hints;
+            try {
+                hints = hintDiagnoser.diagnose(
+                        workspaceRoot,
+                        contexts,
+                        scope,
+                        reachableDependencies,
+                        request.sourceRoots() == null);
+            } catch (RuntimeException ignored) {
+                // 失敗後の補助案内で例外が起きても、元の JAVA_INCOMPLETE_ANALYSIS（code、details、
+                // metadata）を JAVA_INTERNAL_ERROR へ置き換えない。解析の失敗を diagnostic へ降格する
+                // 処理ではなく、元の fatal を案内なしでそのまま送出する。
+                hints = List.of();
+            }
+            throw failure.withHints(hints);
         }
         // allowIncompleteAnalysis=true: primary diagnostic が残っても
         // request を fatal にせず success として完了する。解決済み edge / 明示除外は
@@ -567,11 +601,31 @@ public final class AnalysisRunner {
         if (sootUpUnavailableContexts > 0) {
             topMetadata.put("sootUpUnavailableContexts", sootUpUnavailableContexts);
         }
-        return new IncompleteAnalysisException(
-                "unresolved in-scope call sites, declarations, or Spring DI indexes remain"
-                        + " after all resolvers and bytecode recovery",
-                details,
-                topMetadata);
+        return new IncompleteAnalysisException(incompleteMessage(primary.keySet(), gaps.size()), details, topMetadata);
+    }
+
+    /**
+     * 失敗の案内の文。件数は箇所の数で、呼び出し元ごとに分かれる call site は 1 件にする。
+     * そのため {@code details} の件数より少ないことがある。
+     */
+    private static String incompleteMessage(Set<CallSiteId> callSites, int gapCount) {
+        long callPlaces = callSites.stream()
+                .map(id -> new CallSiteId(id.path(), id.beginLine(), id.beginColumn(), id.endLine(), id.endColumn(),
+                        id.callKind(), ""))
+                .distinct()
+                .count();
+        String found;
+        if (gapCount == 0) {
+            found = callPlaces == 1
+                    ? "failed to resolve 1 call."
+                    : "failed to resolve " + callPlaces + " calls.";
+        } else {
+            long places = callPlaces + gapCount;
+            found = places == 1
+                    ? "failed to analyze 1 location."
+                    : "failed to analyze " + places + " locations.";
+        }
+        return found + " Pass --analyzer-meta allowIncompleteAnalysis=true to output a result with omissions.";
     }
 
     /** call site の集計の後ろに、call site に属さない欠けの集計 ({@code gap[...]}) を続ける。 */

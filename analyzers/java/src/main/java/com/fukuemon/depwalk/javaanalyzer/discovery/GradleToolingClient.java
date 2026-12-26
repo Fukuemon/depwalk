@@ -8,19 +8,26 @@ import org.gradle.tooling.model.build.BuildEnvironment;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
- * Tooling API 実装。Gradle operation の standard output / error は明示的な
- * discard sink へ接続し、Gradle 由来の例外は raw message / stack trace を
- * 持たない {@link ToolingRequestException} の固定 message へ sanitize する。
+ * Tooling API 実装。Gradle operation の standard output / error と、
+ * 配布物ダウンロード時に Tooling API が JVM の {@code System.out} / {@code System.err}
+ * へ直接書く進捗を明示的な discard sink へ接続する。Gradle 由来の例外は
+ * raw message / stack trace を持たない {@link ToolingRequestException} の固定 message へ sanitize する。
  */
 public final class GradleToolingClient implements ToolingClient {
 
+    private static final Object STDIO_LOCK = new Object();
+
     private final String forcedGradleVersion;
     private final File daemonJavaHome;
+    private final File gradleUserHome;
 
     /**
      * 通常経路: wrapper があれば build distribution、なければ同梱 version。
@@ -30,7 +37,7 @@ public final class GradleToolingClient implements ToolingClient {
      *     {@code metadata.gradleJavaHome} に対応する
      */
     public GradleToolingClient(Path daemonJavaHome) {
-        this(null, daemonJavaHome);
+        this(null, daemonJavaHome, null);
     }
 
     /**
@@ -40,25 +47,35 @@ public final class GradleToolingClient implements ToolingClient {
      * @param forcedGradleVersion 強制する Gradle version。{@code null} なら通常経路
      */
     public GradleToolingClient(String forcedGradleVersion) {
-        this(forcedGradleVersion, null);
+        this(forcedGradleVersion, null, null);
     }
 
     /** matrix test が forced version と daemon java home を同時に使うための combined 形。 */
     GradleToolingClient(String forcedGradleVersion, Path daemonJavaHome) {
+        this(forcedGradleVersion, daemonJavaHome, null);
+    }
+
+    /** テスト用に Gradle user home を分離して指定するための constructor。 */
+    GradleToolingClient(String forcedGradleVersion, Path daemonJavaHome, Path gradleUserHome) {
         this.forcedGradleVersion = forcedGradleVersion;
         this.daemonJavaHome = daemonJavaHome != null ? daemonJavaHome.toFile() : null;
+        this.gradleUserHome = gradleUserHome != null ? gradleUserHome.toFile() : null;
     }
 
     @Override
     public BuildEnvironmentInfo buildEnvironment(Path workspaceRoot) throws ToolingRequestException {
-        try (ProjectConnection connection = connect(workspaceRoot)) {
-            var launcher = connection.model(BuildEnvironment.class)
-                    .setStandardOutput(OutputStream.nullOutputStream())
-                    .setStandardError(OutputStream.nullOutputStream());
-            if (daemonJavaHome != null) {
-                launcher.setJavaHome(daemonJavaHome);
-            }
-            BuildEnvironment environment = launcher.get();
+        try {
+            BuildEnvironment environment = runWithSilencedStdio(() -> {
+                try (ProjectConnection connection = connect(workspaceRoot)) {
+                    var launcher = connection.model(BuildEnvironment.class)
+                            .setStandardOutput(OutputStream.nullOutputStream())
+                            .setStandardError(OutputStream.nullOutputStream());
+                    if (daemonJavaHome != null) {
+                        launcher.setJavaHome(daemonJavaHome);
+                    }
+                    return launcher.get();
+                }
+            });
             String gradleVersion = environment.getGradle().getGradleVersion();
             Optional<Integer> daemonJavaMajor =
                     javaMajorFromJavaHome(environment.getJava().getJavaHome());
@@ -72,15 +89,19 @@ public final class GradleToolingClient implements ToolingClient {
 
     @Override
     public DepwalkGradleModel model(Path workspaceRoot, Path initScript) throws ToolingRequestException {
-        try (ProjectConnection connection = connect(workspaceRoot)) {
-            var launcher = connection.model(DepwalkGradleModel.class)
-                    .withArguments("--init-script", initScript.toString())
-                    .setStandardOutput(OutputStream.nullOutputStream())
-                    .setStandardError(OutputStream.nullOutputStream());
-            if (daemonJavaHome != null) {
-                launcher.setJavaHome(daemonJavaHome);
-            }
-            return launcher.get();
+        try {
+            return runWithSilencedStdio(() -> {
+                try (ProjectConnection connection = connect(workspaceRoot)) {
+                    var launcher = connection.model(DepwalkGradleModel.class)
+                            .withArguments("--init-script", initScript.toString())
+                            .setStandardOutput(OutputStream.nullOutputStream())
+                            .setStandardError(OutputStream.nullOutputStream());
+                    if (daemonJavaHome != null) {
+                        launcher.setJavaHome(daemonJavaHome);
+                    }
+                    return launcher.get();
+                }
+            });
         } catch (RuntimeException e) {
             throw new ToolingRequestException(
                     DiscoveryFailure.Phase.MODEL_REQUEST,
@@ -88,9 +109,35 @@ public final class GradleToolingClient implements ToolingClient {
         }
     }
 
+    /**
+     * Gradle Tooling API の配布物取得 ({@code org.gradle.wrapper.Logger} と
+     * {@code org.gradle.wrapper.Install}) が {@code System.out} / {@code System.err}
+     * へ直接書く進捗と警告を捨てる。{@code setStandardOutput} / {@code setStandardError}
+     * は build 出力だけを対象にし配布物取得ログを止められないため、呼び出しの間だけ差し替える。
+     */
+    static <T> T runWithSilencedStdio(Supplier<T> action) {
+        synchronized (STDIO_LOCK) {
+            PrintStream originalOut = System.out;
+            PrintStream originalErr = System.err;
+            PrintStream nullStream = new PrintStream(
+                    OutputStream.nullOutputStream(), false, StandardCharsets.UTF_8);
+            try {
+                System.setOut(nullStream);
+                System.setErr(nullStream);
+                return action.get();
+            } finally {
+                System.setOut(originalOut);
+                System.setErr(originalErr);
+            }
+        }
+    }
+
     private ProjectConnection connect(Path workspaceRoot) {
         GradleConnector connector = GradleConnector.newConnector()
                 .forProjectDirectory(workspaceRoot.toFile());
+        if (gradleUserHome != null) {
+            connector.useGradleUserHomeDir(gradleUserHome);
+        }
         if (forcedGradleVersion != null) {
             connector.useGradleVersion(forcedGradleVersion);
         } else if (hasWrapper(workspaceRoot)) {

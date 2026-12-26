@@ -20,6 +20,8 @@ type Input struct {
 	Graph   *graph.Graph
 	Result  traversal.Result
 	Request traversal.Request
+	// Omissions は解析した対象の全体の抜け。探索の結果で絞らない。
+	Omissions []Omission
 }
 
 // View は symbol を解決し順序を確定させた、formatter 共通の入力。
@@ -32,6 +34,7 @@ type View struct {
 	Nodes     []NodeView
 	Edges     []EdgeView
 	Cutoffs   []CutoffView
+	Omissions []Omission
 }
 
 // NodeView は到達した 1 メソッド。symbol が取れない場合、各 field は空になる。
