@@ -12,6 +12,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailure
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResult;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
@@ -20,6 +21,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.spring.SpringDiIndex;
 import com.fukuemon.depwalk.javaanalyzer.protocol.MethodSymbol;
 import com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation;
 
+import com.github.javaparser.Range;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
@@ -72,9 +74,11 @@ import java.util.function.Supplier;
  */
 public final class CallGraphBuilder {
 
+    private final Path workspaceRoot;
     private final SourceLocations sourceLocations;
     private final AttributionResolver attributionResolver;
     private final GraphAccumulator accumulator;
+    private final ReachableOwners reachableOwners;
     private final MethodSymbolFactory methodSymbols;
     private final BytecodeRescue bytecodeRescue;
     private final UnresolvedCallClassifier unresolvedCallClassifier;
@@ -86,6 +90,7 @@ public final class CallGraphBuilder {
     private final CallSiteOutcomeLedger ledger;
     private final AnalysisGapLedger gapLedger;
     private final SourceMethodIndex sourceMethodIndex;
+    private final JavacCallIndex javacCallIndex;
     /** 現在処理中 CU の workspace 相対 path ({@link #process} が設定する)。 */
     private String currentPath;
     /**
@@ -120,11 +125,13 @@ public final class CallGraphBuilder {
             ProjectBytecodeMemberIndex bytecodeIndex,
             Set<String> reachableContextIds,
             EventListenerIndex eventListenerIndex,
-            CallablePassIndex callablePassIndex) {
+            CallablePassIndex callablePassIndex,
+            JavacCallIndex javacCallIndex) {
+        this.workspaceRoot = workspaceRoot;
         this.sourceLocations = new SourceLocations(workspaceRoot);
         this.attributionResolver = attributionResolver;
         this.accumulator = accumulator;
-        ReachableOwners reachableOwners = new ReachableOwners(declIndex, reachableContextIds);
+        this.reachableOwners = new ReachableOwners(declIndex, reachableContextIds);
         this.methodSymbols =
                 new MethodSymbolFactory(accumulator, sourceLocations, sourceMethodIndex, reachableOwners);
         this.bytecodeRescue =
@@ -132,6 +139,7 @@ public final class CallGraphBuilder {
         this.ledger = ledger;
         this.gapLedger = gapLedger;
         this.sourceMethodIndex = sourceMethodIndex;
+        this.javacCallIndex = javacCallIndex;
         this.unresolvedCallClassifier = new UnresolvedCallClassifier(bytecodeRescue);
         this.diagnostics = new UnresolvedDiagnostics(accumulator, sourceLocations);
         this.eventEdges = new EventEdgeEmitter(
@@ -376,6 +384,7 @@ public final class CallGraphBuilder {
     }
 
     private void processMethodCall(MethodCallExpr mce, WalkContext ctx) {
+        observeJavacSite(mce, CallSiteId.CallKind.METHOD_CALL);
         // event edge はこの call site の通常の終端への追加分: publishEvent 呼び出し自体は
         // 通常 external target として excluded 終端し、listener への edge は outcome
         // ledger の外で emit される。
@@ -403,6 +412,9 @@ public final class CallGraphBuilder {
             // resolve やシンボル構築に失敗した call は callable invocation 追跡の対象外
             // (CallableInvocationEdgeEmitter は解決済み宣言を前提とする)。
             ResolutionFailures.rethrowUnlessIsolable(e);
+            if (tryEmitFromJavac(mce, CallSiteId.CallKind.METHOD_CALL, ctx)) {
+                return;
+            }
             recordResolutionFailure(
                     mce, CallSiteId.CallKind.METHOD_CALL, ctx,
                     unresolvedCallClassifier.classifyMethodCall(
@@ -458,11 +470,15 @@ public final class CallGraphBuilder {
     }
 
     private void processObjectCreation(ObjectCreationExpr oce, WalkContext ctx) {
+        observeJavacSite(oce, CallSiteId.CallKind.OBJECT_CREATION);
         PreparedConstructorCall prepared;
         try {
             prepared = prepareConstructorCall(oce.resolve());
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
+            if (tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
+                return;
+            }
             recordResolutionFailure(
                     oce, CallSiteId.CallKind.OBJECT_CREATION, ctx,
                     unresolvedCallClassifier.classifyObjectCreation(oce, e instanceof StackOverflowError),
@@ -476,11 +492,15 @@ public final class CallGraphBuilder {
     }
 
     private void processExplicitConstructorInvocation(ExplicitConstructorInvocationStmt ecis, WalkContext ctx) {
+        observeJavacSite(ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION);
         PreparedConstructorCall prepared;
         try {
             prepared = prepareConstructorCall(ecis.resolve());
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
+            if (tryEmitFromJavac(ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx)) {
+                return;
+            }
             recordResolutionFailure(
                     ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx,
                     unresolvedCallClassifier.classifyExplicitConstructorInvocation(
@@ -713,6 +733,145 @@ public final class CallGraphBuilder {
                 Node callNode, CallSiteId.CallKind kind, WalkContext ctx, BytecodeRescue.Rescue rescue) {
             CallGraphBuilder.this.emitBytecodeOnlyCall(callNode, kind, ctx, rescue);
         }
+
+        @Override
+        public void observeJavacSite(Node callNode, CallSiteId.CallKind kind) {
+            CallGraphBuilder.this.observeJavacSite(callNode, kind);
+        }
+
+        @Override
+        public boolean tryEmitFromJavac(Node callNode, CallSiteId.CallKind kind, WalkContext ctx) {
+            return CallGraphBuilder.this.tryEmitFromJavac(callNode, kind, ctx);
+        }
+    }
+
+    private JavacCallIndex.SiteKey siteKeyOf(Node callNode, CallSiteId.CallKind kind) {
+        Range range = callNode.getRange().orElse(null);
+        if (range == null) {
+            return null;
+        }
+        return new JavacCallIndex.SiteKey(
+                currentPath,
+                range.begin.line,
+                range.begin.column,
+                range.end.line,
+                range.end.column,
+                kind);
+    }
+
+    private void observeJavacSite(Node callNode, CallSiteId.CallKind kind) {
+        if (!javacCallIndex.isAvailable()) {
+            return;
+        }
+        JavacCallIndex.SiteKey key = siteKeyOf(callNode, kind);
+        if (key != null) {
+            javacCallIndex.observeSite(key);
+        }
+    }
+
+    /**
+     * JavaParser が解決できなかった call site を、既存のバイトコード救済より先に javac 索引で解決する。
+     * 生成 member スタブは {@code project-bytecode} 契約で出力し、実ソース宣言は宣言位置経由で
+     * {@link SourceMethodIndex} へ結び付けて {@link BinaryNames} 規則の methodId を維持する。
+     */
+    private boolean tryEmitFromJavac(Node callNode, CallSiteId.CallKind kind, WalkContext ctx) {
+        if (!javacCallIndex.isAvailable()) {
+            return false;
+        }
+        JavacCallIndex.SiteKey key = siteKeyOf(callNode, kind);
+        if (key == null) {
+            return false;
+        }
+        JavacCallIndex.ResolvedCall resolved = javacCallIndex.find(key).orElse(null);
+        if (resolved == null) {
+            return false;
+        }
+        if (resolved.arrayConstructorReference()) {
+            commitExcludedExternal(callNode, kind, ctx);
+            return true;
+        }
+        if (resolved.generatedStub()) {
+            String nameToken = resolved.constructor() ? MethodIds.CONSTRUCTOR_TOKEN : resolved.methodName();
+            String symbolKind = resolved.constructor() ? "constructor" : "method";
+            SootUpTypeHierarchyIndex.MethodCandidate candidate = new SootUpTypeHierarchyIndex.MethodCandidate(
+                    resolved.declaringTypeBinaryName(),
+                    nameToken,
+                    resolved.erasedParameterTypes(),
+                    null,
+                    "static".equals(resolved.dispatch()));
+            emitBytecodeOnlyMember(callNode, kind, ctx, candidate, nameToken, symbolKind);
+            return true;
+        }
+
+        // 宣言位置で SourceMethodIndex にヒットすれば BinaryNames 規則の宣言型名を優先する。
+        MethodSymbol locatedSource = sourceMethodIndex.findByLocation(resolved.declarationLocation()).orElse(null);
+        String declaringBinaryName = locatedSource != null
+                ? declaringBinaryNameOf(locatedSource)
+                : resolved.declaringTypeBinaryName();
+        TypeSite declaringSite = javacTypeSite(declaringBinaryName, resolved.declaringSourceFile());
+
+        if (resolved.constructor()) {
+            AttributionResult attribution = attributionResolver.resolveConstructor(declaringSite);
+            if (attribution.isOmitted()) {
+                commitExcluded(callNode, kind, ctx, attribution);
+                return true;
+            }
+            MethodSymbol calleeSymbol = locatedSource != null
+                    ? locatedSource
+                    : methodSymbols.buildJavacConstructorSymbol(attribution, resolved);
+            Map<String, Object> edgeMetadata = kind == CallSiteId.CallKind.METHOD_REFERENCE
+                    ? CallEdgeMetadata.forMethodReference(null, ctx.viaLambda())
+                    : CallEdgeMetadata.forCall(null, ctx.viaLambda());
+            emitResolvedEdge(callNode, kind, ctx, calleeSymbol, edgeMetadata);
+            return true;
+        }
+
+        if (callNode instanceof MethodCallExpr mce) {
+            callableInvocations.emitForJavac(mce, ctx, resolved.functionalInterfaceSam());
+        }
+        TypeSite receiverSite = resolved.receiverBinaryName() != null
+                ? javacTypeSite(resolved.receiverBinaryName(), resolved.receiverSourceFile())
+                : null;
+        AttributionResult attribution = attributionResolver.resolveMethod(declaringSite, receiverSite);
+        if (attribution.isOmitted()) {
+            commitExcluded(callNode, kind, ctx, attribution);
+            return true;
+        }
+        MethodSymbol calleeSymbol = attribution.outcome() == AttributionResult.Outcome.SCOPE_INTERNAL && locatedSource != null
+                ? locatedSource
+                : methodSymbols.buildJavacMethodSymbol(attribution, resolved);
+        Map<String, Object> edgeMetadata = kind == CallSiteId.CallKind.METHOD_REFERENCE
+                ? CallEdgeMetadata.forMethodReference(resolved.dispatch(), ctx.viaLambda())
+                : CallEdgeMetadata.forCall(resolved.dispatch(), ctx.viaLambda());
+        SourceLocation callSite = emitResolvedEdge(callNode, kind, ctx, calleeSymbol, edgeMetadata);
+        dispatchCandidates.emit(
+                declaringBinaryName,
+                resolved.methodName(),
+                resolved.erasedParameterTypes(),
+                resolved.dispatch(),
+                receiverSite,
+                resolved.receiverTypeConstraints(),
+                callNode,
+                ctx,
+                callSite,
+                calleeSymbol.methodId());
+        return true;
+    }
+
+    private TypeSite javacTypeSite(String binaryName, Path sourceFile) {
+        if (sourceFile != null) {
+            return new TypeSite(binaryName, sourceFile);
+        }
+        Path resolvedFromIndex = reachableOwners.find(binaryName)
+                .map(loc -> workspaceRoot.resolve(loc.path()).normalize())
+                .orElse(null);
+        return new TypeSite(binaryName, resolvedFromIndex);
+    }
+
+    private static String declaringBinaryNameOf(MethodSymbol symbol) {
+        String signature = symbol.signature();
+        int hash = signature.indexOf('#');
+        return hash > 0 ? signature.substring(0, hash) : signature;
     }
 
     /**

@@ -74,6 +74,17 @@ final class MethodReferenceResolver {
         void emitBytecodeOnlyCall(
                 Node callNode, CallSiteId.CallKind kind, CallGraphBuilder.WalkContext ctx,
                 BytecodeRescue.Rescue rescue);
+
+        /** javac 索引に同じ位置・種別の call site があるかを観測し、位置不一致を数える。 */
+        void observeJavacSite(Node callNode, CallSiteId.CallKind kind);
+
+        /**
+         * JavaParser の解決が失敗した call site を、バイトコード救済より先に javac 索引で解決する。
+         *
+         * @return javac 索引で終端 (edge / 除外) を記録した場合は {@code true}。
+         *     利用不可・位置不一致・javac 未解決で既存救済へフォールバックするときは {@code false}
+         */
+        boolean tryEmitFromJavac(Node callNode, CallSiteId.CallKind kind, CallGraphBuilder.WalkContext ctx);
     }
 
     private final AttributionResolver attributionResolver;
@@ -109,6 +120,7 @@ final class MethodReferenceResolver {
      * 結果を edge、external の除外、diagnostic のどれかで記録する。
      */
     void process(MethodReferenceExpr mre, CallGraphBuilder.WalkContext ctx) {
+        recorder.observeJavacSite(mre, CallSiteId.CallKind.METHOD_REFERENCE);
         if (METHOD_REFERENCE_CONSTRUCTOR_IDENTIFIER.equals(mre.getIdentifier())) {
             processConstructorReference(mre, ctx);
             return;
@@ -134,6 +146,9 @@ final class MethodReferenceResolver {
             }
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
+            if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
+                return;
+            }
             recorder.recordResolutionFailure(
                     mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
                     unresolvedCallClassifier.classifyMethodReference(
@@ -181,16 +196,25 @@ final class MethodReferenceResolver {
         try {
             ResolvedType scopeType = mre.getScope().calculateResolvedType();
             if (!scopeType.isReferenceType()) {
+                if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
+                    return;
+                }
                 reportUnresolvedConstructorReferenceScope(mre, ctx, null);
                 return;
             }
             scopeDecl = scopeType.asReferenceType().getTypeDeclaration().orElse(null);
             if (scopeDecl == null) {
+                if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
+                    return;
+                }
                 reportUnresolvedConstructorReferenceScope(mre, ctx, null);
                 return;
             }
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
+                return;
+            }
             reportUnresolvedConstructorReferenceScope(mre, ctx, e);
             return;
         }
@@ -215,6 +239,9 @@ final class MethodReferenceResolver {
             }
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
+            if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
+                return;
+            }
             BytecodeRescue.Rescue rescue = bytecodeRescue.constructorReferenceRescue(
                     scopeDecl, () -> inferFunctionalInterfaceArity(mre), e instanceof StackOverflowError);
             if (rescue != null) {
@@ -227,6 +254,9 @@ final class MethodReferenceResolver {
             return;
         }
         if (resolvedCtor == null) {
+            if (recorder.tryEmitFromJavac(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx)) {
+                return;
+            }
             // Lombok などが生成した constructor は source の constructor の一覧に無いため、
             // source で決まらなくても bytecode の一意な constructor で決まることがある。
             BytecodeRescue.Rescue rescue =

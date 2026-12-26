@@ -1,6 +1,8 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.InjectedDeclarations;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.RelativePaths;
@@ -8,11 +10,17 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyInde
 import com.fukuemon.depwalk.javaanalyzer.analysis.spring.EntryPointIndex;
 import com.fukuemon.depwalk.javaanalyzer.protocol.MethodSymbol;
 import com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation;
+import com.github.javaparser.Position;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.CompactConstructorDeclaration;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
 
@@ -38,6 +46,7 @@ public final class SourceMethodIndex {
     private final Path workspaceRoot;
     private final EntryPointIndex entryPointIndex;
     private final Map<String, MethodSymbol> symbolsByMethodId = new LinkedHashMap<>();
+    private final Map<JavacCallIndex.DeclarationLocation, MethodSymbol> symbolsByLocation = new LinkedHashMap<>();
     private final Map<String, List<String>> annotationFqnsByMethodId = new LinkedHashMap<>();
     private final Map<String, String> anonymousMemberDispatches = new LinkedHashMap<>();
 
@@ -62,7 +71,15 @@ public final class SourceMethodIndex {
      * @param unit 索引化する compilation unit。呼び出し後に参照は保持しない
      */
     public void accept(CompilationUnit unit) {
+        String recordPath = unit.getStorage()
+                .map(storage -> RelativePaths.toRecordPath(
+                        workspaceRoot.relativize(storage.getPath().toAbsolutePath().normalize()).toString()))
+                .orElse(null);
+
         for (MethodDeclaration method : unit.findAll(MethodDeclaration.class)) {
+            if (InjectedDeclarations.isInjected(method)) {
+                continue;
+            }
             ResolvedMethodDeclaration resolved;
             List<String> parameterTypes;
             String methodId;
@@ -76,20 +93,23 @@ public final class SourceMethodIndex {
                 String signature = MethodIds.signature(declaringType, resolved.getName(), parameterTypes);
                 methodId = MethodIds.methodId(signature);
                 String qualifiedName = declaringType.replace('$', '.') + "." + resolved.getName();
-                SourceLocation sourceLocation = method.getBegin().flatMap(position -> unit.getStorage().map(storage -> {
-                    Path path = storage.getPath().toAbsolutePath().normalize();
-                    return SourceLocation.of(
-                            RelativePaths.toRecordPath(workspaceRoot.relativize(path).toString()),
-                            position.line);
-                })).orElse(null);
-                symbolsByMethodId.putIfAbsent(methodId, MethodSymbol.of(
+                Position begin = method.getBegin().orElse(null);
+                SourceLocation sourceLocation = begin != null && recordPath != null
+                        ? SourceLocation.of(recordPath, begin.line)
+                        : null;
+                MethodSymbol symbol = MethodSymbol.of(
                         methodId,
                         "java",
                         "method",
                         qualifiedName,
                         signature,
                         sourceLocation,
-                        null));
+                        null);
+                symbolsByMethodId.putIfAbsent(methodId, symbol);
+                if (begin != null && recordPath != null) {
+                    symbolsByLocation.putIfAbsent(
+                            new JavacCallIndex.DeclarationLocation(recordPath, begin.line, begin.column), symbol);
+                }
                 // アノテーション FQN はこの時点で解決する (この pass の後 AST は破棄される) が、
                 // entry point への対応付けは find() まで遅延する。合成アノテーションの宣言が
                 // 未 accept の file にありうるため。
@@ -106,6 +126,61 @@ public final class SourceMethodIndex {
             if (isAnonymousClassBodyParent(parent) && !hasRivalOverload(parent, resolved, parameterTypes)) {
                 anonymousMemberDispatches.putIfAbsent(methodId, resolved.isStatic() ? "static" : "virtual");
             }
+        }
+
+        for (ConstructorDeclaration ctor : unit.findAll(ConstructorDeclaration.class)) {
+            if (InjectedDeclarations.isInjected(ctor)) {
+                continue;
+            }
+            try {
+                ResolvedConstructorDeclaration resolved = ctor.resolve();
+                Node enclosingType = BinaryNames.enclosingClassOf(ctor).orElse(null);
+                String declaringType = enclosingType != null
+                        ? BinaryNames.forTypeLikeNode(enclosingType)
+                        : BinaryNames.forResolvedDeclaration(resolved.declaringType());
+                List<String> parameterTypes = new ArrayList<>();
+                for (int i = 0; i < resolved.getNumberOfParams(); i++) {
+                    parameterTypes.add(BinaryNames.erasureOf(resolved.getParam(i).getType()));
+                }
+                registerConstructorSymbol(ctor, declaringType, parameterTypes, recordPath);
+            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
+            }
+        }
+
+        for (CompactConstructorDeclaration ccd : unit.findAll(CompactConstructorDeclaration.class)) {
+            try {
+                Node enclosingType = BinaryNames.enclosingClassOf(ccd).orElse(null);
+                if (!(enclosingType instanceof RecordDeclaration rd)) {
+                    continue;
+                }
+                String declaringType = BinaryNames.forTypeLikeNode(rd);
+                List<String> parameterTypes = new ArrayList<>();
+                for (Parameter component : rd.getParameters()) {
+                    parameterTypes.add(BinaryNames.erasureOf(component.resolve().getType()));
+                }
+                registerConstructorSymbol(ccd, declaringType, parameterTypes, recordPath);
+            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
+            }
+        }
+    }
+
+    private void registerConstructorSymbol(
+            Node declarationNode, String declaringType, List<String> parameterTypes, String recordPath) {
+        String signature = MethodIds.signature(declaringType, MethodIds.CONSTRUCTOR_TOKEN, parameterTypes);
+        String methodId = MethodIds.methodId(signature);
+        String qualifiedName = declaringType.replace('$', '.') + "." + MethodIds.CONSTRUCTOR_TOKEN;
+        Position begin = declarationNode.getBegin().orElse(null);
+        SourceLocation sourceLocation = begin != null && recordPath != null
+                ? SourceLocation.of(recordPath, begin.line)
+                : null;
+        MethodSymbol symbol = MethodSymbol.of(
+                methodId, "java", "constructor", qualifiedName, signature, sourceLocation, null);
+        symbolsByMethodId.putIfAbsent(methodId, symbol);
+        if (begin != null && recordPath != null) {
+            symbolsByLocation.putIfAbsent(
+                    new JavacCallIndex.DeclarationLocation(recordPath, begin.line, begin.column), symbol);
         }
     }
 
@@ -169,25 +244,41 @@ public final class SourceMethodIndex {
      * scope 外または型解決に失敗して未索引の場合は空。
      */
     public Optional<MethodSymbol> find(SootUpTypeHierarchyIndex.MethodCandidate candidate) {
-        String signature = MethodIds.signature(
-                candidate.declaringType(),
-                candidate.methodName(),
-                candidate.parameterTypes());
-        String methodId = MethodIds.methodId(signature);
-        MethodSymbol symbol = symbolsByMethodId.get(methodId);
+        return findBySignature(candidate.declaringType(), candidate.methodName(), candidate.parameterTypes());
+    }
+
+    /**
+     * 宣言位置 (workspace 相対パス、開始行、開始列) に対応するソースシンボルを返す。
+     * javac 索引から実ソースの宣言へ結び付けるときに使い、{@code BinaryNames} 規則の methodId を保つ。
+     */
+    public Optional<MethodSymbol> findByLocation(JavacCallIndex.DeclarationLocation location) {
+        if (location == null) {
+            return Optional.empty();
+        }
+        return withEntryPoints(symbolsByLocation.get(location));
+    }
+
+    /** 宣言型・メソッド名 (constructor は {@code <init>})・erasure 引数型列に対応するソースシンボルを返す。 */
+    public Optional<MethodSymbol> findBySignature(
+            String declaringType, String methodName, List<String> parameterTypes) {
+        String signature = MethodIds.signature(declaringType, methodName, parameterTypes);
+        return withEntryPoints(symbolsByMethodId.get(MethodIds.methodId(signature)));
+    }
+
+    private Optional<MethodSymbol> withEntryPoints(MethodSymbol symbol) {
         if (symbol == null) {
             return Optional.empty();
         }
-        List<String> entryPoints = entryPointsFor(methodId);
+        List<String> entryPoints = entryPointsFor(symbol.methodId());
         if (!entryPoints.isEmpty()) {
-            symbol = MethodSymbol.of(
+            return Optional.of(MethodSymbol.of(
                     symbol.methodId(),
                     symbol.language(),
                     symbol.symbolKind(),
                     symbol.qualifiedName(),
                     symbol.signature(),
                     symbol.sourceLocation(),
-                    Map.of("entryPoint", entryPoints));
+                    Map.of("entryPoint", entryPoints)));
         }
         return Optional.of(symbol);
     }

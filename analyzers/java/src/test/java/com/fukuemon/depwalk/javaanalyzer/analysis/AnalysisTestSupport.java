@@ -3,6 +3,14 @@ package com.fukuemon.depwalk.javaanalyzer.analysis;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fukuemon.depwalk.javaanalyzer.Main;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisException;
+import com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory;
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
+import com.fukuemon.depwalk.javaanalyzer.analysis.pipeline.AnalysisRunner;
+import com.fukuemon.depwalk.javaanalyzer.io.ProtocolObjectMapper;
+import com.fukuemon.depwalk.javaanalyzer.io.RecordWriter;
+import com.fukuemon.depwalk.javaanalyzer.preflight.PreflightValidator;
+import com.fukuemon.depwalk.javaanalyzer.protocol.AnalysisRequest;
 
 import javax.tools.ToolProvider;
 import java.io.ByteArrayInputStream;
@@ -21,13 +29,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * analysis の test が共有する補助。{@code analysisRequest} を組み立てて {@link Main#run} を実行し、
  * stdout の JSONL を {@code Map} の record として返す。fixture の source を javac で compile する。
  */
-final class AnalysisTestSupport {
+public final class AnalysisTestSupport {
 
     private AnalysisTestSupport() {
     }
 
-    record Ran(int exitCode, List<Map<String, Object>> records, String stderr) {
-        List<Map<String, Object>> byType(String recordType) {
+    public record Ran(int exitCode, List<Map<String, Object>> records, String stderr) {
+        public List<Map<String, Object>> byType(String recordType) {
             return records.stream().filter(r -> recordType.equals(r.get("recordType"))).toList();
         }
     }
@@ -39,16 +47,60 @@ final class AnalysisTestSupport {
      * 読めなくなると bytecode 救済が例外なく静かに無効化されるため、既定値を runtime に
      * 合わせておくことで、その回帰を test が検出する。
      */
-    static final String FIXTURE_RELEASE = "25";
+    public static final String FIXTURE_RELEASE = "25";
 
     /** JSON の object を {@code Map<String, Object>} として読むための Jackson の型。 */
-    static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() { };
+    public static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() { };
 
-    static Ran run(Path workspaceRoot, Map<String, Object> metadata) throws Exception {
+    public static Ran run(Path workspaceRoot, Map<String, Object> metadata) throws Exception {
         return run(workspaceRoot, metadata, null, null, null, null);
     }
 
-    static Ran run(
+    public static Ran runWithJavacIndexBuilder(
+            Path workspaceRoot,
+            Map<String, Object> metadata,
+            JavacCallIndex.Builder javacIndexBuilder) throws Exception {
+        ObjectMapper mapper = ProtocolObjectMapper.create();
+        Path realWorkspace = workspaceRoot.toRealPath();
+        AnalysisRequest request = new AnalysisRequest(
+                "1",
+                "analysisRequest",
+                "test-request",
+                realWorkspace.toString(),
+                List.of("."),
+                "java",
+                null,
+                null,
+                null,
+                null,
+                metadata);
+        PreflightValidator.Validated validated = PreflightValidator.validate(request);
+        AnalysisContextFactory.Result contexts = AnalysisContextFactory.explicitContext(
+                realWorkspace, request.sourceRoots(), validated.classpath(), request.metadata());
+        ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        String stderrText = "";
+        int exitCode;
+        try (RecordWriter writer = new RecordWriter(stdout, mapper)) {
+            try {
+                AnalysisRunner.RunStats stats = AnalysisRunner.runWithJavacIndexBuilder(
+                        request, contexts, writer, validated.allowIncompleteAnalysis(), javacIndexBuilder);
+                stderrText = stats.callSiteSummary() + "\n";
+                exitCode = 0;
+            } catch (IncompleteAnalysisException e) {
+                writer.write(Main.incompleteAnalysisRecord(e));
+                exitCode = 1;
+            }
+        }
+        List<Map<String, Object>> records = new ArrayList<>();
+        for (String line : stdout.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                records.add(mapper.readValue(line, JSON_OBJECT));
+            }
+        }
+        return new Ran(exitCode, records, stderrText);
+    }
+
+    public static Ran run(
             Path workspaceRoot,
             Map<String, Object> metadata,
             List<String> include,
@@ -95,7 +147,7 @@ final class AnalysisTestSupport {
         return new Ran(exitCode, records, stderr.toString(StandardCharsets.UTF_8));
     }
 
-    static Map<String, Object> classpathMetadata(String... jars) {
+    public static Map<String, Object> classpathMetadata(String... jars) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("classpath", List.of(jars));
         metadata.put("javaLanguageLevel", List.of("25"));
@@ -103,7 +155,7 @@ final class AnalysisTestSupport {
     }
 
     /** compile 済み classes dir を classpath に載せた metadata ({@link #FIXTURE_RELEASE} 前提)。 */
-    static Map<String, Object> classesDirMetadata(Path classesDir) {
+    public static Map<String, Object> classesDirMetadata(Path classesDir) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("classpath", List.of(classesDir.toString()));
         metadata.put("javaLanguageLevel", List.of(FIXTURE_RELEASE));
@@ -115,7 +167,7 @@ final class AnalysisTestSupport {
      * {@code buildDir} は compile 用 source の置き場で、呼び出し側が意図の分かる
      * 名前を明示する (walk 対象の workspace と混ざらない場所にすること)。
      */
-    static void compileFixture(
+    public static void compileFixture(
             Path buildDir, Path classesDir, String release, List<Path> classpath, Map<String, String> sources)
             throws Exception {
         List<String> args = new ArrayList<>(List.of("--release", release, "-d", classesDir.toString()));
@@ -139,14 +191,14 @@ final class AnalysisTestSupport {
     }
 
     /** source を {@code root} 配下の相対 path へ書き込む (親 directory は作成する)。 */
-    static void writeSource(Path root, String relative, String source) throws Exception {
+    public static void writeSource(Path root, String relative, String source) throws Exception {
         Path file = root.resolve(relative);
         Files.createDirectories(file.getParent());
         Files.writeString(file, source);
     }
 
     /** record の {@code metadata} を返す。無ければ空の Map を返す。 */
-    static Map<String, Object> metadataOf(Map<String, Object> record) {
+    public static Map<String, Object> metadataOf(Map<String, Object> record) {
         Map<String, Object> metadata = field(record, "metadata");
         return metadata == null ? Map.of() : metadata;
     }
@@ -158,7 +210,7 @@ final class AnalysisTestSupport {
     // 値は Object として入っており、型引数の付いた型への cast は erasure のため実行時に検査できない。
     // 抑制はこのメソッドだけに置く。
     @SuppressWarnings("unchecked")
-    static <T> T field(Map<?, ?> record, String key) {
+    public static <T> T field(Map<?, ?> record, String key) {
         return (T) record.get(key);
     }
 }

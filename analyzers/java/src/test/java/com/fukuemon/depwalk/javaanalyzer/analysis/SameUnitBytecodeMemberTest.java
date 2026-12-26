@@ -1,5 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -272,10 +274,10 @@ class SameUnitBytecodeMemberTest {
     }
 
     @Test
-    @DisplayName("同名・同 arity が bytecode 上に複数ある member は注入せず、呼び出しは完全性 gate に残る")
-    void ambiguousOverloadIsNotInjectedAndStaysOnCompletenessGate() throws Exception {
-        // bytecode に同名・同 arity の member が複数あるときは注入しない。偽の edge を作らず、
-        // 呼び出しを未解決のまま完全性の検査に残す。
+    @DisplayName("同名・同 arity の生成 member overload があるとき、javac が引数型で正しい overload を選び project-bytecode 契約で出力する")
+    void ambiguousOverloadIsResolvedByJavacByArgumentType() throws Exception {
+        // JavaParser の AST 注入は同名・同 arity overload を注入しないが、
+        // javac のメモリ内スタブ注入は両 overload を注入して引数型で正しい呼び出し先を選ぶ。
         Path workspace = Files.createDirectories(temp.resolve("overload-workspace"));
         write(workspace, "com/example/Holder.java", """
                 package com.example;
@@ -298,13 +300,34 @@ class SameUnitBytecodeMemberTest {
 
         AnalysisTestSupport.Ran ran = run(workspace, classes);
 
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        String expectedCallee = "java:com.example.Holder#pick(java.lang.String)";
+        Map<String, Object> edge = ran.byType("callEdge").stream()
+                .filter(e -> expectedCallee.equals(e.get("calleeMethodId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("expected pick(String) edge: " + ran.byType("callEdge")));
+        assertEquals("project-bytecode-member", AnalysisTestSupport.metadataOf(edge).get("calleeOrigin"));
         assertTrue(ran.byType("callEdge").stream()
-                        .noneMatch(edge -> String.valueOf(edge.get("calleeMethodId")).contains("#pick(")),
-                () -> "ambiguous overload must not become an edge: " + ran.byType("callEdge"));
-        assertEquals(1, ran.exitCode(), ran.stderr());
-        assertTrue(ran.byType("error").stream()
+                        .noneMatch(e -> "java:com.example.Holder#pick(java.lang.Object)".equals(e.get("calleeMethodId"))),
+                () -> "must not bind to pick(Object): " + ran.byType("callEdge"));
+
+        Map<String, Object> node = nodeOf(ran, expectedCallee);
+        assertNull(node.get("sourceLocation"), node.toString());
+        Map<String, Object> nodeMeta = AnalysisTestSupport.metadataOf(node);
+        assertEquals("project-bytecode", nodeMeta.get("declarationOrigin"), nodeMeta.toString());
+        Map<String, Object> ownerLoc = AnalysisTestSupport.field(nodeMeta, "ownerSourceLocation");
+        assertNotNull(ownerLoc, nodeMeta.toString());
+        assertEquals("com/example/Holder.java", ownerLoc.get("path"), ownerLoc.toString());
+
+        // javac が利用できないときは既存の安全側フォールバックとして完全性 gate に残る。
+        AnalysisTestSupport.Ran fallback = AnalysisTestSupport.runWithJavacIndexBuilder(
+                workspace,
+                AnalysisTestSupport.classesDirMetadata(classes),
+                (ws, ctx, files, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
+        assertEquals(1, fallback.exitCode(), fallback.stderr());
+        assertTrue(fallback.byType("error").stream()
                         .anyMatch(error -> "JAVA_INCOMPLETE_ANALYSIS".equals(error.get("code"))),
-                () -> "unresolved ambiguous member must reach the gate: " + ran.byType("error"));
+                () -> "fallback without javac must still reach completeness gate: " + fallback.byType("error"));
     }
 
     private AnalysisTestSupport.Ran run(Path workspace, Path classes) throws Exception {

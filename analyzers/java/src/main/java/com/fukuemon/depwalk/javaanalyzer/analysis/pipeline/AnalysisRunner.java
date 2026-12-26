@@ -23,6 +23,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.context.ContextScope;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.ParsePreflight;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.SourceSetAnalysisContext;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.TypeSolverFactory;
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.RelativePaths;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
 import com.fukuemon.depwalk.javaanalyzer.preflight.AnalyzerFatalException;
@@ -135,7 +136,30 @@ public final class AnalysisRunner {
             AnalysisContextFactory.Result contextResult,
             RecordWriter writer,
             boolean allowIncompleteAnalysis) throws IOException, AnalyzerFatalException, IncompleteAnalysisException {
-        return run(request, contextResult, writer, allowIncompleteAnalysis, IncompleteAnalysisHints::diagnose);
+        return run(
+                request,
+                contextResult,
+                writer,
+                allowIncompleteAnalysis,
+                IncompleteAnalysisHints::diagnose,
+                JavacCallIndex::buildDefault);
+    }
+
+    /** テスト用に {@link JavacCallIndex.Builder} を差し替えて解析パイプラインを実行する。 */
+    public static RunStats runWithJavacIndexBuilder(
+            AnalysisRequest request,
+            AnalysisContextFactory.Result contextResult,
+            RecordWriter writer,
+            boolean allowIncompleteAnalysis,
+            JavacCallIndex.Builder javacIndexBuilder)
+            throws IOException, AnalyzerFatalException, IncompleteAnalysisException {
+        return run(
+                request,
+                contextResult,
+                writer,
+                allowIncompleteAnalysis,
+                IncompleteAnalysisHints::diagnose,
+                javacIndexBuilder);
     }
 
     static RunStats run(
@@ -144,6 +168,17 @@ public final class AnalysisRunner {
             RecordWriter writer,
             boolean allowIncompleteAnalysis,
             HintDiagnoser hintDiagnoser) throws IOException, AnalyzerFatalException, IncompleteAnalysisException {
+        return run(request, contextResult, writer, allowIncompleteAnalysis, hintDiagnoser, JavacCallIndex::buildDefault);
+    }
+
+    private static RunStats run(
+            AnalysisRequest request,
+            AnalysisContextFactory.Result contextResult,
+            RecordWriter writer,
+            boolean allowIncompleteAnalysis,
+            HintDiagnoser hintDiagnoser,
+            JavacCallIndex.Builder javacIndexBuilder)
+            throws IOException, AnalyzerFatalException, IncompleteAnalysisException {
         // source root は real path で保持されるため、record path / glob の基準も
         // real path の workspaceRoot に揃える (symlink を含む workspace 対策)。
         Path workspaceRoot;
@@ -188,6 +223,7 @@ public final class AnalysisRunner {
                 buildBytecodeIndexes(contexts, contextById, reachableDependencies, classesOutputOwners);
         Map<String, SootUpTypeHierarchyIndex> sootUpByContext = bytecodeIndexes.sootUpByContext();
         Map<String, ProjectBytecodeMemberIndex> bytecodeIndexByContext = bytecodeIndexes.bytecodeIndexByContext();
+        Map<String, List<Path>> projectOutputsByContext = bytecodeIndexes.projectOutputsByContext();
         Map<String, BytecodeMemberAstInjector> injectorByContext = new LinkedHashMap<>();
         Map<String, JavaParser> parserByContext = buildParsers(
                 contexts, contextById, reachableDependencies, bytecodeIndexByContext, injectorByContext);
@@ -201,6 +237,17 @@ public final class AnalysisRunner {
         for (Diagnostic warning : contextResult.warnings()) {
             writer.write(warning);
         }
+
+        // pre-flight 成功後に context ごとの javac 呼び出し索引を作る。
+        // 構築直後に JavacTask / CompilationUnitTree は解放され、軽量な位置→解決マップだけを保持する。
+        Map<String, JavacCallIndex> javacIndexByContext = buildJavacIndexes(
+                workspaceRoot,
+                contexts,
+                contextById,
+                reachableDependencies,
+                scope,
+                projectOutputsByContext,
+                javacIndexBuilder);
 
         LiftExcludePackages liftExcludePackages = LiftExcludePackages.fromMetadata(request.metadata());
         AttributionResolver attributionResolver = new AttributionResolver(scope.membership(), liftExcludePackages);
@@ -256,6 +303,19 @@ public final class AnalysisRunner {
         SpringDiIndex.Result springResult = springDiIndex.build();
 
         SpringDiagnosticEmitter.emit(springResult, workspaceRoot, accumulator);
+        for (Map.Entry<String, JavacCallIndex> entry : javacIndexByContext.entrySet()) {
+            JavacCallIndex javacIndex = entry.getValue();
+            if (!javacIndex.isAvailable()) {
+                // JAVA_SOOTUP_UNAVAILABLE と同じ advisory warning とし、omission は付けない。
+                accumulator.addDiagnostic(Diagnostic.of(
+                        JavaDiagnosticCode.JAVA_JAVAC_UNAVAILABLE.severity(),
+                        JavaDiagnosticCode.JAVA_JAVAC_UNAVAILABLE.code(),
+                        javacIndex.unavailableReason() + " (context " + entry.getKey() + ")",
+                        null,
+                        null,
+                        null));
+            }
+        }
         Map<String, CallGraphBuilder> builderByContext = new LinkedHashMap<>();
         for (SourceSetAnalysisContext context : contexts) {
             if (scope.filesByContext().get(context.id()).isEmpty()) {
@@ -277,7 +337,8 @@ public final class AnalysisRunner {
                     bytecodeIndexByContext.get(context.id()),
                     reachable,
                     eventListenerIndex,
-                    callablePassIndex));
+                    callablePassIndex,
+                    javacIndexByContext.get(context.id())));
         }
 
         boolean reachableMode = ANALYSIS_MODE_REACHABLE.equals(request.analysisMode()) && hasEntrypoints(request);
@@ -343,18 +404,22 @@ public final class AnalysisRunner {
         // 検出時点の diagnostic record と gap[...] 集計で確認できる。graph が部分的で
         // あることを隠さない。
 
+        long totalJavacMismatches = javacIndexByContext.values().stream()
+                .mapToLong(JavacCallIndex::mismatchCount)
+                .sum();
         return new RunStats(
                 analyzedFileCount,
                 accumulator.unresolvedCount(),
                 preflightMillis,
                 contextBuildMillis,
-                callSiteSummary(ledger, gapLedger));
+                callSiteSummary(ledger, gapLedger, totalJavacMismatches));
     }
 
     /** context 別 bytecode 索引の組 (いずれも key は context id)。 */
     private record BytecodeIndexes(
             Map<String, SootUpTypeHierarchyIndex> sootUpByContext,
-            Map<String, ProjectBytecodeMemberIndex> bytecodeIndexByContext) {
+            Map<String, ProjectBytecodeMemberIndex> bytecodeIndexByContext,
+            Map<String, List<Path>> projectOutputsByContext) {
     }
 
     /**
@@ -372,6 +437,7 @@ public final class AnalysisRunner {
             Map<Path, String> classesOutputOwners) {
         Map<String, SootUpTypeHierarchyIndex> sootUpByContext = new LinkedHashMap<>();
         Map<String, ProjectBytecodeMemberIndex> bytecodeIndexByContext = new LinkedHashMap<>();
+        Map<String, List<Path>> projectOutputsByContext = new LinkedHashMap<>();
         for (SourceSetAnalysisContext context : contexts) {
             // project 所有の classes output (自 context + 依存 project の output) を
             // external jar より先に登録し、同名 class は project bytecode を優先
@@ -406,11 +472,45 @@ public final class AnalysisRunner {
                 }
             }
             SootUpTypeHierarchyIndex index = SootUpTypeHierarchyIndex.fromClasspath(entries);
+            List<Path> outputList = List.copyOf(projectOutputs);
             sootUpByContext.put(context.id(), index);
             bytecodeIndexByContext.put(context.id(),
-                    new ProjectBytecodeMemberIndex(index, List.copyOf(projectOutputs)));
+                    new ProjectBytecodeMemberIndex(index, outputList));
+            projectOutputsByContext.put(context.id(), outputList);
         }
-        return new BytecodeIndexes(sootUpByContext, bytecodeIndexByContext);
+        return new BytecodeIndexes(sootUpByContext, bytecodeIndexByContext, projectOutputsByContext);
+    }
+
+    private static Map<String, JavacCallIndex> buildJavacIndexes(
+            Path workspaceRoot,
+            List<SourceSetAnalysisContext> contexts,
+            Map<String, SourceSetAnalysisContext> contextById,
+            Map<String, Set<String>> reachableDependencies,
+            ContextScope.Scope scope,
+            Map<String, List<Path>> projectOutputsByContext,
+            JavacCallIndex.Builder javacIndexBuilder) {
+        Map<String, JavacCallIndex> result = new LinkedHashMap<>();
+        for (SourceSetAnalysisContext context : contexts) {
+            List<Path> files = scope.filesByContext().get(context.id());
+            if (files.isEmpty()) {
+                continue;
+            }
+            List<Path> dependencySourceRoots = new ArrayList<>();
+            for (String dependencyId : reachableDependencies.get(context.id())) {
+                SourceSetAnalysisContext dependency = contextById.get(dependencyId);
+                if (dependency != null) {
+                    dependencySourceRoots.addAll(dependency.sourceRoots());
+                }
+            }
+            JavacCallIndex index = javacIndexBuilder.build(
+                    workspaceRoot,
+                    context,
+                    files,
+                    List.copyOf(dependencySourceRoots),
+                    projectOutputsByContext.getOrDefault(context.id(), List.of()));
+            result.put(context.id(), index);
+        }
+        return result;
     }
 
     /**
@@ -630,10 +730,16 @@ public final class AnalysisRunner {
         return found + " Pass --analyzer-meta allowIncompleteAnalysis=true to output a result with omissions.";
     }
 
-    /** call site の集計の後ろに、call site に属さない欠けの集計 ({@code gap[...]}) を続ける。 */
-    private static String callSiteSummary(CallSiteOutcomeLedger ledger, AnalysisGapLedger gapLedger) {
+    /** call site の集計の後ろに、call site に属さない欠け ({@code gap[...]}) と javac 位置不一致件数を続ける。 */
+    private static String callSiteSummary(
+            CallSiteOutcomeLedger ledger, AnalysisGapLedger gapLedger, long javacMismatchCount) {
+        StringBuilder summary = new StringBuilder(ledger.summary());
         String gapSummary = gapLedger.summary();
-        return gapSummary.isEmpty() ? ledger.summary() : ledger.summary() + " " + gapSummary;
+        if (!gapSummary.isEmpty()) {
+            summary.append(' ').append(gapSummary);
+        }
+        summary.append(" javacMismatch=").append(javacMismatchCount);
+        return summary.toString();
     }
 
     private static boolean hasEntrypoints(AnalysisRequest request) {
