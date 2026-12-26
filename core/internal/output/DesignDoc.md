@@ -58,12 +58,14 @@ CLI の層は、これを `--format` の許す値の検証と、エラーのメ�
 CLI の側に許す値をハードコードしてはならない。  
 formatter を registry へ登録するだけで、CLI へ自動で現れるようにする。
 
-`Write` は、`Input`（`graph.Graph`、`traversal.Result`、`traversal.Request`）を受け取り、次の順に処理する。  
-型の定義は `core/internal/output/types.go` にある。
+`Write` は、`Input`（`graph.Graph`、`traversal.Result`、`traversal.Request`、`Omissions`）を受け取り、次の順に処理する。  
+型の定義は `core/internal/output/types.go` と `core/internal/output/omission.go` にある。
 
 1. 未対応の形式なら、何も書き出さずに `error` を返す。
 2. `Input` から `View` を作る。symbol を解決し、要素を並べ替える。
 3. 形式に合う formatter を選び、`View` を描く。
+
+`--method` を指定しない実行で抜けの注意だけを出すために、`output.WriteOmissionNotice` も公開する。
 
 `View` は、すべての formatter が共有する中間の表現で、次を持つ。
 
@@ -73,13 +75,18 @@ formatter を registry へ登録するだけで、CLI へ自動で現れるよ�
   - `NodeView` は、ID、symbol、起点からの最短の距離（`MinDepth`）、opaque な metadata を持つ。
   - `EdgeView` は、ID、両端の ID、cycle の flag、呼び出しの箇所、opaque な metadata を持つ。
   - `CutoffView` は、edge の ID と両端、探索の方向の接続先（`TargetMethodID`）とその最短の距離、呼び出しの箇所を持つ。
+- 解析した対象の全体の抜け（`Omissions`）
+  - 各要素（`Omission`）は、抜けの種類（`Kind`）、`Message`、`RelatedMethodID`、`Location` を持つ。
+  - 選んだ method の周りではなく、解析した対象の全体の抜けをそのまま運ぶ。
 
 formatter と `View` の規則は次のとおり。
 
 - Formatter は `View` 以外に依存しない。
-  - Console と JSON のどの出力の項目も、`View`、`NodeView`、`EdgeView`、`CutoffView` の field からだけ得る。`traversal.Result` と `graph.Graph` へ直接触れない。
+  - Console と JSON のどの出力の項目も、`View`、`NodeView`、`EdgeView`、`CutoffView`、`Omission` の field からだけ得る。`traversal.Result` と `graph.Graph` へ直接触れない。
 - 決定性の規約は、`View` の構築に 1 つにまとめる。
-  - `Nodes`、`Edges`、`Cutoffs` を id の辞書順に固定し、同じ Result から常に同じバイト列を出す。
+  - `Nodes`、`Edges`、`Cutoffs` は id の辞書順に固定する。
+  - `Omissions` は `path`、`startLine`、`kind`（同じときは `startColumn`、`relatedMethodId`、`message`）の順に固定し、同じ入力から常に同じバイト列を出す。
+  - 位置を持たない `Omission` は先頭に並べる。
 - symbol（`QualifiedName`、`Signature`、`Source`、`CallSite`）は、Graph の読み取りの API から解決する。
   - 属性の定義は Graph の Design Doc が持つ。`NodeView` は、symbol の欠落（ID だけ。`startNotFound` のときの起点など）を許す。
 - `View` は、`Request` の `direction` と `start` を持って Formatter へ運ぶ。
@@ -165,15 +172,45 @@ com.example.UserService#findById(java.lang.Long)  [UserService.java:42]
       └─ com.example.UserService#findById(java.lang.Long)  (cycle)
 ```
 
+#### 抜けの注意
+
+解析した対象の全体に抜けが 1 件以上あるときは、tree の末尾に注意を出す。  
+`startNotFound` の文言と、`--method` を省いたときの件数の要約の末尾にも、同じ注意を出す。  
+抜けが 0 件のときは何も出さない。
+
+- 抜けがすべて `call` のときは「`N 件の呼び出しを解析できませんでした`」、`declaration` か `index` を含むときは「`N か所を解析できませんでした`」と表示する。
+- 位置を持つ最初の 1 件の `path:startLine` を次の行に出す。位置を持つ項目が 1 つもないときは、場所の行を出さない。
+- 抜けが 2 件以上で場所の行を出したときは、「`ほか M 件（全件は --format json）`」を続けて出す。`M` は総数から 1 を引いた数である。
+
+```text
+注意: プロジェクト全体で 5 件の呼び出しを解析できませんでした。この結果には抜けがあります。
+  src/main/java/com/example/A.java:12
+  ほか 4 件（全件は --format json）
+```
+
 ### JSON の出力
 
-フラットな graph（`nodes[]`、`edges[]`、`depthCutoffs[]`）として出し、tree にはしない。  
+フラットな graph（`nodes[]`、`edges[]`、`depthCutoffs[]`）と、解析した対象の全体の抜け（`omissions`）を出し、tree にはしない。  
 field の名前は、Analyzer Protocol の語を踏襲する。
 
 ```json
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "status": "ok",
+  "omissions": {
+    "total": 1,
+    "items": [
+      {
+        "kind": "call",
+        "message": "failed to resolve MethodCallExpr",
+        "relatedMethodId": "java:com.example.A#run()",
+        "sourceLocation": {
+          "path": "src/main/java/com/example/A.java",
+          "startLine": 12
+        }
+      }
+    ]
+  },
   "direction": "caller",
   "start": "<methodId>",
   "nodes": [
@@ -213,7 +250,11 @@ field の名前は、Analyzer Protocol の語を踏襲する。
 }
 ```
 
-- `status` は `ok` か `startNotFound`、`direction` は `caller` か `callee` である。
+- `status` は `ok` か `startNotFound`、`direction` は `caller` か `callee` である。抜けがあっても `status` は変えない。
+- `omissions` は、解析した対象の全体の抜けの件数（`total`）と明細の配列（`items`）を持つ。
+  - 抜けが 0 件でも `"total": 0` と空の配列 `[]` を出す。`omissions` のない古い出力と区別するためである。
+  - `items[]` の各要素は `kind` と `message` を必須にし、`relatedMethodId` と `sourceLocation` は欠けるときに省く。
+  - `items[]` の順序は、`View` が固定した `path`、`startLine`、`kind`（同じときは `startColumn`、`relatedMethodId`、`message`）の順とする。
 - `edges[].cycle` は `Result.Cycles`（同じ SCC の誘導 edge）に対応し、false でも省かない。
 - `nodes[].minDepth` は起点からの最短の距離である。定義は Traversal の Design Doc の `minDepth` にある。
 - `sourceLocation` と `callSite` は、欠けるときは field ごと省く。
@@ -345,6 +386,7 @@ sequenceDiagram
 
 - `core/internal/output/output.go`: `Write`
 - `core/internal/output/types.go`: `Format`、`Input`、`View`、`NodeView`、`EdgeView`、`CutoffView`
+- `core/internal/output/omission.go`: `Omission`、`WriteOmissionNotice`、抜けの並べ替えと Console の注意の描画
 - `core/internal/output/view.go`: `View` の構築（symbol の解決と並べ替え）
 - `core/internal/output/formatter.go`、`formatters.go`: formatter の interface、registry、`RegisteredFormats`
 - `core/internal/output/console.go`: Console の formatter
@@ -366,6 +408,7 @@ sequenceDiagram
   - `maxDepth=0`（`Edges` が空で `Cutoffs` が空でない）
   - `maxDepth=0` と起点の self-loop
   - `startNotFound`
+  - 抜けの注意と `omissions`（0 件、呼び出しのみ 1 件と複数件、宣言や索引を含む混合、位置なし、`startNotFound` との組み合わせ）
 - Console は次を確認する。
   - 3 要素の SCC で、すべての node が tree に現れること（`(cycle)` は back edge の先だけ）。
   - self-loop が `(既出)` でなく `(cycle)` になること。
