@@ -257,9 +257,10 @@ index は、generator に固有の annotation の名前に依存せず、compile
   - opaque な metadata が持つのは、reason、判明済みの target（宣言の名前）、例外のクラスの名前である。
   - total と reasonCounts には、この欠けも数える。
 - `silentOmission` は常に 0 でなければならない。
-- `JAVA_INCOMPLETE_ANALYSIS` の失敗後は、不足している入力（classes の有無、`.class` の数、どこにも無い import 先の package）を調べる。
+- `JAVA_INCOMPLETE_ANALYSIS` の失敗後は、不足している入力（classes の有無、`.class` の有無、どこにも無い import 先の package）を調べる。
   - 該当する項目があれば、不足した入力と次の操作の案内を `error.message` の末尾へ追加する。
-  - `code`、`details`、`metadata` は変えず、絶対パスを含めない。
+  - `code`、`details`、`metadata` は変えず、絶対パスや workspace 外のディレクトリ名を含めない。
+  - 案内の生成で例外が起きても、解析の失敗を `diagnostic` や `JAVA_INTERNAL_ERROR` へ変えず、元の `JAVA_INCOMPLETE_ANALYSIS` を案内なしで送出する。
 
 ### 未解決を許して結果を返す（opt-in）
 

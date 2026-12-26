@@ -15,7 +15,6 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.AnalysisGapLedger
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteOutcomeLedger;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteId;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisException;
-import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisHints;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ProjectBytecodeMemberIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.WorkspaceSourceDeclarationIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory;
@@ -299,12 +298,20 @@ public final class AnalysisRunner {
                     .filter(SourceSetAnalysisContext::sootUpUnavailable)
                     .count();
             IncompleteAnalysisException failure = incompleteAnalysis(primary, gaps, sootUpUnavailableContexts);
-            List<String> hints = IncompleteAnalysisHints.diagnose(
-                    workspaceRoot,
-                    contexts,
-                    scope,
-                    reachableDependencies,
-                    request.sourceRoots() == null);
+            List<String> hints;
+            try {
+                hints = IncompleteAnalysisHints.diagnose(
+                        workspaceRoot,
+                        contexts,
+                        scope,
+                        reachableDependencies,
+                        request.sourceRoots() == null);
+            } catch (RuntimeException ignored) {
+                // 失敗後の補助案内で例外が起きても、元の JAVA_INCOMPLETE_ANALYSIS（code、details、
+                // metadata）を JAVA_INTERNAL_ERROR へ置き換えない。解析の失敗を diagnostic へ降格する
+                // 処理ではなく、元の fatal を案内なしでそのまま送出する。
+                hints = List.of();
+            }
             throw failure.withHints(hints);
         }
         // allowIncompleteAnalysis=true: primary diagnostic が残っても
