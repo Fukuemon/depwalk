@@ -74,11 +74,24 @@ class DeclarationResolutionTest {
                 .count();
         assertTrue(unresolvedDeclCount >= 2,
                 "expected JAVA_UNRESOLVED_SYMBOL/warning diagnostics for the broken method and constructor: " + diagnostics);
-        // constructor の resolve の失敗は、field の初期化子の走査と constructor 自身の走査の 2 回起きる。
-        assertEquals(2, diagnostics.stream()
-                        .filter(d -> "failed to resolve constructor declaration: BadDecl".equals(d.get("message")))
+        // constructor の resolve の失敗は field の初期化子と constructor 自身の両方の走査で起きるが、
+        // 同じ宣言の diagnostic は重複を除いて 1 回だけ出す。初期化子の呼び出し自体は caller 未解決の call として出す。
+        assertEquals(1, diagnostics.stream()
+                        .filter(d -> "failed to resolve constructor declaration: BadDecl".equals(d.get("message"))
+                                && "declaration".equals(d.get("omission")))
                         .count(),
-                () -> "the constructor failure must be detected on both paths: " + diagnostics);
+                () -> "the unresolvable constructor declaration must be reported once: " + diagnostics);
+        assertEquals(1, diagnostics.stream()
+                        .filter(d -> "failed to resolve method declaration: broken".equals(d.get("message"))
+                                && "declaration".equals(d.get("omission")))
+                        .count(),
+                () -> "the unresolvable method declaration must be reported once: " + diagnostics);
+        assertEquals(1, diagnostics.stream()
+                        .filter(d -> "failed to resolve the caller of MethodCallExpr".equals(d.get("message"))
+                                && "call".equals(d.get("omission")))
+                        .count(),
+                () -> "the field initializer call with an unresolvable caller must be reported as a call omission: "
+                        + diagnostics);
         assertTrue(ran.stderr().contains("gap[JAVA_UNRESOLVED_SYMBOL:unresolved-declaration]=2"),
                 () -> "callSiteSummary must report the unresolvable declarations: " + ran.stderr());
 
