@@ -1,0 +1,3 @@
+{"schemaVersion":"1","recordType":"diagnostic","severity":"warning","code":"JAVA_UNRESOLVED_SYMBOL","message":"failed to resolve MethodCallExpr","sourceLocation":{"path":"src/main/java/com/example/App.java","startLine":10},"omission":"call"}
+{"schemaVersion":"1","recordType":"diagnostic","severity":"warning","code":"JAVA_UNRESOLVED_SYMBOL","message":"failed to resolve method declaration: run","omission":"declaration"}
+{"schemaVersion":"1","recordType":"diagnostic","severity":"warning","code":"JAVA_UNRESOLVED_SYMBOL","message":"failed to index Spring DI metadata","omission":"index"}

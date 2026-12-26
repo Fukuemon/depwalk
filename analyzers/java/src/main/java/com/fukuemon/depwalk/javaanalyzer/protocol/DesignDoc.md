@@ -304,3 +304,25 @@ call site に属さない欠けの `error.details` は、`metadata` に次の項
 - `target`: `unresolved-declaration` のときだけ、宣言の名前
 - `exceptionClass`: 例外のクラスの名前だけ。
   - message は含めない。
+
+#### diagnostic.omission を付ける条件
+
+`diagnostic.omission` は、完全性の gate の対象になる抜けの `diagnostic` にだけ付ける。
+
+- `call`: 呼び出し先の解決に失敗した call site、または呼び出し先は解決できたが呼び出し元の宣言を解決できず edge を出せない call site。呼び出し元の仮 ID は `relatedMethodId` に出さず、解決済みの呼び出し元が無ければ省く。
+- `declaration`: 解決に失敗した method か constructor の宣言。同じ宣言を field 初期化子ごとに解決し直しても、`diagnostic` は 1 回だけ出す。
+- `index`: Spring DI の索引で例外が起き、その file の索引を見送った場合。`message` には固定の文と例外のクラス名だけを含め、生の例外の message は含めない。
+
+次の `diagnostic` には `omission` を付けない。
+
+- Spring DI の注入点の候補が 0 件のときの `JAVA_UNRESOLVED_SYMBOL`（宣言型への edge が残るため、抜けに数えない）。
+- `JAVA_SOOTUP_UNAVAILABLE` や、そのほかの advisory な `diagnostic`（`JAVA_EVENT_UNRESOLVED`、`JAVA_CALLABLE_UNRESOLVED` など）。
+
+#### 解析が失敗したときの案内の文
+
+`JAVA_INCOMPLETE_ANALYSIS` で終了するときの `error.message` は、Java Analyzer が件数と次の操作を案内する英語の文を生成し、Core はそのまま標準エラー出力に表示する。  
+`allowIncompleteAnalysis` は Java Analyzer に固有の key のため、Core に文言を持たせない。
+
+- 件数は呼び出しの箇所の数とし、呼び出し元ごとに分かれる `error.details` の件数とは一致しないことがある。
+- 抜けが呼び出しだけのときは `failed to resolve <N> call(s).`、宣言か索引の欠けを含むときは `failed to analyze <N> location(s).` で始める。
+- 続けて `Pass --analyzer-meta allowIncompleteAnalysis=true to output a result with omissions.` を案内する。

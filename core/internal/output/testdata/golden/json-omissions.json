@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "1.1",
+  "status": "ok",
+  "omissions": {
+    "total": 3,
+    "items": [
+      {
+        "kind": "call",
+        "message": "c1",
+        "relatedMethodId": "java:A#run()",
+        "sourceLocation": { "path": "src/A.java", "startLine": 12 }
+      },
+      {
+        "kind": "call",
+        "message": "c2",
+        "sourceLocation": { "path": "src/B.java", "startLine": 3 }
+      },
+      {
+        "kind": "declaration",
+        "message": "d",
+        "sourceLocation": { "path": "src/B.java", "startLine": 3 }
+      }
+    ]
+  },
+  "direction": "callee",
+  "start": "method:a",
+  "nodes": [
+    {
+      "methodId": "method:a",
+      "qualifiedName": "A",
+      "signature": "A()",
+      "minDepth": 0
+    }
+  ],
+  "edges": [],
+  "depthCutoffs": []
+}

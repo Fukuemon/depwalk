@@ -39,6 +39,8 @@ import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -84,6 +86,11 @@ public final class CallGraphBuilder {
     private final AnalysisGapLedger gapLedger;
     /** 現在処理中 CU の workspace 相対 path ({@link #process} が設定する)。 */
     private String currentPath;
+    /**
+     * 抜けの diagnostic を出した宣言。同じ宣言は field 初期化子ごとに解決し直すため、
+     * 件数が重ならないように覚える。AST を保持しないよう、file ごとに空にする。
+     */
+    private final Set<Node> reportedDeclarations = Collections.newSetFromMap(new IdentityHashMap<>());
 
     /**
      * @param workspaceRoot source location を相対化する workspace root (絶対・正規化済み)
@@ -166,6 +173,7 @@ public final class CallGraphBuilder {
                 .map(storage -> sourceLocations.recordPathOf(storage.getPath().toAbsolutePath().normalize()))
                 .orElseThrow(() -> new IllegalStateException("compilation unit without storage path"));
         walk(cu, new WalkContext(null, List.of(), false));
+        reportedDeclarations.clear();
     }
 
     // 呼び出しの種類ごとに処理を分けた class が、walk の文脈をそのまま受け取るため package-private にする。
@@ -315,7 +323,9 @@ public final class CallGraphBuilder {
 
     /** 宣言の resolve の失敗を、warning の診断と、完全性 gate の対象になる ledger の欠けの両方に記録する。 */
     private void reportUnresolvedDeclaration(Node declNode, String declarationName, String message, Throwable failure) {
-        diagnostics.reportUnresolvedDeclaration(declNode, message);
+        if (reportedDeclarations.add(declNode)) {
+            diagnostics.reportUnresolvedDeclaration(declNode, message);
+        }
         gapLedger.recordUnresolvedDeclaration(
                 JavaDiagnosticCode.JAVA_UNRESOLVED_SYMBOL.code(), currentPath, declNode, declarationName, failure);
     }
@@ -501,7 +511,11 @@ public final class CallGraphBuilder {
     }
 
     private void commitEmitted(Node callNode, CallSiteId.CallKind kind, WalkContext ctx) {
-        for (String caller : ledgerCallers(callNode, ctx)) {
+        List<String> callers = ledgerCallers(callNode, ctx);
+        if (callers.stream().anyMatch(CallSiteInventory.CallerIdentities::isPlaceholder)) {
+            diagnostics.reportUnresolvedCaller(callNode);
+        }
+        for (String caller : callers) {
             if (CallSiteInventory.CallerIdentities.isPlaceholder(caller)) {
                 // caller 宣言が resolve できない site は edge を出力できないため、
                 // emitted でなく primary diagnostic として完全性 gate に残す。

@@ -166,6 +166,7 @@ discovery の開始と終了、使った Gradle の version、project と root �
 Gradle から来た自由な文は出力しない。
 
 Gradle の stdout と stderr は、Protocol と CLI の出力へ渡さずに捨てる。  
+Gradle の distribution を取得するときに Tooling API が JVM の標準出力と標準エラーへ直接書く進捗も、同様に捨てる。  
 例外は、raw の message、URL の query、credential、絶対 path をそのまま返さず、分類した code と sanitize した message と detail に変える。  
 非漏洩を保証する範囲は [operations.md の Secrets](../../../../../../../../../../context/operations.md#secrets) にある。
 
