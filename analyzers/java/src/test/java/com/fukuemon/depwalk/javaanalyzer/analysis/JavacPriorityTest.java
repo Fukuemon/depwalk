@@ -103,16 +103,16 @@ class JavacPriorityTest {
                 package com.example;
                 public class S {
                     static class Foo {
-                        Foo(String s) {}
-                        Foo(Integer i) {}
+                        Foo(String... s) {}
+                        Foo(Object a, Integer b) {}
                     }
                     void run() {
-                        java.util.function.Function<Integer, Foo> make = Foo::new;
+                        java.util.function.BiFunction<String, String, Foo> make = Foo::new;
                     }
                 }
                 """);
 
-        assertEquals(Set.of("java:com.example.S$Foo#<init>(java.lang.Integer)"),
+        assertEquals(Set.of("java:com.example.S$Foo#<init>(java.lang.String[])"),
                 callees(ran, "java:com.example.S#run()", "<init>"), () -> ran.records().toString());
     }
 
@@ -207,6 +207,32 @@ class JavacPriorityTest {
                                 .contains("java:com.example.S#target()"),
                         () -> ran.records().toString()),
                 () -> assertEquals(edges(unavailable), edges(ran)));
+    }
+
+    @Test
+    @DisplayName("内側のクラスから外側のクラスが継承した外部の method を呼ぶとき、外側のクラスに引き上げる")
+    void inheritedMethodCalledFromInnerClassIsLiftedToOuterClass(@TempDir Path temp) throws Exception {
+        Path apiJar = AnalysisTestSupport.buildJar(temp, "api", Map.of(
+                "api/Base.java", "package api; public class Base { public void touch() {} }"));
+        String source = """
+                package com.example;
+                public class Outer extends api.Base {
+                    class Inner {
+                        void run() { touch(); }
+                    }
+                }
+                """;
+        Path workspace = temp.resolve("workspace");
+        Path classes = temp.resolve("classes");
+        AnalysisTestSupport.writeSource(workspace, "com/example/Outer.java", source);
+        AnalysisTestSupport.compileFixture(
+                temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(apiJar),
+                Map.of("com/example/Outer.java", source));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(apiJar.toString(), classes.toString()));
+
+        assertEquals(Set.of("java:com.example.Outer#touch()"),
+                callees(ran, "java:com.example.Outer$Inner#run()", "touch"), () -> ran.records().toString());
     }
 
     @Test
