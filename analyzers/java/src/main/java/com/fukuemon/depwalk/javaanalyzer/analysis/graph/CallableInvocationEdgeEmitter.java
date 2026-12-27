@@ -101,6 +101,25 @@ final class CallableInvocationEdgeEmitter {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return;
         }
+        emitForSamInvocation(mce, ctx, receiver, thisQualifiedField);
+    }
+
+    /** javac 解決経路から SAM 判定結果を受け取って callable invocation edge を出力する。 */
+    void emitForJavac(MethodCallExpr mce, CallGraphBuilder.WalkContext ctx, boolean functionalInterfaceSam) {
+        if (!functionalInterfaceSam) {
+            return;
+        }
+        Expression scope = mce.getScope().orElse(null);
+        if (scope instanceof NameExpr nameScope) {
+            emitForSamInvocation(mce, ctx, nameScope, false);
+        } else if (scope instanceof FieldAccessExpr fieldScope
+                && fieldScope.getScope() instanceof ThisExpr) {
+            emitForSamInvocation(mce, ctx, null, true);
+        }
+    }
+
+    private void emitForSamInvocation(
+            MethodCallExpr mce, CallGraphBuilder.WalkContext ctx, NameExpr receiver, boolean thisQualifiedField) {
         List<CallablePassIndex.CallableTarget> callables;
         if (thisQualifiedField) {
             // `this.` 修飾は必ず field を指すので、追跡範囲外として空にする。

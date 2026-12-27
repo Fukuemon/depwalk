@@ -18,6 +18,9 @@ public enum JavaDiagnosticCode {
     /** SootUp が project bytecode を取得・索引化できず、JavaParser の宣言 edge のみで継続した。 */
     JAVA_SOOTUP_UNAVAILABLE("warning"),
 
+    /** javac (Compiler Tree API) が利用できず、既存の JavaParser と救済経路のみで継続した。 */
+    JAVA_JAVAC_UNAVAILABLE("warning"),
+
     /** Spring Data / MyBatis が実行時に実装を提供するため意図的に解決しない。 */
     JAVA_RUNTIME_PROVIDED("info"),
 

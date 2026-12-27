@@ -27,7 +27,7 @@ import java.util.Map;
  * {@link AnalysisContextFactory#discoveredContexts} で context を組み立て、{@link AnalysisRunner#run} を動かす。
  * model の取得 (Tooling API、daemon、provider の配布) は範囲の外で、実際の Gradle を使う E2E のテストが確かめる。
  */
-final class MultiContextAnalysisTestSupport {
+public final class MultiContextAnalysisTestSupport {
 
     private MultiContextAnalysisTestSupport() {
     }
@@ -43,7 +43,7 @@ final class MultiContextAnalysisTestSupport {
      * @param classesOutputDirectories 自 project の classes output
      * @param projectDependencyPaths compile classpath 上の project 依存 (例: {@code :lib})
      */
-    record Project(
+    public record Project(
             String projectPath,
             Path projectDirectory,
             List<Path> sourceDirectories,
@@ -132,7 +132,7 @@ final class MultiContextAnalysisTestSupport {
      * @param metadata request metadata (null 可。discovery 経路のため
      *     {@code javaLanguageLevel} / {@code javaPreview} は指定不可)
      */
-    static AnalysisTestSupport.Ran run(
+    public static AnalysisTestSupport.Ran run(
             Path workspaceRoot, List<Project> projects, Map<String, Object> metadata) throws Exception {
         AnalysisRequest request = new AnalysisRequest(
                 "1",

@@ -1,0 +1,85 @@
+# Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する
+
+## Context
+
+JavaParser の SymbolSolver だけでは解決できない呼び出しが公開されている Java プロジェクトに残る。  
+型伝播の救済層（`GenericChainTypes` と `BytecodeRescue`）では、書き方ごとに規則を増やし続ける必要がある。  
+また、Lombok などが生成する member に同じ名前・同じ引数数の overload があるケースや、enum の定数の本体・可変長引数・三項演算子内の method reference と lambda などで解決の限界がある。
+
+Java Analyzer は JDK 上で動作するため、外部の jar を増やさずに標準の `jdk.compiler`（`com.sun.source`、`javax.tools`、`javax.lang.model`）を利用できる。
+
+## Decision
+
+JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持したまま、呼び出し先の特定に javac の Compiler Tree API を追加して併用する。
+
+- **併用と解決の順序**: JavaParser の AST 走査と symbol 解決を継続し、JavaParser が呼び出しを解決できないときに既存のバイトコード救済より先に javac の呼び出し先索引を引く。
+- **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
+  - `ArchitectureTest`（ArchUnit）で隔離を機械的にチェックする。
+- **対象コード非実行の境界**: javac は常に `-proc:none` と空ディレクトリの `-processorpath` で起動し、annotation processor と javac plugin を実行しない。
+  - `ForwardingJavaFileManager` の `getClassLoader` でも対象 classpath のクラスローダーを返さず、生成 member スタブ化時の parse でも同じ制約を適用する。
+  - 言語レベルは解析 context の設定から `--release` 相当へ写像する。
+- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` から読む。
+  - `.class` から宣言を組み立て、メモリ上の `JavaFileObject` に差し込んで javac に渡す。
+  - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
+  - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ローカルの型（ローカルクラス、ローカルの record と enum、それらの member の型）のうち明示の constructor を持つ型を記録の対象にする。
+    - `.class` の constructor の数がソースの側の constructor の数より多い場合に記録し、その型の constructor の呼び出しを引数の数によらず javac の索引で不採用にする。
+    - `.class` の側は synthetic の constructor を数えない。ソースの側は javac がソースから作る constructor（record の canonical constructor など）も数える。
+    - 引数の数ではなく constructor の数を比べるのは、ローカルクラスの constructor が捕捉した値の引数を `.class` に持ち、引数の数がソースとずれるため。
+    - 明示の constructor を持たない型には、この記録をしない。
+  - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
+  - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるときは、`.class` 側をスタブにしない。interface や annotation 型を含め、`analyze()` 後の erasure 型の比較で古い `.class` や単純名一致の別型置換を検出し、その呼び出しを不採用にして診断へ残す。
+  - 元ソースの行・列とスタブ境界を保ち、外部 jar からはスタブを注入しない。
+- **不採用の単位**: 欠落か ERROR がある文は、文の全体で javac の結果を使わない。型の推論は 1 つの文の中で式から式へ伝わるためである。
+  - 文の単位は、メソッドと初期化子の block の直下の文と、型の直下の field と enum の定数である。`if` や `while` の本体、block の lambda、匿名クラスの中身は、外側の文に含む。
+  - 欠落か ERROR は、ERROR の範囲、欠けた型と継承元、不採用にした呼び出し、信用しない変数の使用、書けない field である。
+  - 不採用の文で型を推論した変数（`var`、型を省いた lambda の引数、パターンの変数）は、後の文でも信用しない。
+  - checked 例外の未処理は根拠から外す。抽象メソッドの未実装は、該当クラスと下位型上の未実装抽象メソッド名と同じ呼び出しを不採用にする。
+  - 継承元が欠けたクラスは、クラスの全体を不採用にせず、欠落に当たった文だけを不採用にする。
+- **`.class` が無いソースの型**: `.class` が無い型は、annotation で生成されるはずのメンバーが分からないため、選んだメンバーより適したものがあるかを判定できない。ソースのある型だけを対象にし、外部 jar と JDK の型は対象外にする。
+  - 継承したメソッドか field を選んだとき、受け手の型と、その supertype（class と interface）のうち宣言元の supertype でない型のどれかに `.class` が無い場合は採用しない。受け手が型変数か交差型のときは全ての上限の型を対象にし、生成した入れ子の型が途中にあってもその先の型を調べる。
+  - 無修飾の呼び出しで、選んだクラスより内側の囲んでいるクラスか、その supertype に `.class` が無い場合は採用しない。static import で選んだときは、全ての囲んでいるクラスを調べる。
+  - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
+  - static import した型にも、同じ規則を使う。
+  - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
+  - field を使う式が当たったときは、呼び出しと同じく、文の全体を不採用にする。
+- **古い `.class` の記録を調べる範囲**: 受け手が型変数か交差型のときは、全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型の記録も調べる。static import した field を使う式は、import した型の書けない field も調べる。
+- **宣言位置による結び付けと帰属規則の維持**: 呼び出し先が実ソースにあるときは宣言位置で `SourceMethodIndex` と結び付け、`methodId` は `BinaryNames` の規則を維持する。
+  - 外部の型を継承する匿名クラスの constructor は親型の constructor を `AttributionResolver` へ通し、edge を出さない規則を維持する。
+- **フォールバックと観測性**: javac が使えない環境（JRE、非対応の言語レベル、実行時の例外）では fatal にせず、`JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して既存の解決で継続する。
+  - `OutOfMemoryError` が実行時の例外に包まれて返った場合は、ラップを外して再送出し Core の heap 不足案内へ届ける。
+  - 位置が一致しない call site は既存の解決へフォールバックし、stderr の `callSites=` 行に不一致件数（利用不可時は `unavailable`）を出力する。
+- **SootUp の範囲**: SootUp は型階層と実装候補の索引のまま変えない。
+
+## Considered Options
+
+| 選択肢                                                   | 強み                                                                                      | 弱み                                                                                   |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| **採用:** JavaParser を残して javac の呼び出し索引を足す | 依存 jar が増えない。Spring 解析と完全性 gate を維持しながら、JavaParser の未解決を補える | ソースを 2 回読む。JRE では javac が使えないためフォールバックが要る                   |
+| JavaParser の救済層を書き方ごとに広げ続ける              | 構成を変えずに済む                                                                        | 構文や型推論の組み合わせごとに規則が増え続け、保守コストが高い                         |
+| javac の不採用を式の形ごとに伝える                       | 不採用にする呼び出しが少ない                                                              | 推論が伝わる形を列挙しきれず、誤った線が残る                                           |
+| Eclipse JDT Core を追加する                              | 解決精度は javac と同等                                                                   | 同梱する jar が大幅に増え、実行中 JDK とは別の release 向け API 切り替えに手間がかかる |
+| 解析全体を javac へ全面的に置き換える                    | ソースの読み取りが 1 回で済む                                                             | Spring 解析・呼び出し台帳・帰属規則の大規模な書き直しになり、後退リスクが大きい        |
+| バイトコード解析を主にする                               | コンパイル済みの呼び出し先が正確                                                          | コンパイル済みの `.class` が必須になり、同一行の複数呼び出しを列まで区別できない       |
+
+## Consequences
+
+### Positive
+
+- 外部の依存を増やさずに、JavaParser が解決できない合法 Java の呼び出しと生成 member の overload を正確に解決できる。
+- `analysis/javac` へ隔離して軽量な索引だけを残すため、既存の Spring 解析・SootUp 候補統合・Protocol 契約を変えずに段階導入できる。
+- javac が使えない環境でも warning を出して既存の解決で継続できる。
+
+### Negative
+
+- 解析 context ごとに javac を実行するため、解析時間と一時的なメモリ使用量が増える。
+  - 索引の構築直後に `JavacTask` と構文木を解放してピークメモリを抑える。
+- JavaParser と javac の 2 つの構文木の間で呼び出し位置の正規化を揃え続ける必要がある。
+  - 位置の不一致件数を `callSites=` 行に記録して回帰を検知する。
+- 欠落か ERROR がある文では、javac が正しく解決できた呼び出しも既存の解決に戻り、診断が増える。
+- `.class` が無いソースの型を通る継承メンバーと、`.class` が無く明示の constructor を持つ型の constructor は、javac で解決しない。コンパイルしていないプロジェクトでは、JavaParser が解決できないこれらの呼び出しが診断に残り、strict の終了コードは 1 になる。
+- 上の 2 つの不採用は javac の索引にだけ適用する。JavaParser か既存のバイトコード救済が解決する呼び出し（lambda の中でない単純な呼び出しなど）は、生成される overload が分からなくても、継承元のメソッドへの線を出す。
+- 次の形では、既存の解決と同じ線、または生成されるメンバーを反映しない線が残る。
+  - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
+  - 宣言元より上の superclass と interface に `.class` が無い形は調べない。
+  - 無修飾の field は、継承した field だけを調べる。内側のクラスに `.class` が無く、生成される field が外側のクラスの field を隠す形は調べない。
+  - 古い `.class` がある交差型の受け手の `z.f(...)` は、javac 索引で不採用にしても、既存のバイトコード救済が誤った線を出す。

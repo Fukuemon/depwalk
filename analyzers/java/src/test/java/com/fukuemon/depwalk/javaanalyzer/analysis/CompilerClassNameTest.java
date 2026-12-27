@@ -84,30 +84,22 @@ class CompilerClassNameTest {
     }
 
     @Test
-    @DisplayName("compile 済みのクラスが無いとき、定数の本体の中の解決できない呼び出しは除外せず、抜けとして記録する")
-    void callInsideConstantBodyWithoutClassesIsNotSilentlyExcluded(@TempDir Path workspace) throws Exception {
+    @DisplayName("compile 済みのクラスが無いときも、定数の本体の中の合法呼び出しは javac 索引でソース宣言の edge になる")
+    void callInsideConstantBodyWithoutClassesResolvesViaJavac(@TempDir Path workspace) throws Exception {
         AnalysisTestSupport.writeSource(workspace, "com/example/Operation.java", OPERATION);
 
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classpathMetadata());
 
-        assertTrue(ran.exitCode() != 0, ran.records().toString());
-        Map<String, Object> error = ran.byType("error").stream()
-                .filter(rec -> "JAVA_INCOMPLETE_ANALYSIS".equals(rec.get("code")))
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("JAVA_INCOMPLETE_ANALYSIS not found: " + ran.records()));
-        List<Map<String, Object>> details = AnalysisTestSupport.field(error, "details");
-        assertTrue(details != null && details.stream().anyMatch(detail -> {
-                    Map<String, Object> meta = AnalysisTestSupport.metadataOf(detail);
-                    return "twice".equals(meta.get("target"))
-                            && "unresolved-method-call".equals(meta.get("reason"));
-                }),
-                () -> "expected unresolved-method-call for twice in details: " + details);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertEdge(ran, "java:com.example.Operation$1#apply(int)", "java:com.example.Operation$1#twice(int)");
+        Map<String, Object> callee = node(ran, "java:com.example.Operation$1#twice(int)");
+        assertTrue(callee.get("sourceLocation") != null, callee.toString());
     }
 
     @Test
-    @DisplayName("定数の本体の同じ名前と引数の数の overload は、呼び出し先を選ばず抜けとして記録する")
-    void overloadsInConstantBodyAreNotGuessed(@TempDir Path workspace, @TempDir Path build, @TempDir Path classes)
-            throws Exception {
+    @DisplayName("定数の本体に同じ名前と引数の数の overload があるとき、javac が引数型で正しい overload を選ぶ")
+    void overloadsInConstantBodyResolveToMatchingOverloadViaJavac(
+            @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         AnalysisTestSupport.Ran ran = runIncomplete(workspace, build, classes, """
                 package com.example;
                 public enum Operation {
@@ -122,13 +114,16 @@ class CompilerClassNameTest {
                 }
                 """);
 
-        assertNoEdgeFrom(ran, "java:com.example.Operation$1#run()");
-        assertGapAtLine(ran, "java:com.example.Operation$1#run()", 5);
+        assertEdge(ran, "java:com.example.Operation$1#run()", "java:com.example.Operation$1#f(java.lang.String)");
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        "java:com.example.Operation$1#f(int)".equals(edge.get("calleeMethodId"))),
+                () -> ran.byType("callEdge").toString());
+        assertTrue(ran.byType("diagnostic").isEmpty(), () -> ran.byType("diagnostic").toString());
     }
 
     @Test
-    @DisplayName("定数の本体に可変長引数の競合 overload があるときは、呼び出し先を選ばず抜けとして記録する")
-    void variadicOverloadInConstantBodyIsNotGuessed(
+    @DisplayName("定数の本体に可変長引数の overload があるとき、javac が引数型で正しい可変長 overload を選ぶ")
+    void variadicOverloadInConstantBodyResolvesToMatchingOverloadViaJavac(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         AnalysisTestSupport.Ran ran = runIncomplete(workspace, build, classes, """
                 package com.example;
@@ -144,8 +139,12 @@ class CompilerClassNameTest {
                 }
                 """);
 
-        assertNoEdgeFrom(ran, "java:com.example.Operation$1#run()");
-        assertGapAtLine(ran, "java:com.example.Operation$1#run()", 5);
+        assertEdge(ran, "java:com.example.Operation$1#run()",
+                "java:com.example.Operation$1#f(java.lang.String,java.lang.String[])");
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        "java:com.example.Operation$1#f(int)".equals(edge.get("calleeMethodId"))),
+                () -> ran.byType("callEdge").toString());
+        assertTrue(ran.byType("diagnostic").isEmpty(), () -> ran.byType("diagnostic").toString());
     }
 
     @Test
@@ -232,8 +231,8 @@ class CompilerClassNameTest {
     }
 
     @Test
-    @DisplayName("定数の本体の候補が 1 つに決まらないメソッドの戻り値で、後続の呼び出し先を復元しない")
-    void ambiguousMethodReturnTypeInConstantBodyIsNotUsedForChainRecovery(
+    @DisplayName("定数の本体の overload メソッドの戻り値チェーンは、javac が正しい overload と後続の呼び出し先へ解決する")
+    void overloadMethodReturnTypeInConstantBodyResolvesChainViaJavac(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String source = """
                 package com.example;
@@ -257,26 +256,17 @@ class CompilerClassNameTest {
         AnalysisTestSupport.Ran ran =
                 AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
 
-        assertTrue(ran.exitCode() != 0, ran.records().toString());
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.E$1#f(java.lang.String,java.lang.String[])");
+        assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.R#hit()");
         assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
                         "java:com.example.W#hit()".equals(edge.get("calleeMethodId"))),
                 () -> ran.byType("callEdge").toString());
-        Map<String, Object> error = ran.byType("error").stream()
-                .filter(rec -> "JAVA_INCOMPLETE_ANALYSIS".equals(rec.get("code")))
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("JAVA_INCOMPLETE_ANALYSIS not found: " + ran.records()));
-        List<Map<String, Object>> details = AnalysisTestSupport.field(error, "details");
-        assertTrue(details != null && details.stream().anyMatch(detail -> {
-                    Map<String, Object> meta = AnalysisTestSupport.metadataOf(detail);
-                    return "hit".equals(meta.get("target"))
-                            && "unresolved-method-call".equals(meta.get("reason"));
-                }),
-                () -> "expected unresolved-method-call for hit in details: " + details);
     }
 
     @Test
-    @DisplayName("定数の本体の競合メソッドが外部型を返しても、後続の呼び出しを external として除外しない")
-    void ambiguousMethodReturningExternalTypeDoesNotExcludeChainedCall(
+    @DisplayName("定数の本体の別 overload が外部型を返しても、javac が正しい overload を選び後続の呼び出しを解決する")
+    void overloadReturningExternalTypeDoesNotPreventResolvingChainedCallViaJavac(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String source = """
                 package com.example;
@@ -296,17 +286,18 @@ class CompilerClassNameTest {
         AnalysisTestSupport.compileFixture(
                 build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
                 Map.of("com/example/E.java", source));
-        AnalysisTestSupport.Ran ran = analyzeAllowingGaps(workspace, classes);
+        AnalysisTestSupport.Ran ran =
+                AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
 
-        assertEquals(2, ran.byType("diagnostic").stream()
-                .filter(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
-                        && "java:com.example.E$1#run()".equals(d.get("relatedMethodId")))
-                .count(), () -> ran.records().toString());
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.E$1#f(java.lang.String,java.lang.String[])");
+        assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.R#hit()");
+        assertTrue(ran.byType("diagnostic").isEmpty(), () -> ran.byType("diagnostic").toString());
     }
 
     @Test
-    @DisplayName("定数の本体の this による呼び出しは、競合する enum のメソッドへ結び付けない")
-    void explicitThisCallInConstantBodyDoesNotBindToEnumOverload(
+    @DisplayName("定数の本体の this による呼び出しは、競合する enum のメソッドではなく定数本体のメソッドへ解決する")
+    void explicitThisCallInConstantBodyResolvesToConstantBodyOverloadViaJavac(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String source = """
                 package com.example;
@@ -330,16 +321,15 @@ class CompilerClassNameTest {
         AnalysisTestSupport.compileFixture(
                 build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
                 Map.of("com/example/E.java", source));
-        AnalysisTestSupport.Ran ran = analyzeAllowingGaps(workspace, classes);
+        AnalysisTestSupport.Ran ran =
+                AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
 
-        // this.f("x") (5行目) と (this).f("x") (6行目) は E#f(int) へ結び付かず抜けになる。
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
                         "java:com.example.E$1#run()".equals(edge.get("callerMethodId"))
                                 && "java:com.example.E#f(int)".equals(edge.get("calleeMethodId"))),
                 () -> ran.byType("callEdge").toString());
-        assertGapAtLine(ran, "java:com.example.E$1#run()", 5);
-        assertGapAtLine(ran, "java:com.example.E$1#run()", 6);
-        // E.this.f(1) は enum E への呼び出しのまま残る。
+        assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.E$1#f(java.lang.String)");
         assertEdge(ran, "java:com.example.E$Inner#go()", "java:com.example.E#f(int)");
     }
 

@@ -1,5 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -141,14 +143,31 @@ class ChainTypePropagationTest {
                                 && "java:com.example.GroupingUseCase#run(java.util.List)"
                                         .equals(edge.get("callerMethodId"))),
                 () -> "key extractor must still be rescued: " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                        String.valueOf(edge.get("calleeMethodId")).startsWith("java:com.example.Item#getCode")),
+                () -> "downstream-dependent value type must not be derived: " + ran.byType("callEdge"));
         assertTrue(ran.byType("diagnostic").stream().anyMatch(diagnostic ->
                         "JAVA_UNRESOLVED_SYMBOL".equals(diagnostic.get("code"))
                                 && "java:com.example.GroupingUseCase#run(java.util.List)"
                                         .equals(diagnostic.get("relatedMethodId"))),
-                () -> "count.getCode() must surface as an unresolved diagnostic: " + ran.byType("diagnostic"));
-        assertTrue(ran.byType("callEdge").stream().noneMatch(edge ->
+                () -> "invalid downstream call must still surface unresolved diagnostics with javac: "
+                        + ran.byType("diagnostic"));
+
+        // javac が使えず型伝播救済層へフォールバックするときも、誤った要素型への edge を作らず診断を残す。
+        AnalysisTestSupport.Ran fallback = AnalysisTestSupport.runWithJavacIndexBuilder(
+                workspace,
+                metadata,
+                (ws, ctx, files, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
+        assertEquals(0, fallback.exitCode(), fallback.stderr());
+        assertTrue(fallback.byType("diagnostic").stream().anyMatch(diagnostic ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(diagnostic.get("code"))
+                                && "java:com.example.GroupingUseCase#run(java.util.List)"
+                                        .equals(diagnostic.get("relatedMethodId"))),
+                () -> "fallback without javac must surface unresolved diagnostics: " + fallback.byType("diagnostic"));
+        assertTrue(fallback.byType("callEdge").stream().noneMatch(edge ->
                         String.valueOf(edge.get("calleeMethodId")).startsWith("java:com.example.Item#getCode")),
-                () -> "downstream-dependent value type must not be derived: " + ran.byType("callEdge"));
+                () -> "downstream-dependent value type must not be derived without javac: "
+                        + fallback.byType("callEdge"));
     }
 
     private void compile(String buildDirName, Path classesDir, Map<String, String> sources) throws Exception {

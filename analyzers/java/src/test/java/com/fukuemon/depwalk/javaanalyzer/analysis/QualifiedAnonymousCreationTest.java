@@ -1,5 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,8 +31,8 @@ class QualifiedAnonymousCreationTest {
             """;
 
     @Test
-    @DisplayName("修飾付き new の匿名クラス生成を通常モードで解析するとき、StackOverflowError で落ちず JAVA_INCOMPLETE_ANALYSIS に未解決の呼び出しが載る")
-    void qualifiedAnonymousCreationReportsIncompleteAnalysisInsteadOfCrashing(
+    @DisplayName("修飾付き new の匿名クラス生成を通常モードで解析するとき、javac 利用時は親コンストラクタまで解決し、javac 不可時は StackOverflowError を隔離して JAVA_INCOMPLETE_ANALYSIS に載せる")
+    void qualifiedAnonymousCreationResolvesWithJavacAndIsolatesStackOverflowWhenJavacUnavailable(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         AnalysisTestSupport.writeSource(workspace, "example/Outer.java", QUALIFIED_ANONYMOUS);
         AnalysisTestSupport.compileFixture(
@@ -39,10 +41,17 @@ class QualifiedAnonymousCreationTest {
 
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
                 workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$Inner#<init>()".equals(e.get("calleeMethodId"))),
+                () -> "expected Outer#run() -> Outer$Inner#<init>(): " + ran.byType("callEdge"));
 
-        assertEquals(1, ran.exitCode(), () -> ran.stderr() + ran.records());
-        List<Map<String, Object>> errors = ran.byType("error");
-        assertEquals(1, errors.size(), () -> "expected fatal error record: " + ran.records());
+        AnalysisTestSupport.Ran withoutJavac = runWithoutJavac(
+                workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(1, withoutJavac.exitCode(), () -> withoutJavac.stderr() + withoutJavac.records());
+        List<Map<String, Object>> errors = withoutJavac.byType("error");
+        assertEquals(1, errors.size(), () -> "expected fatal error record: " + withoutJavac.records());
         assertEquals("JAVA_INCOMPLETE_ANALYSIS", errors.get(0).get("code"),
                 () -> "must not fail with JAVA_INTERNAL_ERROR: " + errors);
         List<Map<String, Object>> details = AnalysisTestSupport.field(errors.get(0), "details");
@@ -54,8 +63,8 @@ class QualifiedAnonymousCreationTest {
     }
 
     @Test
-    @DisplayName("修飾付き new の匿名クラス生成を allowIncompleteAnalysis=true で解析するとき、異常終了せず make への edge と抜けの診断が出る")
-    void qualifiedAnonymousCreationReportsGapWhenAllowingIncomplete(
+    @DisplayName("javac 不可で修飾付き new の匿名クラス生成を allowIncompleteAnalysis=true で解析するとき、異常終了せず make への edge と抜けの診断が出る")
+    void qualifiedAnonymousCreationReportsGapWhenAllowingIncompleteWithoutJavac(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         AnalysisTestSupport.writeSource(workspace, "example/Outer.java", QUALIFIED_ANONYMOUS);
         AnalysisTestSupport.compileFixture(
@@ -64,7 +73,7 @@ class QualifiedAnonymousCreationTest {
         Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classesDirMetadata(classes));
         metadata.put("allowIncompleteAnalysis", List.of("true"));
 
-        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+        AnalysisTestSupport.Ran ran = runWithoutJavac(workspace, metadata);
 
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
@@ -84,27 +93,35 @@ class QualifiedAnonymousCreationTest {
     }
 
     @Test
-    @DisplayName("classes が無い状態で修飾付き new の匿名クラス生成を解析するとき、StackOverflowError で落ちず 2 件の呼び出しがどちらも抜けとして残る")
-    void qualifiedAnonymousCreationWithoutClassesRecordsBothGaps(@TempDir Path workspace) throws Exception {
+    @DisplayName("classes が無い状態で修飾付き new の匿名クラス生成を解析するとき、javac 利用時は解決し、javac 不可時は 2 件が抜けとして残る")
+    void qualifiedAnonymousCreationWithoutClassesResolvesWithJavacAndRecordsBothGapsWithoutJavac(@TempDir Path workspace)
+            throws Exception {
         AnalysisTestSupport.writeSource(workspace, "example/Outer.java", QUALIFIED_ANONYMOUS);
         Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classpathMetadata());
         metadata.put("allowIncompleteAnalysis", List.of("true"));
 
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
-
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
-        long callOmissions = ran.byType("diagnostic").stream()
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$Inner#<init>()".equals(e.get("calleeMethodId"))),
+                () -> "expected Outer$Inner#<init>() via javac: " + ran.byType("callEdge"));
+
+        AnalysisTestSupport.Ran withoutJavac = runWithoutJavac(workspace, metadata);
+        assertEquals(0, withoutJavac.exitCode(), () -> withoutJavac.stderr() + withoutJavac.records());
+        assertTrue(withoutJavac.stderr().contains("silentOmission=0"), withoutJavac.stderr());
+        long callOmissions = withoutJavac.byType("diagnostic").stream()
                 .filter(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
                         && "call".equals(d.get("omission"))
                         && "java:example.Outer#run()".equals(d.get("relatedMethodId")))
                 .count();
         assertEquals(2, callOmissions,
-                () -> "expected both make() and make().new Inner() {} as omissions: " + ran.byType("diagnostic"));
+                () -> "expected both make() and make().new Inner() {} as omissions: " + withoutJavac.byType("diagnostic"));
     }
 
     @Test
-    @DisplayName("修飾付き new の匿名クラスの引数と本体にメソッド呼び出しがあるとき、StackOverflowError で落ちず抜けを黙って消さない")
+    @DisplayName("修飾付き new の匿名クラスの引数と本体にメソッド呼び出しがあるとき、javac 利用時は全件解決し、抜けを黙って消さない")
     void qualifiedAnonymousCreationWithBodyMembersDoesNotCrash(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String source = """
@@ -147,11 +164,10 @@ class QualifiedAnonymousCreationTest {
                         "java:example.Outer#run()".equals(e.get("callerMethodId"))
                                 && "java:example.Outer#arg()".equals(e.get("calleeMethodId"))),
                 () -> "expected Outer#run() -> Outer#arg(): " + ran.byType("callEdge"));
-        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
-                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
-                                && "call".equals(d.get("omission"))
-                                && "java:example.Outer#run()".equals(d.get("relatedMethodId"))),
-                () -> "expected omission diagnostic for qualified anonymous creation: " + ran.byType("diagnostic"));
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$Inner#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "expected Outer#run() -> Outer$Inner#<init>(int): " + ran.byType("callEdge"));
         assertCallAccountedFor(ran, "java:example.Outer$1#work()", "java:example.Outer#helper()", 14);
         assertCallAccountedFor(ran, "java:example.Outer$1#work()", "java:example.Outer$Inner#base()", 15);
     }
@@ -363,7 +379,14 @@ class QualifiedAnonymousCreationTest {
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
         String anonAnnotated = "java:example.Outer$1#annotated()";
-        assertCallAccountedFor(ran, "java:example.Outer#run()", "java:example.Outer#make()", 16);
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer#make()".equals(e.get("calleeMethodId"))),
+                () -> "expected Outer#run() -> Outer#make(): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$Inner#<init>()".equals(e.get("calleeMethodId"))),
+                () -> "expected Outer#run() -> Outer$Inner#<init>(): " + ran.byType("callEdge"));
         assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$1#localMethod()", 20);
         assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer#helper()", 21);
         assertCallAccountedFor(ran, anonAnnotated, "java:example.Outer$Box#<init>()", 22);
@@ -421,7 +444,9 @@ class QualifiedAnonymousCreationTest {
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
         String caller = "java:example.Outer$1#withMissingAnno(java.lang.String)";
+        // 本体の未解決アノテーションは同じ文の ERROR なので、修飾式と生成の呼び出しも javac の結果を使わない。
         assertCallAccountedFor(ran, "java:example.Outer#run()", "java:example.Outer#make()", 11);
+        assertCallAccountedFor(ran, "java:example.Outer#run()", "java:example.Outer$Inner#<init>()", 11);
         assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#<init>()", 21);
         assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#<init>(example.Outer$Inner)", 22);
         assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#take(example.Outer$Inner)", 23);
@@ -445,7 +470,7 @@ class QualifiedAnonymousCreationTest {
                     void run() { make(1).next().new Inner() {}; }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
                         "java:example.Outer#run()".equals(e.get("callerMethodId"))
@@ -458,6 +483,16 @@ class QualifiedAnonymousCreationTest {
                                 && "failed to resolve MethodCallExpr".equals(d.get("message")))
                         .count() >= 2,
                 () -> "expected both make(1) and next() to remain as call omissions: " + ran.byType("diagnostic"));
+
+        // javac 利用時は正確な型 (Base#make(int) -> Alpha#next()) へ解決し、Beta#next() へ誤結しない。
+        AnalysisTestSupport.Ran withJavac = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        assertTrue(withJavac.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Alpha#next()".equals(e.get("calleeMethodId"))),
+                () -> "expected Alpha#next() via javac: " + withJavac.byType("callEdge"));
+        assertTrue(withJavac.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Beta#next()".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Beta#next(): " + withJavac.byType("callEdge"));
     }
 
     @Test
@@ -474,7 +509,7 @@ class QualifiedAnonymousCreationTest {
                     void run() { make(1).next().new Inner() {}; }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         assertTrue(ran.stderr().contains("excluded[external-target]=0") || !ran.stderr().contains("excluded[external-target]"),
                 () -> "next() must not be silently excluded as external-target: " + ran.stderr());
@@ -485,6 +520,12 @@ class QualifiedAnonymousCreationTest {
                                 && "failed to resolve MethodCallExpr".equals(d.get("message")))
                         .count(),
                 () -> "expected both make(1) and next() as call omissions: " + ran.byType("diagnostic"));
+
+        AnalysisTestSupport.Ran withJavac = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        assertTrue(withJavac.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Alpha#next()".equals(e.get("calleeMethodId"))),
+                () -> "expected Alpha#next() via javac: " + withJavac.byType("callEdge"));
     }
 
     @Test
@@ -504,7 +545,7 @@ class QualifiedAnonymousCreationTest {
                     void run(P o) { o.pick(make()).get(0).next().new Inner() {}; }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
                         "java:example.Outer#run(example.P)".equals(e.get("callerMethodId"))
@@ -516,6 +557,15 @@ class QualifiedAnonymousCreationTest {
                                 && "java:example.Outer#run(example.P)".equals(d.get("relatedMethodId"))
                                 && "failed to resolve MethodCallExpr".equals(d.get("message"))),
                 () -> "expected next() to remain as call omission: " + ran.byType("diagnostic"));
+
+        AnalysisTestSupport.Ran withJavac = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        assertTrue(withJavac.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Alpha#next()".equals(e.get("calleeMethodId"))),
+                () -> "expected Alpha#next() via javac: " + withJavac.byType("callEdge"));
+        assertTrue(withJavac.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Beta#next()".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Beta#next(): " + withJavac.byType("callEdge"));
     }
 
     @Test
@@ -639,13 +689,28 @@ class QualifiedAnonymousCreationTest {
                     }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
                         "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
                                 && "call".equals(d.get("omission"))
                                 && "failed to resolve MethodReferenceExpr".equals(d.get("message"))),
                 () -> "expected unresolved diagnostic for L::new: " + ran.byType("diagnostic"));
+
+        // javac 利用時も L::new を正しいローカルクラスのコンストラクタへ解決するか未解決診断を残し、silentOmission=0 を保つ。
+        AnalysisTestSupport.Ran withJavac = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        assertTrue(withJavac.stderr().contains("silentOmission=0"), withJavac.stderr());
+        assertTrue(
+                withJavac.byType("callEdge").stream().anyMatch(e ->
+                        String.valueOf(e.get("calleeMethodId")).endsWith("$1L#<init>(example.Outer$Inner)")
+                                && Boolean.TRUE.equals(AnalysisTestSupport.metadataOf(e).get("viaMethodReference")))
+                        || withJavac.byType("diagnostic").stream().anyMatch(d ->
+                                "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                        && "call".equals(d.get("omission"))
+                                        && "failed to resolve MethodReferenceExpr".equals(d.get("message"))),
+                () -> "expected L::new edge to $1L#<init>(example.Outer$Inner) or unresolved diagnostic: "
+                        + withJavac.records());
     }
 
     @Test
@@ -679,7 +744,7 @@ class QualifiedAnonymousCreationTest {
                     }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
                         "java:example.Fac#<init>(int)".equals(e.get("calleeMethodId"))),
@@ -693,6 +758,15 @@ class QualifiedAnonymousCreationTest {
                                 && "java:example.Outer$1#w()".equals(d.get("relatedMethodId"))
                                 && "failed to resolve ObjectCreationExpr".equals(d.get("message"))),
                 () -> "expected unresolved ObjectCreationExpr for new Fac(str()): " + ran.byType("diagnostic"));
+
+        AnalysisTestSupport.Ran withJavac = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        assertTrue(withJavac.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Fac#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Fac#<init>(int): " + withJavac.byType("callEdge"));
+        assertTrue(withJavac.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Fac#<init>(java.lang.Object,java.lang.Object[])".equals(e.get("calleeMethodId"))),
+                () -> "expected Fac#<init>(Object, Object[]) via javac: " + withJavac.byType("callEdge"));
     }
 
     @Test
@@ -727,7 +801,7 @@ class QualifiedAnonymousCreationTest {
                     }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
                         "java:example.Fac#<init>(int)".equals(e.get("calleeMethodId"))),
@@ -741,6 +815,14 @@ class QualifiedAnonymousCreationTest {
                                 && "call".equals(d.get("omission"))
                                 && "failed to resolve ExplicitConstructorInvocationStmt".equals(d.get("message"))),
                 () -> "expected unresolved ExplicitConstructorInvocationStmt diagnostics: " + ran.byType("diagnostic"));
+
+        AnalysisTestSupport.Ran withJavac = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        assertTrue(withJavac.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Fac#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Fac#<init>(int): " + withJavac.byType("callEdge"));
+        assertTrue(withJavac.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer$1$1Self#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Self#<init>(int): " + withJavac.byType("callEdge"));
     }
 
     @Test
@@ -771,7 +853,7 @@ class QualifiedAnonymousCreationTest {
                     }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
                         "java:example.Outer$1#w()".equals(e.get("callerMethodId"))
@@ -787,6 +869,17 @@ class QualifiedAnonymousCreationTest {
                                 && "failed to resolve ObjectCreationExpr".equals(d.get("message")))
                         .count(),
                 () -> "expected both inner class new calls as call omissions: " + ran.byType("diagnostic"));
+
+        AnalysisTestSupport.Ran withJavac = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        assertTrue(withJavac.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Outer$1#w()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$Box#<init>(java.lang.String)".equals(e.get("calleeMethodId"))),
+                () -> "expected Outer$Box#<init>(String) via javac: " + withJavac.byType("callEdge"));
+        assertTrue(withJavac.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer$1#w()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$Box#<init>()".equals(e.get("calleeMethodId"))),
+                () -> "must not bind to 0-arg Box#<init>(): " + withJavac.byType("callEdge"));
     }
 
     @Test
@@ -817,7 +910,7 @@ class QualifiedAnonymousCreationTest {
                     }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
                         "java:example.Outer#run()".equals(e.get("callerMethodId"))
@@ -838,6 +931,16 @@ class QualifiedAnonymousCreationTest {
                                 && "failed to resolve ExplicitConstructorInvocationStmt".equals(d.get("message"))),
                 () -> "expected unresolved ExplicitConstructorInvocationStmt for enum this(...): "
                         + ran.byType("diagnostic"));
+
+        AnalysisTestSupport.Ran withJavac = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        assertTrue(withJavac.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$Box#<init>(java.lang.String)".equals(e.get("calleeMethodId"))),
+                () -> "expected Outer$Box#<init>(String) via javac: " + withJavac.byType("callEdge"));
+        assertTrue(withJavac.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                && "java:example.Outer$Box#<init>()".equals(e.get("calleeMethodId"))),
+                () -> "must not bind to 0-arg Box#<init>(): " + withJavac.byType("callEdge"));
     }
 
     @Test
@@ -927,7 +1030,7 @@ class QualifiedAnonymousCreationTest {
                     }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         List<String> expectedCallees = List.of(
                 "java:example.TopBox#<init>(java.lang.String)",
@@ -942,6 +1045,16 @@ class QualifiedAnonymousCreationTest {
                                     && callee.equals(e.get("calleeMethodId"))
                                     && "project-bytecode-member".equals(metadataOf(e).get("calleeOrigin"))),
                     () -> "expected bytecode constructor rescue edge to " + callee + ": " + ran.byType("callEdge"));
+        }
+
+        // javac 利用時はソース宣言の通常コンストラクタ edge として解決される。
+        AnalysisTestSupport.Ran withJavac = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        for (String callee : expectedCallees) {
+            assertTrue(withJavac.byType("callEdge").stream().anyMatch(e ->
+                            "java:example.Outer#run()".equals(e.get("callerMethodId"))
+                                    && callee.equals(e.get("calleeMethodId"))),
+                    () -> "expected source constructor edge via javac to " + callee + ": " + withJavac.byType("callEdge"));
         }
     }
 
@@ -990,7 +1103,7 @@ class QualifiedAnonymousCreationTest {
                     }
                 }
                 """;
-        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncomplete(workspace, build, classes, source);
+        AnalysisTestSupport.Ran ran = compileAndRunAllowingIncompleteWithoutJavac(workspace, build, classes, source);
 
         // 対照群: 競合が無い場合は super(...) と this(...) が実際に constructorRescueWithOwner に到達して救済される
         assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
@@ -1031,6 +1144,38 @@ class QualifiedAnonymousCreationTest {
                                 && StackOverflowError.class.getName().equals(metadataOf(d).get("exceptionClass"))),
                 () -> "expected StackOverflowError unresolved ExplicitConstructorInvocationStmt for Outer: "
                         + ran.byType("diagnostic"));
+
+        AnalysisTestSupport.Ran withJavac = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, withJavac.exitCode(), () -> withJavac.stderr() + withJavac.records());
+        assertTrue(withJavac.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.SuperRival#<init>()".equals(e.get("callerMethodId"))
+                                && "java:example.Fac#<init>(java.lang.Object,java.lang.Object[])"
+                                        .equals(e.get("calleeMethodId"))),
+                () -> "expected Fac#<init>(Object, Object[]) via javac: " + withJavac.byType("callEdge"));
+        assertTrue(withJavac.byType("callEdge").stream().noneMatch(e ->
+                        "java:example.Fac#<init>(int)".equals(e.get("calleeMethodId"))),
+                () -> "must not emit false edge to Fac#<init>(int): " + withJavac.byType("callEdge"));
+    }
+
+    private static AnalysisTestSupport.Ran runWithoutJavac(Path workspace, Map<String, Object> metadata)
+            throws Exception {
+        return AnalysisTestSupport.runWithJavacIndexBuilder(
+                workspace, metadata,
+                (ws, ctx, files, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
+    }
+
+    private static AnalysisTestSupport.Ran compileAndRunAllowingIncompleteWithoutJavac(
+            Path workspace, Path build, Path classes, String source) throws Exception {
+        AnalysisTestSupport.writeSource(workspace, "example/Outer.java", source);
+        AnalysisTestSupport.compileFixture(
+                build, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of("example/Outer.java", source));
+        Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classesDirMetadata(classes));
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = runWithoutJavac(workspace, metadata);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
+        return ran;
     }
 
     private static AnalysisTestSupport.Ran compileAndRunAllowingIncomplete(

@@ -64,4 +64,18 @@ class ArchitectureTest {
 
         rule.check(PRODUCTION_CLASSES);
     }
+
+    @Test
+    @DisplayName("analysis/javac package の外のクラスは、javac Compiler Tree API と javax.tools / javax.lang.model に依存しないままになる")
+    void javacApiIsConfinedToJavacPackage() {
+        ArchRule rule = noClasses()
+                .that().resideOutsideOfPackage("..javaanalyzer.analysis.javac..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "com.sun.source..",
+                        "javax.tools..",
+                        "javax.lang.model..")
+                .because("javac (Compiler Tree API) の利用は analysis/javac に閉じ込め、自前型で公開する");
+
+        rule.check(PRODUCTION_CLASSES);
+    }
 }

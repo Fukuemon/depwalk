@@ -1,6 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResult;
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
@@ -162,6 +163,74 @@ final class MethodSymbolFactory {
                     sourceLocations.sourceLocationOf(enclosingType), null));
         }
         return methodId;
+    }
+
+    MethodSymbol buildJavacMethodSymbol(AttributionResult attribution, JavacCallIndex.ResolvedCall resolved) {
+        if (attribution.outcome() == AttributionResult.Outcome.SCOPE_INTERNAL) {
+            Optional<MethodSymbol> byLocation = sourceMethodIndex.findByLocation(resolved.declarationLocation());
+            if (byLocation.isPresent()) {
+                return byLocation.get();
+            }
+            Optional<MethodSymbol> bySignature = sourceMethodIndex.findBySignature(
+                    attribution.attributedBinaryName(), resolved.methodName(), resolved.erasedParameterTypes());
+            if (bySignature.isPresent()) {
+                return bySignature.get();
+            }
+        }
+        String declaringBinaryName = attribution.attributedBinaryName();
+        String signature = MethodIds.signature(
+                declaringBinaryName, resolved.methodName(), resolved.erasedParameterTypes());
+        String methodId = MethodIds.methodId(signature);
+        String qualifiedName = declaringBinaryName.replace('$', '.') + "." + resolved.methodName();
+
+        SourceLocation sourceLocation = null;
+        Map<String, Object> metadata = null;
+        if (attribution.outcome() == AttributionResult.Outcome.SCOPE_INTERNAL) {
+            sourceLocation = reachableOwners.find(declaringBinaryName)
+                    .map(loc -> SourceLocation.of(loc.path(), loc.beginLine()))
+                    .orElse(null);
+            List<String> entryPoints = sourceMethodIndex.entryPointsFor(methodId);
+            if (!entryPoints.isEmpty()) {
+                metadata = Map.of("entryPoint", entryPoints);
+            }
+        } else if (attribution.outcome() == AttributionResult.Outcome.LIFTED) {
+            metadata = Map.of(
+                    "declaringType", attribution.declaringTypeBinaryName(),
+                    "inherited", true);
+        }
+        return MethodSymbol.of(methodId, "java", "method", qualifiedName, signature, sourceLocation, metadata);
+    }
+
+    MethodSymbol buildJavacConstructorSymbol(AttributionResult attribution, JavacCallIndex.ResolvedCall resolved) {
+        if (attribution.outcome() == AttributionResult.Outcome.SCOPE_INTERNAL) {
+            Optional<MethodSymbol> byLocation = sourceMethodIndex.findByLocation(resolved.declarationLocation());
+            if (byLocation.isPresent()) {
+                return byLocation.get();
+            }
+            Optional<MethodSymbol> bySignature = sourceMethodIndex.findBySignature(
+                    attribution.attributedBinaryName(), MethodIds.CONSTRUCTOR_TOKEN, resolved.erasedParameterTypes());
+            if (bySignature.isPresent()) {
+                return bySignature.get();
+            }
+        }
+        String declaringBinaryName = attribution.attributedBinaryName();
+        String signature = MethodIds.signature(
+                declaringBinaryName, MethodIds.CONSTRUCTOR_TOKEN, resolved.erasedParameterTypes());
+        String methodId = MethodIds.methodId(signature);
+        String qualifiedName = declaringBinaryName.replace('$', '.') + "." + MethodIds.CONSTRUCTOR_TOKEN;
+
+        SourceLocation sourceLocation = null;
+        Map<String, Object> metadata = null;
+        if (attribution.outcome() == AttributionResult.Outcome.SCOPE_INTERNAL) {
+            sourceLocation = reachableOwners.find(declaringBinaryName)
+                    .map(loc -> SourceLocation.of(loc.path(), loc.beginLine()))
+                    .orElse(null);
+        } else if (attribution.outcome() == AttributionResult.Outcome.LIFTED) {
+            metadata = Map.of(
+                    "declaringType", attribution.declaringTypeBinaryName(),
+                    "inherited", true);
+        }
+        return MethodSymbol.of(methodId, "java", "constructor", qualifiedName, signature, sourceLocation, metadata);
     }
 
     MethodSymbol buildCandidateMethodSymbol(SootUpTypeHierarchyIndex.MethodCandidate candidate) {

@@ -86,14 +86,45 @@ final class DispatchCandidateEdgeEmitter {
         if ("static".equals(dispatch) || isExplicitSuperDispatch(callNode)) {
             return;
         }
-        String declaringType = BinaryNames.forResolvedDeclaration(resolved.declaringType());
-        List<String> parameterTypes = AttributionSites.paramBinaryNames(resolved);
+        emit(
+                BinaryNames.forResolvedDeclaration(resolved.declaringType()),
+                resolved.getName(),
+                AttributionSites.paramBinaryNames(resolved),
+                dispatch,
+                receiverSite,
+                List.of(),
+                callNode,
+                ctx,
+                callSite,
+                declarationMethodId);
+    }
+
+    /**
+     * JavaParser の {@link ResolvedMethodDeclaration} を使わずに型名・メソッド名・引数型列から
+     * 型階層と Spring DI の実装候補 edge を追加する (javac 解決経路用)。
+     */
+    void emit(
+            String declaringType,
+            String methodName,
+            List<String> parameterTypes,
+            String dispatch,
+            TypeSite receiverSite,
+            List<String> explicitReceiverConstraints,
+            Node callNode,
+            CallGraphBuilder.WalkContext ctx,
+            SourceLocation callSite,
+            String declarationMethodId) {
+        if ("static".equals(dispatch) || isExplicitSuperDispatch(callNode)) {
+            return;
+        }
         String receiverType = receiverSite == null ? declaringType : receiverSite.binaryName();
-        List<String> receiverTypes = receiverTypeConstraints(callNode, receiverType);
+        List<String> receiverTypes = explicitReceiverConstraints != null && !explicitReceiverConstraints.isEmpty()
+                ? explicitReceiverConstraints
+                : receiverTypeConstraints(callNode, receiverType);
         SootUpTypeHierarchyIndex.Resolution sootResolution = sootUpIndex.resolveMethod(
                 declaringType,
                 receiverTypes,
-                resolved.getName(),
+                methodName,
                 parameterTypes);
         if (!sootResolution.isAvailable()) {
             diagnostics.reportSootUnavailable(sootResolution, declaringType, callNode, ctx.callerMethodIds());
@@ -117,7 +148,7 @@ final class DispatchCandidateEdgeEmitter {
             for (SpringDiIndex.BeanCandidate beanCandidate : springResolution.candidates()) {
                 SootUpTypeHierarchyIndex.Resolution implementation = sootUpIndex.resolveImplementationMethod(
                         beanCandidate.bean().implementationType(),
-                        resolved.getName(),
+                        methodName,
                         parameterTypes);
                 if (!implementation.isAvailable()) {
                     diagnostics.reportSootUnavailable(

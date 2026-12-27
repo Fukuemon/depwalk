@@ -5,6 +5,7 @@ description: 型の解決、bytecode member の補完、Spring DI、完全性の
 status: stable
 governs:
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/sootup
+  - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/javac
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/context
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/augment
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/spring
@@ -103,6 +104,69 @@ SootUp の依存は、`sootup.core`、`sootup.java.core`、`sootup.java.bytecode
 `sootup.callgraph` は足さない。  
 SootUp に任せる範囲は [Java Analyzer の Design Doc の「解析の 3 段」](../../../../../../../../DesignDoc.md#解析の-3-段) にある。  
 ADR: [SootUp と Spring DI の解決を導入する](../../../../../../../../../../adr/adopt-sootup-and-spring-di-resolution.md)
+
+### javac 呼び出し先索引による補完
+
+JavaParser の SymbolSolver が呼び出しを解決できないときは、既存のバイトコード救済より先に `analysis/javac` の呼び出し先索引を引く。  
+ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](../../../../../../../../../../adr/adopt-javac-compiler-tree-api.md)
+
+- **起動と非実行の境界**: context ごとに `ToolProvider.getSystemJavaCompiler()` を `-proc:none` と空の `-processorpath` で起動する。
+  - `getClassLoader` で対象 classpath のクラスローダーを返さないことで、annotation processor と javac plugin のどちらも実行しない。
+  - 生成 member スタブ化のための parse でも同じ起動オプションと file manager を使う。
+  - 言語レベルは context の設定から `--release`（および対応時は `--enable-preview`）へ写像する。
+- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
+  - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。依存のソースは、javac がパッケージを一覧したときに、そのファイルをまとめてスタブ化する。
+  - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
+  - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ローカルの型（ローカルクラス、ローカルの record と enum、それらの member の型）のうち明示の constructor を持つ型を記録の対象にする。
+    - `.class` の constructor の数がソースの側の constructor の数より多い場合に記録し、その型の constructor の呼び出しを引数の数によらず javac の索引で不採用にする。
+    - `.class` の側は synthetic の constructor を数えない。ソースの側は javac がソースから作る constructor（record の canonical constructor など）も数える。
+    - 引数の数ではなく constructor の数を比べるのは、ローカルクラスの constructor が捕捉した値の引数を `.class` に持ち、引数の数がソースとずれるため。
+    - 明示の constructor を持たない型には、この記録をしない。
+  - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
+  - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるときは、`.class` 側をスタブにしない。interface や annotation 型を含め、`analyze()` 後の erasure 型を `.class` と比較する。宣言の位置は、型ごとに 1 回の走査で得る。古い `.class` や単純名一致の別型置換を見つけたら、対象型・名前・引数数を記録して javac 索引で不採用にする。
+  - `TYPE_USE` アノテーションが付いた引数型は基底型を取り出して比較する。
+  - 引数あり生成 constructor と併用する引数なし生成 constructor もスタブ注入する。
+  - 生成された入れ子の型は、種別（class・interface・enum・record）と superclass・interfaces をスタブへ書く。正しく書けない型はスタブ化しない。名前が `$` で始まるか終わる型も、書けない型にする。
+  - 出力は `project-bytecode` の契約（`sourceLocation: null`、`ownerSourceLocation`、`calleeOrigin: "project-bytecode-member"`）を保つ。
+  - 挿入区間を記録することで、元ソースの行・列をずらさず、実ソース宣言と注入スタブ宣言を区別する。
+  - 外部 jar にある同名クラスからはスタブ注入せず、型名経由の生成 instance メソッド呼び出しも偽の edge にしない。
+- **文の単位の不採用**: 欠落か ERROR がある文は、文の全体で javac の結果を使わない。型の推論が伝わる先（引数の lambda、匿名クラスの本体、パターンの変数）を、形ごとに追わない。
+  - 文の単位は、メソッドと初期化子の block の直下の文と、型の直下の field と enum の定数である。
+  - 文の中の次のどれかで、文を不採用にする。
+    - 選択に関係する ERROR 診断が文の範囲に重なる。
+    - 式か変数の型が、エラー型か欠落階層である。
+    - 呼び出し、生成、method reference を採用できない。
+    - 信用しない変数か、書けない field を使う。
+    - 継承元が欠けた内側のクラスからの無修飾の field か型を使う。
+  - 不採用の文で型を推論した変数は、信用しない変数にする。
+  - checked 例外の未処理は不採用の根拠から外す。抽象メソッドの未実装は該当クラスと下位型上の未実装抽象メソッド名と同じ呼び出し・method reference を不採用にする。
+- **呼び出し先の不採用**: 次の呼び出しと field を使う式は採用せず、文の単位の規則に従う。
+  - 古い `.class` か書けないメンバーの記録に当たる呼び出し。受け手が型変数か交差型のときは全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型も調べる。static import した field を使う式は、import した型の書けない field も調べる。
+  - `.class` が無いソースの型を通る呼び出しと field の参照。`.class` が無い型は、annotation で生成されるはずのメンバーが分からないため、選んだメンバーより適したものがあるかを判定できない。
+    - 対象はソースのある型だけにし、外部 jar と JDK の型は対象外にする。
+    - 継承したメソッドか field を選んだとき、受け手の型と、その supertype（class と interface）のうち宣言元の supertype でない型のどれかに `.class` が無い場合は採用しない。受け手が型変数か交差型のときは全ての上限の型を対象にし、生成した入れ子の型が途中にあってもその先の型を調べる。
+    - 無修飾の呼び出しで、選んだクラスより内側の囲んでいるクラスか、その supertype に `.class` が無い場合は採用しない。static import で選んだときは、全ての囲んでいるクラスを調べる。
+    - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
+    - static import した型にも、同じ規則を使う。
+    - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
+    - field を使う式が当たったときは、呼び出しと同じく、文の全体を不採用にする。
+- **制約**: 文と呼び出し先の不採用は javac の索引にだけ適用する。
+  - JavaParser か既存のバイトコード救済が解決する呼び出しは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
+  - 次の形では、既存の解決と同じ線、または生成されるメンバーを反映しない線が残る。
+    - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
+    - 宣言元より上の superclass と interface に `.class` が無い形は調べない。
+    - 無修飾の field は、継承した field だけを調べる。内側のクラスに `.class` が無く、生成される field が外側のクラスの field を隠す形は調べない。
+    - 古い `.class` がある交差型の受け手の `z.f(...)` は、javac 索引で不採用にしても、既存のバイトコード救済が誤った線を出す。
+- **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
+  - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
+  - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
+  - 外部の型を継承する匿名クラス（`new HashMap<>() {}` など）は親型の constructor を `AttributionResolver` へ通し、不要な constructor edge を出さない。
+  - 解決した呼び出しに対しても、`DispatchCandidateEdgeEmitter`（SootUp と Spring DI の実装候補）と `CallableInvocationEdgeEmitter` を同じ規則で適用する。
+- **フォールバックと観測性**: javac が利用できない環境（JRE、非対応 release、実行例外）では fatal にしない。
+  - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して既存の解決で継続する。
+  - `OutOfMemoryError` が実行例外に包まれて返った場合は、ラップを外して再送出する。
+  - 位置が一致しない call site は既存の解決へフォールバックする。stderr の `callSites=` 行に `javacMismatch=<N>`（全 context 利用不可時は `unavailable`）を出力する。
+  - 一部の context だけ javac が利用不可のときは、`javacMismatch=<N>` に続けて `javacUnavailableContexts=<M>` を出力する。
 
 ### solver の層での bytecode member の合成
 
@@ -282,9 +346,9 @@ outcome ledger の分類のロジック、帰属の意味論、emit される ed
 
 ### 救済と除外の分類が当たる範囲
 
-bytecode の救済（project の bytecode member の index）と `external-target` の除外の分類は、method call だけに当てるのではない。  
-method reference（constructor reference を含む）と、明示の constructor invocation（`super(...)` と `this(...)`）の resolve の失敗にも当てる。  
-救済と分類を試みてから diagnostic にする。  
+JavaParser の解決に失敗した call site では、まず `analysis/javac` の呼び出し先索引を引く。  
+対象は method call、object creation、method reference、constructor reference、明示の constructor invocation である。  
+javac が利用できないとき、位置が一致しないとき、または javac でも解決できないときだけ、次の bytecode の救済と `external-target` の除外の分類を試みてから diagnostic にする。  
 outcome ledger の 3 つの終端と帰属の意味論は、method call と同じものを当てる。
 
 匿名クラスと、本体を持つ enum の定数も、workspace のソースの宣言の索引に登録する。  

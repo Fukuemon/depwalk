@@ -33,6 +33,7 @@
 - [起動コマンドの解決](../adr/analyzer-command-resolution.md) — Analyzer の起動コマンドを、Core が解釈しない言語非依存の文字列として解決する
 - [解析の完全性](../adr/fail-on-incomplete-analysis.md) — 解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする
 - [SootUp と Spring DI](../adr/adopt-sootup-and-spring-di-resolution.md) — Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する
+- [javac の呼び出し先索引](../adr/adopt-javac-compiler-tree-api.md) — Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する
 - [Gradle の discovery](../adr/adopt-gradle-tooling-api-discovery.md) — source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する
 - [依存境界](../adr/core-analyzer-dependency-boundaries.md) — Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ
 - [暗黙の呼び出し](../adr/framework-implicit-calls-in-metadata.md) — framework 由来の暗黙の呼び出しを、Protocol の schema を変えずに metadata で表す

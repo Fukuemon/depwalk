@@ -84,7 +84,9 @@ Java のソースから「どのメソッドがどのメソッドを呼んでい
    - [JavaParser](https://javaparser.org/) を使う。
 2. 型を決める: その呼び出しが**どの型の**どのメソッドかを決める。
    - `user.save()` の `user` が何型かを解く。
-   - SymbolSolver（JavaParser の `javaparser-symbol-solver-core`）を使う。
+   - SymbolSolver（JavaParser の `javaparser-symbol-solver-core`）を使い、解決できない呼び出しは `jdk.compiler`（javac の Compiler Tree API）の索引で補う。
+   - JRE など `jdk.compiler` が使えない環境では `JAVA_JAVAC_UNAVAILABLE` の warning を出し、既存の JavaParser と救済だけで継続する。
+   - ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](../../adr/adopt-javac-compiler-tree-api.md)
 3. 実装の候補を絞る: interface を越える呼び出しについて、実装クラスの候補を挙げる。
    - [SootUp](https://soot-oss.github.io/SootUp/latest/) と Spring の DI の情報を使う。
 
@@ -165,6 +167,7 @@ flowchart TB
         subgraph analysis["analysis (JavaParser / SymbolSolver はこの中でだけ使う)"]
             pipeline["pipeline<br/>(解析の段の実行順を持つ)"]
             stages["段階別 package<br/>(scope / context / augment / spring / attribution / graph / completeness)"]
+            javac["javac<br/>(javac Compiler Tree API を隔離)"]
             sootup["sootup<br/>(SootUp を封じ込める adapter)"]
             normalize["normalize<br/>(段階横断の naming util)"]
         end
@@ -177,7 +180,9 @@ flowchart TB
     stages -->|"discovery.model"| discovery
     GradleAPI["Gradle Tooling API"] --> discovery
     SootUpLib["SootUp"] --> sootup
+    JavacAPI["jdk.compiler (javac)"] --> javac
     pipeline --> stages
+    pipeline --> javac
     pipeline --> sootup
     stages --> normalize
 ```
@@ -195,9 +200,11 @@ flowchart TB
     - `spring` の `SpringDiagnosticEmitter` は、`graph` の `GraphAccumulator` へ diagnostic を足す。
   - `normalize` は、段階を横断する naming の util で、実行の順に位置を持たない。
   - `scope` は glob と path の helper だけを持つ。scope の列挙は `analysis/context` の `ContextScope` が行う。
-- 外部のライブラリは 3 段に分けて隔離する。
+- 外部のライブラリとコンパイラ API は、利用範囲ごとに隔離する。
   - SootUp は `analysis/sootup` の adapter に完全に封じ込める。
     - facade が自前の型で公開し、他の package から `sootup.*` を import しない。
+  - javac（Compiler Tree API）は `analysis/javac` に完全に閉じ込める。
+    - 他の package から `com.sun.source..`、`javax.tools..`、`javax.lang.model..` を import しない。
   - Gradle Tooling API は `discovery` に完全に隔離する。
   - JavaParser と SymbolSolver は、解析エンジンの中核として `analysis` の下では自由に使い、`analysis` の外へは漏らさない。
   - ADR: [Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ](../../adr/core-analyzer-dependency-boundaries.md)
@@ -212,18 +219,20 @@ flowchart TB
 | 2   | bytecode の索引の構築（context ごとの SootUp の型の階層と、project の bytecode member）    | `analysis/sootup`、`analysis/completeness`                   |
 | 3   | context の構築（context ごとの TypeSolver、parser、AST の injector の生成）                | `analysis/context`、`analysis/augment`                       |
 | 4   | parse の pre-flight と、成功した後の context の warning の出力                             | `analysis/context`（`ParsePreflight`）、`io`                 |
-| 5   | attribution の準備（`liftExcludePackages` の解決と、帰属型の resolver の生成）             | `analysis/attribution`                                       |
-| 6   | first pass（索引の構築と Spring DI の diagnostic）                                         | `analysis/completeness`、`analysis/spring`、`analysis/graph` |
-| 7   | builder の構築（context ごとの `CallGraphBuilder`）                                        | `analysis/graph`                                             |
-| 8   | second pass（bytecode にだけある member の AST への注入と、`CallGraphBuilder` による解析） | `analysis/augment`、`analysis/graph`、`io`                   |
-| 9   | completeness gate                                                                          | `analysis/completeness`                                      |
+| 5   | javac 呼び出し先索引の構築（context ごとの型付けと生成 member のメモリ内スタブ補完）       | `analysis/javac`                                             |
+| 6   | attribution の準備（`liftExcludePackages` の解決と、帰属型の resolver の生成）             | `analysis/attribution`                                       |
+| 7   | first pass（索引の構築と Spring DI の diagnostic）                                         | `analysis/completeness`、`analysis/spring`、`analysis/graph` |
+| 8   | builder の構築（context ごとの `CallGraphBuilder`）                                        | `analysis/graph`                                             |
+| 9   | second pass（bytecode にだけある member の AST への注入と、`CallGraphBuilder` による解析） | `analysis/augment`、`analysis/graph`、`io`                   |
+| 10  | completeness gate                                                                          | `analysis/completeness`                                      |
 
 - 段 2 の bytecode の索引は、段 3 の TypeSolver が bytecode member の合成に使うため、段 3 より先に作る。
   - 合成の規則は [解析エンジンの文書の「solver の層での bytecode member の合成」](src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#solver-の層での-bytecode-member-の合成) にある。
-- 段 6 の first pass は、全 file を parse し、inventory、宣言の索引、entry point、event listener、callable、source method、Spring DI を索引にする。
-- 段 8 の second pass は、全 file を再び parse する。
-- `fullGraph` の record は、段 8 の中で file ごとに逐次に出力する。そのため、出力は段 9 の completeness gate より先に始まる。
-- `reachableFromEntrypoints` の record は、段 8 の後、段 9 の前にまとめて出力する。
+- 段 5 の javac 呼び出し先索引は、軽量な位置から呼び出し先への map を作った直後に `JavacTask` と構文木を破棄する。
+- 段 7 の first pass は、全 file を parse し、inventory、宣言の索引、entry point、event listener、callable、source method、Spring DI を索引にする。
+- 段 9 の second pass は、全 file を再び parse する。
+- `fullGraph` の record は、段 9 の中で file ごとに逐次に出力する。そのため、出力は段 10 の completeness gate より先に始まる。
+- `reachableFromEntrypoints` の record は、段 9 の後、段 10 の前にまとめて出力する。
 
 ### 起動から結果を返すまで
 
