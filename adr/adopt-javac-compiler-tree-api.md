@@ -16,6 +16,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 
 - **併用と解決の順序**: JavaParser による AST 走査と型の解決を継続しつつ、呼び出し先は javac の呼び出し先索引を先に引く。
   - 対象は method call、`new`、`this(...)` と `super(...)`、method reference、constructor reference とする。JavaParser と javac の結果が違うときは、javac の結果を使う。
+  - 例外として、interface を実装する匿名クラスの生成（`new Object() {}` を含む）は、javac より先に JavaParser の解決を使う。
   - javac が使えないとき、呼び出しの位置が合わないとき、javac が不採用にしたときは、JavaParser の解決と、失敗したときのバイトコード救済と除外の分類に進む。欠落か ERROR がある文は文の全体で不採用とし、救済の層は残す。
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
 - **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。

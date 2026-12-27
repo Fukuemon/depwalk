@@ -167,7 +167,9 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
   - 外部の型を継承する匿名クラス（`new HashMap<>() {}` など）は親型の constructor を `AttributionResolver` へ通し、不要な constructor edge を出さない。
   - interface を実装する匿名クラスの生成（`new Object() {}` を含む）は、JavaParser の解決を先に使い、解決できないときは javac の結果を使う。javac の索引はこの生成を `java.lang.Object` の constructor に解決して scope の外として除外するので、匿名クラスの constructor への線が出なくなる。
-  - enum の定数の本体に宣言が無い member を呼ぶときは、帰属型を決める受け手の型と、実装の候補を絞る受け手の制約の両方を enum にする。本体に無い member の呼び出し先は enum の側にあり、受け手を定数の本体にすると、ほかの定数への候補の線が出なくなるため。
+  - enum の定数の本体に宣言が無い member を呼ぶときは、帰属型を決める受け手の型を enum にし、実装の候補を絞る受け手の制約は定数の本体のままにする。
+    - member の宣言が、enum が継承する型（scope の外の interface を含む）にあるときも同じである。
+    - 定数の本体の `this` はほかの定数にならないので、ほかの定数の override は実行されない。そのため候補に含めない。
   - 内側のクラスや匿名クラスから、外側のクラスが scope の外の型から継承した method を呼ぶときは、javac の結果を使うと外側のクラスに帰属する。
   - 解決した呼び出しに対しても、`DispatchCandidateEdgeEmitter`（SootUp と Spring DI の実装候補）と `CallableInvocationEdgeEmitter` を同じ規則で適用する。
 - **フォールバックと観測性**: javac の索引を構築できない環境（JRE、非対応 release、構築時の実行例外）では fatal にしない。
