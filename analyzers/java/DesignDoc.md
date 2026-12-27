@@ -44,7 +44,7 @@ Java Analyzer は、[PRD の Success Metrics](../../PRD.md#success-metrics) の�
 
 持つものは次のとおり。
 
-- JavaParser による Java のソースの AST の解析と、SymbolSolver による型の解決で、静的な呼び出しを抽出する。
+- JavaParser による AST の解析と型の解決、および javac の呼び出し先索引による呼び出し先の解決で、静的な呼び出しを抽出する。
 - 抽出の結果を、Analyzer Protocol の JSONL のスキーマ（`methodSymbol`、`callEdge`、`diagnostic`、`error`）で stdout へ出力する。
 - `analysisRequest` を stdin から受け取り、process contract（exit code、stderr）を守る。
 - Java Analyzer の build と配布の形（Gradle と Shadow のプラグイン、単一の fat jar）
@@ -84,8 +84,10 @@ Java のソースから「どのメソッドがどのメソッドを呼んでい
    - [JavaParser](https://javaparser.org/) を使う。
 2. 型を決める: その呼び出しが**どの型の**どのメソッドかを決める。
    - `user.save()` の `user` が何型かを解く。
-   - SymbolSolver（JavaParser の `javaparser-symbol-solver-core`）を使い、解決できない呼び出しは `jdk.compiler`（javac の Compiler Tree API）の索引で補う。
-   - JRE など `jdk.compiler` が使えない環境では `JAVA_JAVAC_UNAVAILABLE` の warning を出し、既存の JavaParser と救済だけで継続する。
+   - 呼び出し先は `jdk.compiler`（javac の Compiler Tree API）の索引を先に引く。
+   - javac の結果を使えないときは、SymbolSolver（JavaParser の `javaparser-symbol-solver-core`）とバイトコード救済で解決する。
+   - 型の解決や AST の走査には JavaParser を使う。
+   - JRE など `jdk.compiler` が使えない環境では `JAVA_JAVAC_UNAVAILABLE` の warning を出し、JavaParser と救済だけで継続する。
    - ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](../../adr/adopt-javac-compiler-tree-api.md)
 3. 実装の候補を絞る: interface を越える呼び出しについて、実装クラスの候補を挙げる。
    - [SootUp](https://soot-oss.github.io/SootUp/latest/) と Spring の DI の情報を使う。
@@ -265,7 +267,7 @@ sequenceDiagram
 
     Note over Analyzer: 2 周目: 呼び出しの解析
     Analyzer->>Analyzer: 全 file を再 AST 化し<br/>生成 member を AST へ注入
-    Analyzer->>Analyzer: SymbolSolver で型を解決
+    Analyzer->>Analyzer: javac の索引を先に引き、使えないときは SymbolSolver で解決
     Analyzer->>Analyzer: SootUp と Spring で実装候補を絞る
 
     loop 解析できたものから
@@ -362,7 +364,7 @@ Spring の絞り込みの後に、JavaParser の側で候補の edge を作り�
 
 呼び出しの抽出は、次の 2 つの手段を重ねて行う。
 
-- 静的な呼び出しの抽出: JavaParser と SymbolSolver で、呼び出しと型を解決する。
+- 静的な呼び出しの抽出: 呼び出し先は javac の索引を先に引き、javac の結果を使えないときに JavaParser の SymbolSolver と救済で解決する。型の解決や AST の走査には JavaParser を使う。
 - SootUp と Spring の解析: SootUp が型の階層、Interface Dispatch、Override の候補を補い、Spring の Bean と DI の解決が候補を絞り込む。
   - これで Spring の DI を経由する呼び出し先の解決を満たす。
 

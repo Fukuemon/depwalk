@@ -53,8 +53,8 @@ Java Analyzer（`analyzers/java/`）のツールの役割は次のとおり。
 - Gradle（Kotlin DSL）と `gradlew`: Java Analyzer を build し、テストする。
 - Shadow のプラグイン: Java Analyzer を 1 つの fat jar にする。Core は `java -jar` の 1 つのコマンドで起動する。
 - JavaParser: ソースを構文木にする。
-- SymbolSolver: 呼び出しの型を解決する。
-- `jdk.compiler`（javac の Compiler Tree API）: JavaParser が解決できない呼び出し先を特定する。`java.lang.classfile` で compile 済み `.class` の生成 member を補う。
+- SymbolSolver: 型を解決し、javac の結果を使えないときに呼び出し先を解決する。
+- `jdk.compiler`（javac の Compiler Tree API）: 呼び出し先を先に引く索引を作る。`java.lang.classfile` で compile 済み `.class` の生成 member を補う。
   - ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](../adr/adopt-javac-compiler-tree-api.md)
 - SootUp: 型の階層と、override と interface の実装の候補を引く。使う範囲は [Java Analyzer の Design Doc の「解析の 3 段」](../analyzers/java/DesignDoc.md#解析の-3-段) にある。
   - ADR: [Java Analyzer に SootUp による型階層の補完と Spring DI の解決を 1 つの feature として導入する](../adr/adopt-sootup-and-spring-di-resolution.md)
