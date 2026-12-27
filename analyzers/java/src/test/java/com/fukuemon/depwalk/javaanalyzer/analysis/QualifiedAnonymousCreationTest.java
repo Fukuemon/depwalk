@@ -1161,7 +1161,7 @@ class QualifiedAnonymousCreationTest {
             throws Exception {
         return AnalysisTestSupport.runWithJavacIndexBuilder(
                 workspace, metadata,
-                (ws, ctx, files, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
+                (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
     }
 
     private static AnalysisTestSupport.Ran compileAndRunAllowingIncompleteWithoutJavac(

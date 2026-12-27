@@ -20,7 +20,8 @@ verified_commit: d44c349300a64279c33deec4daf393184b19e42c
 ## Overview
 
 解析エンジンは、**ソースから呼び出し関係をどう解決するか**を担う。  
-JavaParser と SymbolSolver で型を解決し、SootUp で型の階層、override、interface の実装の候補を索引にし、Spring の DI で候補を絞り込む。  
+呼び出し先は javac の呼び出し先索引を先に引き、javac の結果を使えないときに JavaParser の SymbolSolver で解決する。  
+型の解決と AST の走査には JavaParser を使い、SootUp で型の階層、override、interface の実装の候補を索引にし、Spring の DI で候補を絞り込む。  
 解決できなかった call の扱い（救済するか、未解決として完全性の gate に残すか）も、解析エンジンが持つ。
 
 Java Analyzer の全体は [Java Analyzer の Design Doc](../../../../../../../../DesignDoc.md) にある。  
@@ -105,9 +106,13 @@ SootUp の依存は、`sootup.core`、`sootup.java.core`、`sootup.java.bytecode
 SootUp に任せる範囲は [Java Analyzer の Design Doc の「解析の 3 段」](../../../../../../../../DesignDoc.md#解析の-3-段) にある。  
 ADR: [SootUp と Spring DI の解決を導入する](../../../../../../../../../../adr/adopt-sootup-and-spring-di-resolution.md)
 
-### javac 呼び出し先索引による補完
+### javac 呼び出し先索引による解決
 
-JavaParser の SymbolSolver が呼び出しを解決できないときは、既存のバイトコード救済より先に `analysis/javac` の呼び出し先索引を引く。  
+呼び出し先は、`analysis/javac` の呼び出し先索引を先に引く。  
+対象は method call、`new`、`this(...)` と `super(...)`、method reference、constructor reference とする。  
+JavaParser と javac の結果が違うときは、javac の結果を使う。  
+javac が使えないとき、呼び出しの位置が合わないとき、javac が不採用にしたときは、JavaParser の解決と、失敗したときのバイトコード救済と除外の分類に進む。  
+javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。  
 ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](../../../../../../../../../../adr/adopt-javac-compiler-tree-api.md)
 
 - **起動と非実行の境界**: context ごとに `ToolProvider.getSystemJavaCompiler()` を `-proc:none` と空の `-processorpath` で起動する。
@@ -150,22 +155,28 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - static import した型にも、同じ規則を使う。
     - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
     - field を使う式が当たったときは、呼び出しと同じく、文の全体を不採用にする。
-- **制約**: 文と呼び出し先の不採用は javac の索引にだけ適用する。
-  - JavaParser か既存のバイトコード救済が解決する呼び出しは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
-  - 次の形では、既存の解決と同じ線、または生成されるメンバーを反映しない線が残る。
+- **制約**: 文と呼び出し先の不採用で javac の索引から外れた呼び出しは、JavaParser の解決とバイトコード救済に進む。
+  - 後段の JavaParser かバイトコード救済が解決する呼び出しは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
+  - 次の形では、生成されるメンバーを反映しない線や、後段の解決による誤った線が残る。
     - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
     - 宣言元より上の superclass と interface に `.class` が無い形は調べない。
     - 無修飾の field は、継承した field だけを調べる。内側のクラスに `.class` が無く、生成される field が外側のクラスの field を隠す形は調べない。
-    - 古い `.class` がある交差型の受け手の `z.f(...)` は、javac 索引で不採用にしても、既存のバイトコード救済が誤った線を出す。
+    - 古い `.class` がある交差型の受け手の `z.f(...)` は、javac の索引で不採用にして後段へ進んでも、バイトコード救済が誤った線を出す。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
   - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
   - 外部の型を継承する匿名クラス（`new HashMap<>() {}` など）は親型の constructor を `AttributionResolver` へ通し、不要な constructor edge を出さない。
+  - interface を実装する匿名クラスの生成（`new Object() {}` を含む）は、JavaParser の解決を先に使い、解決できないときは javac の結果を使う。javac の索引はこの生成を `java.lang.Object` の constructor に解決して scope の外として除外するので、匿名クラスの constructor への線が出なくなる。
+  - enum の定数の本体に宣言が無い member を呼ぶときは、帰属型を決める受け手の型を enum にし、実装の候補を絞る受け手の制約は定数の本体のままにする。
+    - member の宣言が、enum が継承する型（scope の外の interface を含む）にあるときも同じである。
+    - 定数の本体の `this` はほかの定数にならないので、ほかの定数の override は実行されない。そのため候補に含めない。
+  - 内側のクラスや匿名クラスから、外側のクラスが scope の外の型から継承した method を呼ぶときは、javac の結果を使うと外側のクラスに帰属する。
   - 解決した呼び出しに対しても、`DispatchCandidateEdgeEmitter`（SootUp と Spring DI の実装候補）と `CallableInvocationEdgeEmitter` を同じ規則で適用する。
-- **フォールバックと観測性**: javac が利用できない環境（JRE、非対応 release、実行例外）では fatal にしない。
-  - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して既存の解決で継続する。
+  - symlink の `.java` では、javac が実体のパスを読むので、解析対象のパスに直してから索引を引く。同じ実体を 2 つのパスが指すとき、node のパスは解析対象をパスの順に並べて最初に来るものになる。
+- **フォールバックと観測性**: javac の索引を構築できない環境（JRE、非対応 release、構築時の実行例外）では fatal にしない。
+  - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して JavaParser の解決と救済で継続する。
   - `OutOfMemoryError` が実行例外に包まれて返った場合は、ラップを外して再送出する。
-  - 位置が一致しない call site は既存の解決へフォールバックする。stderr の `callSites=` 行に `javacMismatch=<N>`（全 context 利用不可時は `unavailable`）を出力する。
+  - 位置が一致しない call site は JavaParser の解決へフォールバックする。stderr の `callSites=` 行に `javacMismatch=<N>`（全 context 利用不可時は `unavailable`）を出力する。
   - 一部の context だけ javac が利用不可のときは、`javacMismatch=<N>` に続けて `javacUnavailableContexts=<M>` を出力する。
 
 ### solver の層での bytecode member の合成
@@ -346,9 +357,10 @@ outcome ledger の分類のロジック、帰属の意味論、emit される ed
 
 ### 救済と除外の分類が当たる範囲
 
-JavaParser の解決に失敗した call site では、まず `analysis/javac` の呼び出し先索引を引く。  
-対象は method call、object creation、method reference、constructor reference、明示の constructor invocation である。  
-javac が利用できないとき、位置が一致しないとき、または javac でも解決できないときだけ、次の bytecode の救済と `external-target` の除外の分類を試みてから diagnostic にする。  
+呼び出し先は、まず `analysis/javac` の呼び出し先索引を引く。  
+対象は method call、`new`、`this(...)` と `super(...)`、method reference、constructor reference とする。  
+javac が利用できないとき、位置が一致しないとき、または javac が不採用にしたときは、JavaParser の解決へ進む。  
+JavaParser の解決にも失敗した call site では、次の bytecode の救済と `external-target` の除外の分類を試みてから diagnostic にする。  
 outcome ledger の 3 つの終端と帰属の意味論は、method call と同じものを当てる。
 
 匿名クラスと、本体を持つ enum の定数も、workspace のソースの宣言の索引に登録する。  
@@ -368,11 +380,14 @@ method reference では edge に `viaMethodReference: true` も付ける。
 - 継承元の解決に失敗したとき（isolable な解決の失敗、または継承元の型宣言を取得できないとき）も救済しない。
   - 未知の RuntimeException と LinkageError は競合として扱わず伝播させる。
 
-enum の定数の本体にある修飾のない `this`（括弧で囲んだ式を含む）は、JavaParser の解決が失敗した後の救済と型の復元に限り、囲む enum ではなく定数の匿名クラスとして扱う。  
+enum の定数の本体に型の違う同名の宣言がある `this.f()` と `f()` は、javac を使えるときは javac が選ぶ宣言に結び付く。  
+javac の結果を使わない呼び出しでは、JavaParser の解決と救済を使う。  
+このとき、enum の定数の本体にある修飾のない `this`（括弧で囲んだ式を含む）は、JavaParser の解決が失敗した後の救済と型の復元に限り、囲む enum ではなく定数の匿名クラスとして扱う。  
 `this` の呼び出し、`this::method`、`this.field` を対象にし、`E.this` と入れ子の匿名クラスやローカルクラスの `this` は対象外にする。  
 JavaParser の解決に成功したときは、定数の本体の `this` 自身を receiver とする `this.f()` と `this::f`、および暗黙の `this` で呼ぶ `f()` に限り、囲む enum を receiver の型にする。  
 このとき JavaParser の結果をそのまま使う。`this.field.f()` は field の型を使い、継承階層の外からの static import は宣言型を使う。  
-そのため、定数の本体が enum にある同じ名前の method か field を引数の型や field の型を変えて宣言している場合、`this` の有無にかかわらず enum の側に結び付くことがある（制約）。
+定数の本体が enum と同じ名前の method か field を引数の型や field の型を変えて宣言していると、`this` の有無にかかわらず enum の側に結び付くことがある。  
+この制約は、javac の結果を使わない呼び出しにだけ残る。
 
 名前付きのクラスの救済は、出力の形（`project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge）を変えない。  
 ただし、JavaParser 内部の `StackOverflowError` を隔離した後の救済に限り、次の条件で救済を見送り未解決の diagnostic として残す。  
@@ -585,6 +600,9 @@ callee は、到達できる context の workspace のメソッドに限る。ex
 invocation site が外部のライブラリの中にある場合（`stream.map(...)` など）は、workspace の中に call site がないため、outcome ledger の対象の外で、診断も出さない。  
 silent omission には当たらない。  
 lambda の本体の中の呼び出しそのものは、`viaLambda` の帰属で edge になっているためである。
+
+関数型 interface の呼び出し追跡の索引（`CallablePassIndex`）は、渡す側の呼び出しと参照先を JavaParser だけで解決する。  
+javac が別の宣言を選ぶと、追跡の線と呼び出しの線が指す method が合わないことがある（制約）。
 
 ## Interface
 

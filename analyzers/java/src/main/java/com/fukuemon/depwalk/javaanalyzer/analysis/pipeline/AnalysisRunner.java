@@ -499,6 +499,7 @@ public final class AnalysisRunner {
             Map<String, List<Path>> projectOutputsByContext,
             JavacCallIndex.Builder javacIndexBuilder) {
         Map<String, JavacCallIndex> result = new LinkedHashMap<>();
+        Map<Path, List<Path>> analysisPathsByReal = JavacCallIndex.pathsByReal(scope.allFiles());
         for (SourceSetAnalysisContext context : contexts) {
             List<Path> files = scope.filesByContext().get(context.id());
             if (files.isEmpty()) {
@@ -515,6 +516,7 @@ public final class AnalysisRunner {
                     workspaceRoot,
                     context,
                     files,
+                    analysisPathsByReal,
                     List.copyOf(dependencySourceRoots),
                     projectOutputsByContext.getOrDefault(context.id(), List.of()));
             result.put(context.id(), index);
