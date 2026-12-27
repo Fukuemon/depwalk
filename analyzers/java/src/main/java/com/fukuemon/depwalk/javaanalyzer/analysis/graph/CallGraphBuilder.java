@@ -471,7 +471,8 @@ public final class CallGraphBuilder {
 
     private void processObjectCreation(ObjectCreationExpr oce, WalkContext ctx) {
         observeJavacSite(oce, CallSiteId.CallKind.OBJECT_CREATION);
-        if (tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
+        boolean javaParserFirst = isAnonymousObjectSubclass(oce);
+        if (!javaParserFirst && tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
             return;
         }
         PreparedConstructorCall prepared;
@@ -479,6 +480,9 @@ public final class CallGraphBuilder {
             prepared = prepareConstructorCall(oce.resolve());
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
+            if (javaParserFirst && tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
+                return;
+            }
             recordResolutionFailure(
                     oce, CallSiteId.CallKind.OBJECT_CREATION, ctx,
                     unresolvedCallClassifier.classifyObjectCreation(oce, e instanceof StackOverflowError),
@@ -489,6 +493,21 @@ public final class CallGraphBuilder {
             return;
         }
         emitConstructorCall(prepared, oce, ctx, CallSiteId.CallKind.OBJECT_CREATION);
+    }
+
+    /**
+     * interface を実装する匿名クラスの生成 ({@code new Object() {}} を含む) かを返す。javac はこの生成を
+     * {@code Object} の constructor に解決して線を除外するので、匿名クラスの constructor への線を出す
+     * JavaParser の解決を先に使う。
+     */
+    private boolean isAnonymousObjectSubclass(ObjectCreationExpr oce) {
+        if (oce.getAnonymousClassBody().isEmpty()) {
+            return false;
+        }
+        JavacCallIndex.SiteKey key = siteKeyOf(oce, CallSiteId.CallKind.OBJECT_CREATION);
+        return key != null && javacCallIndex.find(key)
+                .map(call -> "java.lang.Object".equals(call.declaringTypeBinaryName()))
+                .orElse(false);
     }
 
     private void processExplicitConstructorInvocation(ExplicitConstructorInvocationStmt ecis, WalkContext ctx) {
