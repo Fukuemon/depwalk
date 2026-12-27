@@ -173,8 +173,8 @@ class CompilerClassNameTest {
     }
 
     @Test
-    @DisplayName("匿名クラスの解決できない呼び出しは、source の宣言が 1 つに決まるとき、その宣言への edge になる")
-    void callInsideAnonymousClassBindsToTheSourceDeclaration(
+    @DisplayName("匿名クラスの javac が採用できない呼び出しは、source の宣言が 1 つでも未解決の診断になる")
+    void rejectedCallInsideAnonymousClassIsReportedAsUnresolved(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         AnalysisTestSupport.Ran ran = runWithMissingType(workspace, build, classes, """
                 package com.example;
@@ -186,11 +186,8 @@ class CompilerClassNameTest {
                 }
                 """);
 
-        String callee = "java:com.example.Caller$1#helper(java.lang.Object)";
-        assertEdge(ran, "java:com.example.Caller$1#run()", callee);
-        Map<String, Object> edge = edgeTo(ran, callee);
-        assertEquals(Map.of("dispatch", "virtual"), edge.get("metadata"));
-        assertTrue(node(ran, callee).get("sourceLocation") != null, () -> node(ran, callee).toString());
+        assertNoEdgeFrom(ran, "java:com.example.Caller$1#run()");
+        assertGapAtLine(ran, "java:com.example.Caller$1#run()", 4);
     }
 
     @Test

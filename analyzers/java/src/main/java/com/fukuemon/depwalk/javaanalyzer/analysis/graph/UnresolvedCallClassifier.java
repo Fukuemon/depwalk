@@ -44,8 +44,8 @@ final class UnresolvedCallClassifier {
     }
 
     Classification classifyMethodCall(MethodCallExpr mce, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
-        boolean[] sawStackOverflow = {verifySupertypeOverloads};
-        BytecodeRescue.Rescue rescue = bytecodeRescue.methodRescue(mce, enclosingTypeNode, sawStackOverflow[0]);
+        BytecodeRescue.Rescue rescue =
+                bytecodeRescue.methodRescue(mce, enclosingTypeNode, verifySupertypeOverloads);
         if (rescue != null) {
             return new Rescued(rescue);
         }
@@ -53,33 +53,6 @@ final class UnresolvedCallClassifier {
         // 無ければ、callee は scope の外にある。例: Lombok の @Slf4j が足す log field の Logger#info。
         String receiverOwner = bytecodeRescue.bytecodeRescueOwner(mce, enclosingTypeNode);
         if (receiverOwner != null && bytecodeRescue.isOutsideScope(receiverOwner)) {
-            return EXTERNAL;
-        }
-        if (receiverOwner == null && mce.getScope().isPresent()) {
-            String forwardOwner = bytecodeRescue.chainForwardOwner(
-                    mce.getScope().get(), enclosingTypeNode, sawStackOverflow);
-            if (forwardOwner == null) {
-                // erasure だけでは辿れない JDK の stream と collection の連鎖と lambda の parameter は、
-                // generic の型を前に導いて owner を復元する。
-                forwardOwner = bytecodeRescue.genericChainOwner(mce.getScope().get(), sawStackOverflow);
-            }
-            if (forwardOwner != null) {
-                if (bytecodeRescue.isOutsideScope(forwardOwner)) {
-                    return EXTERNAL;
-                }
-                BytecodeRescue.Rescue forwardRescue =
-                        bytecodeRescue.methodRescueWithOwner(mce, forwardOwner, sawStackOverflow[0]);
-                if (forwardRescue != null) {
-                    return new Rescued(forwardRescue);
-                }
-            }
-        }
-        // receiver の型が取れなくても、chain の起点の静的型が scope の外にあるか、lambda の parameter が
-        // 受ける functional interface の型が scope の外にあれば external に分類する。根拠に scope の中の
-        // 型が現れるときは、偽の除外を避けて diagnostic に残す。
-        if (receiverOwner == null
-                && (bytecodeRescue.chainRootIsExternal(mce, enclosingTypeNode, sawStackOverflow[0])
-                        || bytecodeRescue.lambdaParamReceiverIsExternal(mce))) {
             return EXTERNAL;
         }
         return UNRESOLVED;

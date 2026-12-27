@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 導出の根拠は、AST の宣言型、classes の Signature 属性、JDK のコレクションの API が宣言する
  * generic の意味に限る。
  */
-@DisplayName("型伝播救済層の generic 前進導出")
+@DisplayName("generic の戻り値と JDK の連鎖を含む呼び出し")
 class ChainTypePropagationTest {
 
     @TempDir

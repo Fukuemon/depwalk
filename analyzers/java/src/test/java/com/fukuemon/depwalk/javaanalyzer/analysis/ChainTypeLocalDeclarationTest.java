@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 探すのは、使う位置から外側へスコープを辿って最初に見える宣言である。
  * 推論を壊すために、走査する source の getter を除き、bytecode にだけ getter を置く。
  */
-@DisplayName("型伝播救済で、local 変数の宣言から型を導く")
+@DisplayName("local 変数の宣言から型が決まる呼び出し")
 class ChainTypeLocalDeclarationTest {
 
     private static final String ITEM_GET_CODE = "java:com.example.Item#getCode()";

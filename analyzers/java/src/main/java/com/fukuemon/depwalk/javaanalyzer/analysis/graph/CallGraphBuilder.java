@@ -135,7 +135,7 @@ public final class CallGraphBuilder {
         this.methodSymbols =
                 new MethodSymbolFactory(accumulator, sourceLocations, sourceMethodIndex, reachableOwners);
         this.bytecodeRescue =
-                new BytecodeRescue(sootUpIndex, declIndex, bytecodeIndex, reachableOwners, sourceMethodIndex);
+                new BytecodeRescue(sootUpIndex, declIndex, bytecodeIndex, reachableOwners);
         this.ledger = ledger;
         this.gapLedger = gapLedger;
         this.sourceMethodIndex = sourceMethodIndex;
@@ -663,37 +663,12 @@ public final class CallGraphBuilder {
             Node callNode, CallSiteId.CallKind kind, WalkContext ctx,
             UnresolvedCallClassifier.Classification classification, PendingDiagnostic pending) {
         switch (classification) {
-            case UnresolvedCallClassifier.Rescued rescued when rescued.rescue().owner().anonymous() ->
-                    emitAnonymousMemberCall(callNode, kind, ctx, rescued.rescue(), pending);
             case UnresolvedCallClassifier.Rescued rescued ->
                     emitBytecodeOnlyCall(callNode, kind, ctx, rescued.rescue());
             case UnresolvedCallClassifier.External _ -> commitExcludedExternal(callNode, kind, ctx);
             case UnresolvedCallClassifier.Unresolved _ -> reportAndCommitUnresolved(
                     callNode, kind, ctx, pending.reason(), pending.target(), pending.metadata().get());
         }
-    }
-
-    /**
-     * 匿名クラス (enum の定数の本体を含む) の member への救済は、source の宣言が 1 つに決まるときだけ
-     * その宣言への edge にし、決まらないときは解決の失敗として記録する。匿名クラスの member は source に
-     * 宣言があるので、bytecode だけにある member の形では出力しない。
-     */
-    private void emitAnonymousMemberCall(
-            Node callNode, CallSiteId.CallKind kind, WalkContext ctx, BytecodeRescue.Rescue rescue,
-            PendingDiagnostic pending) {
-        SourceMethodIndex.AnonymousMember member = sourceMethodIndex
-                .findAnonymousMember(new SootUpTypeHierarchyIndex.MethodCandidate(
-                        rescue.declaringType(), rescue.methodNameToken(), rescue.parameterTypes()))
-                .orElse(null);
-        if (member == null) {
-            reportAndCommitUnresolved(
-                    callNode, kind, ctx, pending.reason(), pending.target(), pending.metadata().get());
-            return;
-        }
-        Map<String, Object> metadata = kind == CallSiteId.CallKind.METHOD_REFERENCE
-                ? CallEdgeMetadata.forMethodReference(member.dispatch(), ctx.viaLambda())
-                : CallEdgeMetadata.forCall(member.dispatch(), ctx.viaLambda());
-        emitResolvedEdge(callNode, kind, ctx, member.symbol(), metadata);
     }
 
     private void commitDiagnostic(
