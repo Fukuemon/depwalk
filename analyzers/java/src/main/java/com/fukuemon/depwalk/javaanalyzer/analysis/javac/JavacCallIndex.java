@@ -599,6 +599,18 @@ public final class JavacCallIndex {
         }
         String binaryName = elements.getBinaryName(te).toString();
         boolean stubbable = canInsertStubs(te);
+        if (!stubbable) {
+            // ローカルの型の constructor は、下で読む .class のメンバーに含まれない。捕捉した値の引数で引数の数が
+            // ずれるので constructor の数だけを比べ、生成されたものがあれば全ての引数の数を不採用にする。
+            // javac がソースから作る constructor も、ソースの側に数える。
+            List<ExecutableElement> sourceConstructors = ElementFilter.constructorsIn(te.getEnclosedElements());
+            if (hasExplicitConstructor(sourceConstructors, elements)
+                    && stubber.countClassConstructors(binaryName) > sourceConstructors.size()) {
+                out.computeIfAbsent(binaryName, ignored -> new ArrayList<>())
+                        .add(new GeneratedMemberStubber.UnresolvableMember(
+                                binaryName, MethodIds.CONSTRUCTOR_TOKEN, 0, true));
+            }
+        }
         List<GeneratedMemberStubber.ClassMethodSignature> classMethods = stubber.readEligibleClassMethods(
                 binaryName, isInterface, isEnum, isRecord, recordComponents, recordComponents.size());
         if (classMethods.isEmpty()) {
@@ -652,8 +664,7 @@ public final class JavacCallIndex {
             }
             int cmArity = cm.erasedParamBinaryNames().size();
             // スタブを差し込まない型のメソッドは、同じ名前がソースに無くても javac に見えない。
-            // constructor は、ローカルクラスが捕捉した値の引数を持つので、ソースの宣言がある場合だけ比べる。
-            boolean conflicts = !stubbable && !MethodIds.CONSTRUCTOR_TOKEN.equals(cm.name());
+            boolean conflicts = !stubbable;
             for (SourceMethodArity src : sourceArities) {
                 if (src.name().equals(cm.name())
                         && GeneratedMemberStubber.aritiesOverlap(src.arity(), src.varargs(), cmArity, cm.varargs())) {
@@ -680,6 +691,11 @@ public final class JavacCallIndex {
             }
         }
         return true;
+    }
+
+    private static boolean hasExplicitConstructor(List<ExecutableElement> constructors, Elements elements) {
+        return constructors.stream()
+                .anyMatch(constructor -> elements.getOrigin(constructor) == Elements.Origin.EXPLICIT);
     }
 
     private static boolean isInsertedDeclaration(
@@ -1011,6 +1027,7 @@ public final class JavacCallIndex {
         private final Set<SiteKey> indexedSites;
         private final Map<SiteKey, ResolvedCall> resolvedCalls;
         private final Map<TypeElement, Boolean> brokenHierarchyCache = new HashMap<>();
+        private final Map<TypeElement, Boolean> lacksClassFileCache = new HashMap<>();
         private final Set<Element> untrustedVariables = new HashSet<>();
         private boolean inStatement;
         private boolean statementTainted;
@@ -1367,7 +1384,9 @@ public final class JavacCallIndex {
                 return null;
             }
             // constructor を生成する annotation は、明示の constructor と併用できる。
-            if (lacksClassFile(declaringType) && hasExplicitConstructor(declaringType)) {
+            if (lacksClassFile(declaringType)
+                    && hasExplicitConstructor(
+                            ElementFilter.constructorsIn(declaringType.getEnclosedElements()), elements)) {
                 return null;
             }
             List<String> params = erasedParams(exec);
@@ -1562,14 +1581,9 @@ public final class JavacCallIndex {
 
         /** 匿名クラスと enum の定数の本体には、member を生成する annotation を付けられないので除く。 */
         private boolean lacksClassFile(TypeElement type) {
-            return type.getNestingKind() != NestingKind.ANONYMOUS
-                    && sourceFileOfType(type) != null
-                    && !stubber.hasProjectClassFile(elements.getBinaryName(type).toString().replace('.', '/'));
-        }
-
-        private boolean hasExplicitConstructor(TypeElement type) {
-            return ElementFilter.constructorsIn(type.getEnclosedElements()).stream()
-                    .anyMatch(constructor -> elements.getOrigin(constructor) == Elements.Origin.EXPLICIT);
+            return lacksClassFileCache.computeIfAbsent(type, t -> t.getNestingKind() != NestingKind.ANONYMOUS
+                    && sourceFileOfType(t) != null
+                    && !stubber.hasProjectClassFile(elements.getBinaryName(t).toString().replace('.', '/')));
         }
 
         /**

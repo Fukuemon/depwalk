@@ -1039,6 +1039,22 @@ final class GeneratedMemberStubber {
         return descriptor;
     }
 
+    /** {@code .class} が宣言する constructor の数を返す。synthetic は数えず、{@code .class} が無いか読めない場合は 0。 */
+    long countClassConstructors(String binaryName) {
+        Path classFile = findProjectClassFile(binaryName.replace('.', '/'));
+        if (classFile == null) {
+            return 0;
+        }
+        try {
+            return ClassFile.of().parse(classFile).methods().stream()
+                    .filter(method -> "<init>".equals(method.methodName().stringValue())
+                            && !method.flags().has(AccessFlag.SYNTHETIC))
+                    .count();
+        } catch (IOException | RuntimeException e) {
+            return 0;
+        }
+    }
+
     boolean hasProjectClassFile(String internalName) {
         return findProjectClassFile(internalName) != null;
     }

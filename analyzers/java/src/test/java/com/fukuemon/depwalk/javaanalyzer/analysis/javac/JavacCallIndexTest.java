@@ -3001,6 +3001,72 @@ class JavacCallIndexTest {
         assertNoEdgeAndUnresolved(ran, "java:a.T#other(java.util.function.Function,a.C)", "java:a.Opt#s()");
     }
 
+    @Test
+    @DisplayName("ローカルの型の .class にソースより多い constructor があれば、引数の数によらず constructor の呼び出しを不採用にする")
+    void generatedConstructorOfLocalClassIsRejected() throws Exception {
+        String t = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    void same(Function<Opt, Object> g) {
+                        class L {
+                            L(Object o) {}
+                            %s
+                        }
+                        g = g != null ? g : o -> new L(o.s());
+                    }
+                    void other(Function<Opt, Object> g) {
+                        class M {
+                            class N {
+                                N(Object o) {}
+                                %s
+                            }
+                        }
+                        M m = new M();
+                        g = g != null ? g : o -> m.new N(o.s());
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyzeWithout("local-ctor",
+                Map.of("a/T.java", t.formatted("", "")),
+                Map.of("a/T.java", t.formatted("L(String o) {}", "N(String a, String b) {}")));
+        assertRejected(ran, "java:a.T$1L#<init>(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#other(java.util.function.Function)",
+                "java:a.T$1M$N#<init>(java.lang.Object)");
+    }
+
+    @Test
+    @DisplayName("生成された constructor が無いローカルの型は、値の捕捉と暗黙の canonical constructor があっても解決する")
+    void explicitConstructorOfCompleteLocalTypeIsResolved() throws Exception {
+        String t = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    void captured(Function<Opt, Object> g, String cap) {
+                        class L {
+                            L(Object o) { cap.trim(); }
+                        }
+                        g = g != null ? g : o -> new L(o.s());
+                    }
+                    void records(Function<Opt, Object> g) {
+                        record R(String a) {
+                            R(Object o, int n) { this(o.toString()); }
+                        }
+                        g = g != null ? g : o -> new R(o.s(), 1);
+                        g = g != null ? g : o -> new R(o.s());
+                    }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyzeWithout("local-ctor-complete", Map.of("a/T.java", t), Map.of());
+        String captured = "java:a.T#captured(java.util.function.Function,java.lang.String)";
+        String records = "java:a.T#records(java.util.function.Function)";
+        assertEdge(ran, captured, "java:a.T$1L#<init>(java.lang.Object)");
+        assertEdge(ran, captured, "java:a.Opt#s()");
+        assertEdge(ran, records, "java:a.T$1R#<init>(java.lang.Object,int)");
+        assertEdge(ran, records, "java:a.T$1R#<init>(java.lang.String)");
+        assertEdge(ran, records, "java:a.Opt#s()");
+    }
+
     /**
      * {@code sources} を解析する。{@code .class} は {@code generated} で上書きしたソースからコンパイルし、
      * {@code dropped} を消す。{@code a.Opt} は共通で足す。
