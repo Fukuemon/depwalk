@@ -116,11 +116,17 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - 言語レベルは context の設定から `--release`（および対応時は `--enable-preview`）へ写像する。
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。
-  - 同名・同引数数の overload や、引数あり生成 constructor と併用する引数なし生成 constructor もスタブ注入して javac に選ばせる。
-  - 生成された入れ子の型は、種別（class・interface・enum・record）と superclass・interfaces をスタブへ書く。正しく書けない型を使う呼び出しは採用しない。
+  - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
+  - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるとき（古い `.class` や単純名一致の別型）は、`.class` 側をスタブにしない。対象型・名前・引数数を記録し、javac 索引でその呼び出しを不採用にして診断へ残す。
+  - 引数あり生成 constructor と併用する引数なし生成 constructor もスタブ注入する。
+  - 生成された入れ子の型は、種別（class・interface・enum・record）と superclass・interfaces をスタブへ書く。正しく書けない型はスタブ化しない。
   - 出力は `project-bytecode` の契約（`sourceLocation: null`、`ownerSourceLocation`、`calleeOrigin: "project-bytecode-member"`）を保つ。
   - 挿入区間を記録することで、元ソースの行・列をずらさず、実ソース宣言と注入スタブ宣言を区別する。
   - 外部 jar にある同名クラスからはスタブ注入せず、型名経由の生成 instance メソッド呼び出しも偽の edge にしない。
+- **不採用の統一判定**: エラー型・欠落階層・選択に関係する ERROR 診断・記録済みの不採用メンバーを含む式は信用しない。
+  - 判定はレシーバ、`outer.new Inner()` の外側式、method reference の修飾子、引数へ共通に適用する。
+  - 継承元が欠けた内側のクラスからの無修飾の識別子（field・型・メソッド）と、不採用呼び出しから型推論した変数（`var`・拡張 for の `var`・型省略 lambda 引数）も対象にする。
+  - 呼び出し先の選択に関係しない checked 例外の未処理と抽象メソッドの未実装のエラーは、不採用の根拠から外す。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
   - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
@@ -130,6 +136,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して既存の解決で継続する。
   - `OutOfMemoryError` が実行例外に包まれて返った場合は、ラップを外して再送出する。
   - 位置が一致しない call site は既存の解決へフォールバックする。stderr の `callSites=` 行に `javacMismatch=<N>`（全 context 利用不可時は `unavailable`）を出力する。
+  - 一部の context だけ javac が利用不可のときは、`javacMismatch=<N>` に続けて `javacUnavailableContexts=<M>` を出力する。
 
 ### solver の層での bytecode member の合成
 
