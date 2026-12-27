@@ -231,7 +231,8 @@ class JavacPriorityTest {
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
                 workspace, AnalysisTestSupport.classpathMetadata(apiJar.toString(), classes.toString()));
 
-        assertEquals(Set.of("java:com.example.Outer#touch()"),
+        // 宣言型の線は候補の線として残る。
+        assertEquals(Set.of("java:api.Base#touch()", "java:com.example.Outer#touch()"),
                 callees(ran, "java:com.example.Outer$Inner#run()", "touch"), () -> ran.records().toString());
     }
 
