@@ -2408,8 +2408,8 @@ class JavacCallIndexTest {
     }
 
     @Test
-    @DisplayName("imo-D: 同じ部分式を含む長いメソッド連鎖でも位置計算と再走査を抑えて解決でき、変数を参照する式は誤キャッシュしない")
-    void longMethodChainIsFastAndVariableReferencesAreNotStaleCached() throws Exception {
+    @DisplayName("imo-D: 長いメソッド連鎖を時間内に解決できる")
+    void longMethodChainIsFast() throws Exception {
         Path workspace = Files.createDirectories(temp.resolve("imoD-ws")).toRealPath();
         StringBuilder chain = new StringBuilder("this");
         for (int i = 0; i < 300; i++) {
