@@ -1447,6 +1447,10 @@ public final class JavacCallIndex {
                             || isInheritedWithoutClassFile(upperBoundTypes(receiverMirror), declaringType)) {
                         return null;
                     }
+                    TypeElement enumOfBody = enumOfConstantBody(receiverMirror, declaringType);
+                    if (enumOfBody != null) {
+                        receiver = receiverOf(enumOfBody);
+                    }
                     receiverBinary = receiver.binaryName();
                     receiverSource = receiver.sourceFile();
                     receiverConstraints = receiver.constraints();
@@ -1472,9 +1476,11 @@ public final class JavacCallIndex {
                             || isInheritedWithoutClassFile(List.of(enclosingReceiver), declaringType)) {
                         return null;
                     }
-                    receiverBinary = elements.getBinaryName(enclosingReceiver).toString();
-                    receiverSource = sourceFileOfType(enclosingReceiver);
-                    receiverConstraints = List.of(receiverBinary);
+                    TypeElement enumOfBody = enumOfConstantBody(enclosingReceiver.asType(), declaringType);
+                    ReceiverInfo receiver = receiverOf(enumOfBody != null ? enumOfBody : enclosingReceiver);
+                    receiverBinary = receiver.binaryName();
+                    receiverSource = receiver.sourceFile();
+                    receiverConstraints = receiver.constraints();
                 }
             }
 
@@ -1527,6 +1533,10 @@ public final class JavacCallIndex {
                 if (receiver.hasBrokenHierarchy()
                         || isInheritedWithoutClassFile(upperBoundTypes(qualifierMirror), declaringType)) {
                     return null;
+                }
+                TypeElement enumOfBody = enumOfConstantBody(qualifierMirror, declaringType);
+                if (enumOfBody != null) {
+                    receiver = receiverOf(enumOfBody);
                 }
                 receiverBinary = receiver.binaryName();
                 receiverSource = receiver.sourceFile();
@@ -1712,6 +1722,27 @@ public final class JavacCallIndex {
                         constraints, hasErrorInHierarchy(te));
             }
             return new ReceiverInfo(null, null, constraints, false);
+        }
+
+        private ReceiverInfo receiverOf(TypeElement type) {
+            String binaryName = elements.getBinaryName(type).toString();
+            return new ReceiverInfo(binaryName, sourceFileOfType(type), List.of(binaryName), false);
+        }
+
+        /**
+         * 受け手が enum の定数の本体で、呼び出す member の宣言が本体に無いときに、その enum を返す。
+         * それ以外は {@code null} を返す。本体に無い member の帰属型と候補の線は、enum を受け手にする。
+         */
+        private TypeElement enumOfConstantBody(TypeMirror receiver, TypeElement declaringType) {
+            return receiver instanceof DeclaredType declared
+                            && declared.asElement() instanceof TypeElement body
+                            && body.getNestingKind() == NestingKind.ANONYMOUS
+                            && !body.equals(declaringType)
+                            && body.getSuperclass() instanceof DeclaredType superType
+                            && superType.asElement() instanceof TypeElement enumType
+                            && enumType.getKind() == ElementKind.ENUM
+                    ? enumType
+                    : null;
         }
 
         /** 型変数と交差型は erasure が最初の上限だけを残すので、全ての上限をたどる。 */

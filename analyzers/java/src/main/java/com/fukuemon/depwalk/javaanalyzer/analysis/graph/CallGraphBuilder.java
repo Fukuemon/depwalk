@@ -389,6 +389,9 @@ public final class CallGraphBuilder {
         // 通常 external target として excluded 終端し、listener への edge は outcome
         // ledger の外で emit される。
         eventEdges.emit(mce, ctx);
+        if (tryEmitFromJavac(mce, CallSiteId.CallKind.METHOD_CALL, ctx)) {
+            return;
+        }
         ResolvedMethodDeclaration resolved;
         SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly;
         TypeSite receiverSite = null;
@@ -412,9 +415,6 @@ public final class CallGraphBuilder {
             // resolve やシンボル構築に失敗した call は callable invocation 追跡の対象外
             // (CallableInvocationEdgeEmitter は解決済み宣言を前提とする)。
             ResolutionFailures.rethrowUnlessIsolable(e);
-            if (tryEmitFromJavac(mce, CallSiteId.CallKind.METHOD_CALL, ctx)) {
-                return;
-            }
             recordResolutionFailure(
                     mce, CallSiteId.CallKind.METHOD_CALL, ctx,
                     unresolvedCallClassifier.classifyMethodCall(
@@ -471,14 +471,14 @@ public final class CallGraphBuilder {
 
     private void processObjectCreation(ObjectCreationExpr oce, WalkContext ctx) {
         observeJavacSite(oce, CallSiteId.CallKind.OBJECT_CREATION);
+        if (tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
+            return;
+        }
         PreparedConstructorCall prepared;
         try {
             prepared = prepareConstructorCall(oce.resolve());
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
-            if (tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
-                return;
-            }
             recordResolutionFailure(
                     oce, CallSiteId.CallKind.OBJECT_CREATION, ctx,
                     unresolvedCallClassifier.classifyObjectCreation(oce, e instanceof StackOverflowError),
@@ -493,14 +493,14 @@ public final class CallGraphBuilder {
 
     private void processExplicitConstructorInvocation(ExplicitConstructorInvocationStmt ecis, WalkContext ctx) {
         observeJavacSite(ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION);
+        if (tryEmitFromJavac(ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx)) {
+            return;
+        }
         PreparedConstructorCall prepared;
         try {
             prepared = prepareConstructorCall(ecis.resolve());
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
-            if (tryEmitFromJavac(ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx)) {
-                return;
-            }
             recordResolutionFailure(
                     ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx,
                     unresolvedCallClassifier.classifyExplicitConstructorInvocation(
@@ -770,7 +770,8 @@ public final class CallGraphBuilder {
     }
 
     /**
-     * JavaParser が解決できなかった call site を、既存のバイトコード救済より先に javac 索引で解決する。
+     * call site を javac 索引の解決結果で出力する。JavaParser の解決と救済より先に呼び、{@code false} の
+     * ときだけ JavaParser の解決へ進む。ここで出た例外は捕まえず、解析の失敗にする。
      * 生成 member スタブは {@code project-bytecode} 契約で出力し、実ソース宣言は宣言位置経由で
      * {@link SourceMethodIndex} へ結び付けて {@link BinaryNames} 規則の methodId を維持する。
      */
