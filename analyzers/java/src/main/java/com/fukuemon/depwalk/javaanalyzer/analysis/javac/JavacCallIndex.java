@@ -174,7 +174,7 @@ public final class JavacCallIndex {
                 Path workspaceRoot,
                 SourceSetAnalysisContext context,
                 List<Path> contextFiles,
-                List<Path> analysisFiles,
+                Map<Path, List<Path>> analysisPathsByReal,
                 List<Path> dependencySourceRoots,
                 List<Path> projectOutputs);
     }
@@ -229,11 +229,11 @@ public final class JavacCallIndex {
             Path workspaceRoot,
             SourceSetAnalysisContext context,
             List<Path> contextFiles,
-            List<Path> analysisFiles,
+            Map<Path, List<Path>> analysisPathsByReal,
             List<Path> dependencySourceRoots,
             List<Path> projectOutputs) {
         return buildWithCompiler(
-                workspaceRoot, context, contextFiles, analysisFiles, dependencySourceRoots, projectOutputs,
+                workspaceRoot, context, contextFiles, analysisPathsByReal, dependencySourceRoots, projectOutputs,
                 ToolProvider::getSystemJavaCompiler);
     }
 
@@ -241,7 +241,7 @@ public final class JavacCallIndex {
             Path workspaceRoot,
             SourceSetAnalysisContext context,
             List<Path> contextFiles,
-            List<Path> analysisFiles,
+            Map<Path, List<Path>> analysisPathsByReal,
             List<Path> dependencySourceRoots,
             List<Path> projectOutputs,
             Supplier<JavaCompiler> compilerSupplier) {
@@ -350,7 +350,6 @@ public final class JavacCallIndex {
                 Types types = task.getTypes();
                 Path realWorkspaceRoot = normalizeReal(workspaceRoot);
                 Map<Path, List<Path>> contextPathsByReal = pathsByReal(contextFiles);
-                Map<Path, List<Path>> analysisPathsByReal = pathsByReal(analysisFiles);
 
                 Map<String, List<GeneratedMemberStubber.UnresolvableMember>> unresolvableMembersByOwner =
                         new HashMap<>();
@@ -892,7 +891,7 @@ public final class JavacCallIndex {
     }
 
     /** 実体の path から、同じ実体を指す解析対象の path を {@code files} の順で引く対応を作る。 */
-    private static Map<Path, List<Path>> pathsByReal(List<Path> files) {
+    public static Map<Path, List<Path>> pathsByReal(List<Path> files) {
         Map<Path, List<Path>> result = new HashMap<>();
         for (Path file : files) {
             result.computeIfAbsent(normalizeReal(file), ignored -> new ArrayList<>()).add(file);
@@ -901,7 +900,7 @@ public final class JavacCallIndex {
     }
 
     /**
-     * javac が読んだ実体の path を、解析対象として出力する path に直す。実体そのものが解析対象なら実体を返し、
+     * javac が読んだ実体の path を、解析対象として索引を引く path に直す。実体そのものが解析対象なら実体を返し、
      * symlink だけが解析対象なら最初の symlink を返す。どちらでもなければ実体を返す。
      */
     private static Path analysisPath(Path real, Map<Path, List<Path>> analysisPathsByReal) {
