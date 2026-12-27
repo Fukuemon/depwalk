@@ -323,7 +323,7 @@ class SameUnitBytecodeMemberTest {
         AnalysisTestSupport.Ran fallback = AnalysisTestSupport.runWithJavacIndexBuilder(
                 workspace,
                 AnalysisTestSupport.classesDirMetadata(classes),
-                (ws, ctx, files, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
+                (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
         assertEquals(1, fallback.exitCode(), fallback.stderr());
         assertTrue(fallback.byType("error").stream()
                         .anyMatch(error -> "JAVA_INCOMPLETE_ANALYSIS".equals(error.get("code"))),

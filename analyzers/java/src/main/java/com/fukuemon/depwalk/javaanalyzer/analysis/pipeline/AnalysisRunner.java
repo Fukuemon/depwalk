@@ -515,6 +515,7 @@ public final class AnalysisRunner {
                     workspaceRoot,
                     context,
                     files,
+                    scope.allFiles(),
                     List.copyOf(dependencySourceRoots),
                     projectOutputsByContext.getOrDefault(context.id(), List.of()));
             result.put(context.id(), index);

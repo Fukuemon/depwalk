@@ -174,6 +174,7 @@ public final class JavacCallIndex {
                 Path workspaceRoot,
                 SourceSetAnalysisContext context,
                 List<Path> contextFiles,
+                List<Path> analysisFiles,
                 List<Path> dependencySourceRoots,
                 List<Path> projectOutputs);
     }
@@ -228,10 +229,11 @@ public final class JavacCallIndex {
             Path workspaceRoot,
             SourceSetAnalysisContext context,
             List<Path> contextFiles,
+            List<Path> analysisFiles,
             List<Path> dependencySourceRoots,
             List<Path> projectOutputs) {
         return buildWithCompiler(
-                workspaceRoot, context, contextFiles, dependencySourceRoots, projectOutputs,
+                workspaceRoot, context, contextFiles, analysisFiles, dependencySourceRoots, projectOutputs,
                 ToolProvider::getSystemJavaCompiler);
     }
 
@@ -239,6 +241,7 @@ public final class JavacCallIndex {
             Path workspaceRoot,
             SourceSetAnalysisContext context,
             List<Path> contextFiles,
+            List<Path> analysisFiles,
             List<Path> dependencySourceRoots,
             List<Path> projectOutputs,
             Supplier<JavaCompiler> compilerSupplier) {
@@ -346,6 +349,8 @@ public final class JavacCallIndex {
                 Elements elements = task.getElements();
                 Types types = task.getTypes();
                 Path realWorkspaceRoot = normalizeReal(workspaceRoot);
+                Map<Path, List<Path>> contextPathsByReal = pathsByReal(contextFiles);
+                Map<Path, List<Path>> analysisPathsByReal = pathsByReal(analysisFiles);
 
                 Map<String, List<GeneratedMemberStubber.UnresolvableMember>> unresolvableMembersByOwner =
                         new HashMap<>();
@@ -377,23 +382,27 @@ public final class JavacCallIndex {
                         continue;
                     }
                     List<ErrorSpan> sourceErrors = errorSpansByFile.getOrDefault(cuRealPath, List.of());
-                    String relPath = RelativePaths.toRecordPath(realWorkspaceRoot.relativize(cuRealPath).toString());
-                    new CallSiteScanner(
-                            stubber,
-                            cu,
-                            relPath,
-                            realWorkspaceRoot,
-                            stubbed,
-                            stubbedByPath,
-                            sourceErrors,
-                            unresolvableMembersByOwner,
-                            unresolvableFieldsByOwner,
-                            trees,
-                            positions,
-                            elements,
-                            types,
-                            indexedSites,
-                            resolvedCalls).scan(cu, null);
+                    // 呼び出しの位置は解析対象の path で引くので、同じ実体を指す path の全てで登録する。
+                    for (Path analyzed : contextPathsByReal.getOrDefault(cuRealPath, List.of(cuRealPath))) {
+                        String relPath = RelativePaths.toRecordPath(realWorkspaceRoot.relativize(analyzed).toString());
+                        new CallSiteScanner(
+                                stubber,
+                                cu,
+                                relPath,
+                                realWorkspaceRoot,
+                                stubbed,
+                                stubbedByPath,
+                                sourceErrors,
+                                unresolvableMembersByOwner,
+                                unresolvableFieldsByOwner,
+                                trees,
+                                positions,
+                                elements,
+                                types,
+                                analysisPathsByReal,
+                                indexedSites,
+                                resolvedCalls).scan(cu, null);
+                    }
                 }
             }
             return new JavacCallIndex(true, null, Set.copyOf(indexedSites), Map.copyOf(resolvedCalls));
@@ -882,6 +891,24 @@ public final class JavacCallIndex {
         return sb.toString();
     }
 
+    /** 実体の path から、同じ実体を指す解析対象の path を {@code files} の順で引く対応を作る。 */
+    private static Map<Path, List<Path>> pathsByReal(List<Path> files) {
+        Map<Path, List<Path>> result = new HashMap<>();
+        for (Path file : files) {
+            result.computeIfAbsent(normalizeReal(file), ignored -> new ArrayList<>()).add(file);
+        }
+        return result;
+    }
+
+    /**
+     * javac が読んだ実体の path を、解析対象として出力する path に直す。実体そのものが解析対象なら実体を返し、
+     * symlink だけが解析対象なら最初の symlink を返す。どちらでもなければ実体を返す。
+     */
+    private static Path analysisPath(Path real, Map<Path, List<Path>> analysisPathsByReal) {
+        List<Path> paths = analysisPathsByReal.get(real);
+        return paths == null || paths.contains(real) ? real : paths.get(0);
+    }
+
     private static Path normalizeReal(Path path) {
         try {
             return path.toRealPath();
@@ -1017,6 +1044,7 @@ public final class JavacCallIndex {
         private final Path workspaceRoot;
         private final GeneratedMemberStubber.StubbedSource stubbed;
         private final Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath;
+        private final Map<Path, List<Path>> analysisPathsByReal;
         private final List<ErrorSpan> sourceErrors;
         private final Map<String, List<GeneratedMemberStubber.UnresolvableMember>> unresolvableMembersByOwner;
         private final Map<String, Set<String>> unresolvableFieldsByOwner;
@@ -1048,9 +1076,11 @@ public final class JavacCallIndex {
                 SourcePositions positions,
                 Elements elements,
                 Types types,
+                Map<Path, List<Path>> analysisPathsByReal,
                 Set<SiteKey> indexedSites,
                 Map<SiteKey, ResolvedCall> resolvedCalls) {
             this.stubber = stubber;
+            this.analysisPathsByReal = analysisPathsByReal;
             this.cu = cu;
             this.relPath = relPath;
             this.workspaceRoot = workspaceRoot;
@@ -1802,16 +1832,17 @@ public final class JavacCallIndex {
             if (!(declLeaf instanceof MethodTree)) {
                 return new DeclarationInfo(false, null);
             }
-            if (!declRealPath.startsWith(workspaceRoot)) {
+            Path declPathInScope = analysisPath(declRealPath, analysisPathsByReal);
+            if (!declPathInScope.startsWith(workspaceRoot)) {
                 return new DeclarationInfo(false, null);
             }
             SourceLineMap.Position pos = declStubbed.originalPosition(declStart);
-            String declRel = RelativePaths.toRecordPath(workspaceRoot.relativize(declRealPath).toString());
+            String declRel = RelativePaths.toRecordPath(workspaceRoot.relativize(declPathInScope).toString());
             return new DeclarationInfo(false, new DeclarationLocation(declRel, pos.line(), pos.column()));
         }
 
         /**
-         * 型宣言が実ソース (注入スタブではない) にある場合、そのファイルの正規化済みパスを返す。
+         * 型宣言が実ソース (注入スタブではない) にある場合、そのファイルの解析対象としての path を返す。
          * 生成されたネストクラス (Lombok の Builder 等) や外部 jar / JDK の型には {@code null} を返す。
          */
         private Path sourceFileOfType(TypeElement typeElement) {
@@ -1826,7 +1857,7 @@ public final class JavacCallIndex {
             if (typeStubbed != null && typeStart >= 0 && typeStubbed.isInsertedOffset(typeStart)) {
                 return null;
             }
-            return typeRealPath;
+            return analysisPath(typeRealPath, analysisPathsByReal);
         }
 
         private boolean isWellTyped(ExecutableElement exec) {
