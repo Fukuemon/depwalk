@@ -1486,26 +1486,40 @@ public final class JavacCallIndex {
 
         /** 無修飾の static メソッドは、static import した型が持つ、javac には見えないメンバーにも隠され得る。 */
         private boolean isUntrustedThroughStaticImport(TypeElement declaringType, String methodName, int argCount) {
+            return staticImportedTypes(methodName).stream().anyMatch(type ->
+                    hasUnresolvableMemberInHierarchy(type, methodName, argCount, false, true)
+                            || types.isSubtype(
+                                            types.erasure(type.asType()), types.erasure(declaringType.asType()))
+                                    && isInheritedWithoutClassFile(type, declaringType));
+        }
+
+        /** 名前を指定した static import と {@code *} の static import が指す型。 */
+        private List<TypeElement> staticImportedTypes(String memberName) {
+            List<TypeElement> result = new ArrayList<>();
             for (ImportTree imported : cu.getImports()) {
-                if (!imported.isStatic()
-                        || !(imported.getQualifiedIdentifier() instanceof MemberSelectTree select)
-                        || !(select.getIdentifier().contentEquals(methodName)
+                if (imported.isStatic()
+                        && imported.getQualifiedIdentifier() instanceof MemberSelectTree select
+                        && (select.getIdentifier().contentEquals(memberName)
                                 || select.getIdentifier().contentEquals("*"))) {
-                    continue;
-                }
-                TypeElement type = elements.getTypeElement(select.getExpression().toString());
-                if (type == null) {
-                    continue;
-                }
-                if (hasUnresolvableMemberInHierarchy(type, methodName, argCount, false, true)) {
-                    return true;
-                }
-                if (types.isSubtype(types.erasure(type.asType()), types.erasure(declaringType.asType()))
-                        && isInheritedWithoutClassFile(type, declaringType)) {
-                    return true;
+                    TypeElement type = elements.getTypeElement(select.getExpression().toString());
+                    if (type != null) {
+                        result.add(type);
+                    }
                 }
             }
-            return false;
+            return result;
+        }
+
+        /** 無修飾の field が、欠落した囲みクラス、書けない field、static import した型の書けない field に当たるかを判定する。 */
+        private boolean isUntrustedUnqualifiedField(TreePath usage, TypeElement declaringType, String fieldName) {
+            ImplicitReceiver implicit = walkEnclosingTo(usage, declaringType, true);
+            if (implicit.brokenEnclosingHierarchy()
+                    || hasUnresolvableFieldInEnclosing(usage, declaringType, fieldName)) {
+                return true;
+            }
+            return !implicit.foundEnclosing()
+                    && staticImportedTypes(fieldName).stream()
+                            .anyMatch(type -> hasUnresolvableFieldInHierarchy(type, fieldName, new HashSet<>()));
         }
 
         /**
@@ -1695,8 +1709,7 @@ public final class JavacCallIndex {
                 ElementKind kind = el.getKind();
                 if (kind == ElementKind.FIELD || kind == ElementKind.ENUM_CONSTANT) {
                     return el.getEnclosingElement() instanceof TypeElement declaringType
-                            && (walkEnclosingTo(current, declaringType, true).brokenEnclosingHierarchy()
-                                    || hasUnresolvableFieldInEnclosing(current, declaringType, name));
+                            && isUntrustedUnqualifiedField(current, declaringType, name);
                 }
                 if (el instanceof TypeElement targetType) {
                     TypeElement ownerType = targetType.getEnclosingElement() instanceof TypeElement te ? te : targetType;

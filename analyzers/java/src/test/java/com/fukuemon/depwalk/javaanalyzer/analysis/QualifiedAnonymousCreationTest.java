@@ -444,14 +444,9 @@ class QualifiedAnonymousCreationTest {
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
         String caller = "java:example.Outer$1#withMissingAnno(java.lang.String)";
-        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
-                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
-                                && "java:example.Outer#make()".equals(e.get("calleeMethodId"))),
-                () -> "expected Outer#run() -> Outer#make(): " + ran.byType("callEdge"));
-        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
-                        "java:example.Outer#run()".equals(e.get("callerMethodId"))
-                                && "java:example.Outer$Inner#<init>()".equals(e.get("calleeMethodId"))),
-                () -> "expected Outer#run() -> Outer$Inner#<init>(): " + ran.byType("callEdge"));
+        // 本体の未解決アノテーションは同じ文の ERROR なので、修飾式と生成の呼び出しも javac の結果を使わない。
+        assertCallAccountedFor(ran, "java:example.Outer#run()", "java:example.Outer#make()", 11);
+        assertCallAccountedFor(ran, "java:example.Outer#run()", "java:example.Outer$Inner#<init>()", 11);
         assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#<init>()", 21);
         assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#<init>(example.Outer$Inner)", 22);
         assertCallAccountedFor(ran, caller, "java:example.Outer$1$1Local#take(example.Outer$Inner)", 23);

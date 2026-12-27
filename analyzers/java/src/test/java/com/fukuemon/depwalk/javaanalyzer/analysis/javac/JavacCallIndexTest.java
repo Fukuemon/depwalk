@@ -2655,8 +2655,9 @@ class JavacCallIndexTest {
                 """);
         sources.put("a/D.java", "package a; public class D {}");
         sources.put("b/D.java", "package b; public class D {}");
-        sources.put("a/$G.java", "package a; public class $G {}");
-        sources.put("a/XB.java", "package a; public class XB { public static Object m(Object o) { return o; } }");
+        sources.put("a/$G.java", "package a; public class $G { public void s() {} }");
+        sources.put("a/XB.java",
+                "package a; public class XB { public static Opt F; public static Object m(Object o) { return o; } }");
         String x = "package a; public class %s extends XB {\n%s}\n";
         Map<String, String> full = new HashMap<>();
         for (String name : List.of("X1", "X2")) {
@@ -2666,7 +2667,8 @@ class JavacCallIndexTest {
         for (String name : List.of("X3", "X4")) {
             sources.put("a/" + name + ".java", x.formatted(name, ""));
             full.put("a/" + name + ".java", x.formatted(name,
-                    "  public static Object m($G o) { return o; }\n  public static Object ok(String s) { return s; }\n"));
+                    "  public static $G F;\n  public static Object m($G o) { return o; }\n"
+                            + "  public static Object ok(String s) { return s; }\n"));
         }
         String caller = """
                 package a;
@@ -2685,6 +2687,13 @@ class JavacCallIndexTest {
                 import java.util.function.Function;
                 public class Ok {
                     Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> X3.ok(o.s()); }
+                }
+                """);
+        sources.put("a/C5.java", """
+                package a;
+                import static a.X3.F;
+                public class C5 {
+                    Runnable run(Runnable g) { return g != null ? g : F::s; }
                 }
                 """);
         sources.put("a/Fine.java", "package a; public class Fine { public Object f(Object o) { return o; } }");
@@ -2713,6 +2722,7 @@ class JavacCallIndexTest {
             assertNoEdgeAndUnresolved(ran, "java:a." + name + "#run(java.util.function.Function)",
                     "java:a.XB#m(java.lang.Object)");
         }
+        assertNoEdgeAndUnresolved(ran, "java:a.C5#run(java.lang.Runnable)", "java:a.Opt#s()");
         assertNoEdgeAndUnresolved(ran, "java:a.Z#ref(boolean,a.Fine)", "java:a.Fine#f(java.lang.Object)");
         // $ で始まる型の名前を書けないメンバーがあっても、同じクラスの他の生成メンバーは解決できる。
         assertEdge(ran, "java:a.Ok#run(java.util.function.Function)", "java:a.X3#ok(java.lang.String)");

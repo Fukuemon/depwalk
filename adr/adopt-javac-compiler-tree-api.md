@@ -31,7 +31,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 継承元が欠けたクラスは、クラスの全体を不採用にせず、欠落に当たった文だけを不採用にする。
 - **`.class` が無いクラスの継承メソッド**: 受け手のクラスか、受け手から宣言元の手前までの superclass のどれかに `.class` が無いとき、継承したメソッドを選んだ呼び出しは不採用にする。生成されるはずの overload が分からないためである。
   - static import を通して継承メソッドを選んだ呼び出しは、import した型にも同じ規則を適用する。
-- **古い `.class` の記録を調べる範囲**: 受け手が型変数か交差型のときは、全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型の記録も調べる。
+- **古い `.class` の記録を調べる範囲**: 受け手が型変数か交差型のときは、全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型の記録も調べる。static import した field を使う式は、import した型の書けない field も調べる。
 - **宣言位置による結び付けと帰属規則の維持**: 呼び出し先が実ソースにあるときは宣言位置で `SourceMethodIndex` と結び付け、`methodId` は `BinaryNames` の規則を維持する。
   - 外部の型を継承する匿名クラスの constructor は親型の constructor を `AttributionResolver` へ通し、edge を出さない規則を維持する。
 - **フォールバックと観測性**: javac が使えない環境（JRE、非対応の言語レベル、実行時の例外）では fatal にせず、`JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して既存の解決で継続する。
