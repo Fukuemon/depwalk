@@ -180,6 +180,9 @@ final class BytecodeRescue {
      *     確認できた場合のみ評価する
      */
     Rescue methodReferenceRescue(MethodReferenceExpr mre, IntSupplier samArity, boolean verifySupertypeOverloads) {
+        if (isThisOfEnumConstantBody(mre.getScope())) {
+            return null;
+        }
         String ownerBinaryName = methodReferenceOwner(mre);
         if (ownerBinaryName == null) {
             return null;

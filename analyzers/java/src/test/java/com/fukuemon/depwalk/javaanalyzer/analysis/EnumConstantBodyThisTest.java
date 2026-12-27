@@ -52,6 +52,34 @@ class EnumConstantBodyThisTest {
         assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
     }
 
+    private static final String REFERENCE = """
+            package com.example;
+            public enum E {
+                A {
+                    void run() { %s; }
+                    void f(String s) {}
+                };
+                void f(int i) {}
+            }
+            """;
+
+    @Test
+    @DisplayName("javac を使えないとき、this::f は enum の method に結び付けず未解決の診断にする")
+    void thisReferenceWithoutJavac(@TempDir Path root) throws Exception {
+        Run run = analyze(root, REFERENCE.formatted("java.util.function.Consumer<String> c = this::f"), false);
+
+        assertTrue(!run.callees().contains("java:com.example.E#f(int)"), () -> run.ran().records().toString());
+        assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+    }
+
+    @Test
+    @DisplayName("javac が不採用にした this::f は、enum の method に結び付けない")
+    void thisReferenceRejectedByJavac(@TempDir Path root) throws Exception {
+        Run run = analyze(root, REFERENCE.formatted("java.util.function.Consumer<String> c = this::f; c.accept(Missing.value())"), true);
+
+        assertTrue(!run.callees().contains("java:com.example.E#f(int)"), () -> run.ran().records().toString());
+    }
+
     // tests
     private record Run(AnalysisTestSupport.Ran ran) {
         Set<String> callees() {
