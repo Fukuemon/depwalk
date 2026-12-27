@@ -22,6 +22,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -51,6 +54,22 @@ public final class AnalysisTestSupport {
 
     /** JSON の object を {@code Map<String, Object>} として読むための Jackson の型。 */
     public static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() { };
+
+    /** {@code sources} を compile して {@code root/name.jar} にまとめる。 */
+    public static Path buildJar(Path root, String name, Map<String, String> sources) throws Exception {
+        Path classes = root.resolve(name + "-classes");
+        compileFixture(root.resolve(name + "-src"), classes, FIXTURE_RELEASE, List.of(), sources);
+        Path jarPath = root.resolve(name + ".jar");
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(jarPath));
+                Stream<Path> files = Files.walk(classes)) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+                jar.putNextEntry(new JarEntry(classes.relativize(file).toString().replace('\\', '/')));
+                Files.copy(file, jar);
+                jar.closeEntry();
+            }
+        }
+        return jarPath;
+    }
 
     public static Ran run(Path workspaceRoot, Map<String, Object> metadata) throws Exception {
         return run(workspaceRoot, List.of("."), metadata, null, null, null, null);

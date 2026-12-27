@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,8 +15,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.jar.JarEntry;
-import java.util.jar.JarOutputStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -25,6 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("enum の定数の本体と匿名クラスの binary name")
 class CompilerClassNameTest {
+
+    private static final JavacCallIndex.Builder UNAVAILABLE =
+            (ws, ctx, files, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
 
     private static final Path FIXTURE = Path.of("src/test/resources/fixtures/classnames");
 
@@ -605,8 +607,16 @@ class CompilerClassNameTest {
                 temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(apiJar),
                 Map.of("com/example/E.java", source));
         Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata(apiJar.toString(), classes.toString());
-        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+        AnalysisTestSupport.Ran javac = AnalysisTestSupport.run(workspace, metadata);
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.runWithJavacIndexBuilder(workspace, metadata, UNAVAILABLE);
 
+        assertEquals(0, javac.exitCode(), javac.stderr() + javac.records());
+        assertAll(
+                () -> assertEquals(Set.of(), candidateCalleesAtLine(javac, "java:com.example.E$1#run()", 5),
+                        () -> javac.records().toString()),
+                () -> assertEquals(Set.of(), candidateCalleesAtLine(javac, "java:com.example.E$1#run()", 6),
+                        () -> javac.records().toString()),
+                () -> assertEdge(javac, "java:com.example.E$1#run()", "java:com.example.E$1#f()"));
         assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
         // constraint: abstract メソッドを持たない enum E は bytecode 上で具象型扱いになるため、継承元の api.I#f() も候補に入る。
         Set<String> expectedCandidates = Set.of(
@@ -619,21 +629,8 @@ class CompilerClassNameTest {
     }
 
     private static Path buildExternalApiJar(Path root) throws Exception {
-        Path apiClasses = root.resolve("api-classes");
-        AnalysisTestSupport.compileFixture(
-                root.resolve("api-src"), apiClasses, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
-                Map.of("api/I.java", "package api; public interface I { default void f() {} }"));
-        Path apiJar = root.resolve("api.jar");
-        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(apiJar));
-                Stream<Path> files = Files.walk(apiClasses)) {
-            for (Path file : files.filter(Files::isRegularFile).toList()) {
-                String entryName = apiClasses.relativize(file).toString().replace('\\', '/');
-                jar.putNextEntry(new JarEntry(entryName));
-                Files.copy(file, jar);
-                jar.closeEntry();
-            }
-        }
-        return apiJar;
+        return AnalysisTestSupport.buildJar(
+                root, "api", Map.of("api/I.java", "package api; public interface I { default void f() {} }"));
     }
 
     private static void assertExternalDefaultMethodResult(Path caseDir, Path apiJar, String source) throws Exception {
@@ -644,8 +641,14 @@ class CompilerClassNameTest {
                 caseDir.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(apiJar),
                 Map.of("com/example/E.java", source));
         Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata(apiJar.toString(), classes.toString());
-        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+        AnalysisTestSupport.Ran javac = AnalysisTestSupport.run(workspace, metadata);
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.runWithJavacIndexBuilder(workspace, metadata, UNAVAILABLE);
 
+        assertEquals(0, javac.exitCode(), javac.stderr() + javac.records());
+        assertEdge(javac, "java:com.example.E$1#run()", "java:com.example.E$1#f()");
+        assertTrue(javac.byType("methodSymbol").stream()
+                        .noneMatch(sym -> "java:com.example.E#f()".equals(sym.get("methodId"))),
+                () -> javac.records().toString());
         assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
         assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.E#f()");
         assertEdge(ran, "java:com.example.E$1#run()", "java:com.example.E$1#f()");
