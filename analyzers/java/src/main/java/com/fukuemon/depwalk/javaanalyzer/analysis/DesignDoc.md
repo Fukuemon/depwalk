@@ -117,7 +117,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。
   - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
-  - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるとき（古い `.class` や単純名一致の別型）は、`.class` 側をスタブにしない。対象型・名前・引数数を記録し、javac 索引でその呼び出しを不採用にして診断へ残す。
+  - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるときは、`.class` 側をスタブにしない。interface や annotation 型を含め、`analyze()` 後の erasure 型を `.class` と比較する。古い `.class` や単純名一致の別型置換を見つけたら、対象型・名前・引数数を記録して javac 索引で不採用にする。
+  - `TYPE_USE` アノテーションが付いた引数型は基底型を取り出して比較する。
   - 引数あり生成 constructor と併用する引数なし生成 constructor もスタブ注入する。
   - 生成された入れ子の型は、種別（class・interface・enum・record）と superclass・interfaces をスタブへ書く。正しく書けない型はスタブ化しない。
   - 出力は `project-bytecode` の契約（`sourceLocation: null`、`ownerSourceLocation`、`calleeOrigin: "project-bytecode-member"`）を保つ。
@@ -126,7 +127,9 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
 - **不採用の統一判定**: エラー型・欠落階層・選択に関係する ERROR 診断・記録済みの不採用メンバーを含む式は信用しない。
   - 判定はレシーバ、`outer.new Inner()` の外側式、method reference の修飾子、引数へ共通に適用する。
   - 継承元が欠けた内側のクラスからの無修飾の識別子（field・型・メソッド）と、不採用呼び出しから型推論した変数（`var`・拡張 for の `var`・型省略 lambda 引数）も対象にする。
-  - 呼び出し先の選択に関係しない checked 例外の未処理と抽象メソッドの未実装のエラーは、不採用の根拠から外す。
+  - 引数の中に型省略 lambda または method reference があるときは、その引数の走査を外側の判定後に回す。外側が不採用なら、その引数内の型省略 lambda 引数と method reference をまとめて不採用にする（`ClassTree` の中には降りない）。enum 定数は呼び出しとして記録せず、同じ判定だけを適用する。
+  - checked 例外の未処理は不採用の根拠から外す。抽象メソッドの未実装は該当クラスと下位型上の未実装抽象メソッド名と同じ呼び出し・method reference だけを不採用にし、クラス内の無関係な呼び出しは維持する。
+  - ファイルに ERROR が無いときは式の位置計算を省き、変数を参照せず評価済みの部分式の判定結果をメモ化して長い連鎖の再走査を抑える。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
   - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
