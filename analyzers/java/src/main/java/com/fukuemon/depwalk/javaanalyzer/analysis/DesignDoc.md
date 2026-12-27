@@ -117,7 +117,11 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。依存のソースは、javac がパッケージを一覧したときに、そのファイルをまとめてスタブ化する。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
-  - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ソースの宣言と引数数が競合する場合に記録する。
+  - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ローカルの型（ローカルクラス、ローカルの record と enum、それらの member の型）のうち明示の constructor を持つ型を記録の対象にする。
+    - `.class` の constructor の数がソースの側の constructor の数より多い場合に記録し、その型の constructor の呼び出しを引数の数によらず javac の索引で不採用にする。
+    - `.class` の側は synthetic の constructor を数えない。ソースの側は javac がソースから作る constructor（record の canonical constructor など）も数える。
+    - 引数の数ではなく constructor の数を比べるのは、ローカルクラスの constructor が捕捉した値の引数を `.class` に持ち、引数の数がソースとずれるため。
+    - 明示の constructor を持たない型には、この記録をしない。
   - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
   - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるときは、`.class` 側をスタブにしない。interface や annotation 型を含め、`analyze()` 後の erasure 型を `.class` と比較する。宣言の位置は、型ごとに 1 回の走査で得る。古い `.class` や単純名一致の別型置換を見つけたら、対象型・名前・引数数を記録して javac 索引で不採用にする。
   - `TYPE_USE` アノテーションが付いた引数型は基底型を取り出して比較する。

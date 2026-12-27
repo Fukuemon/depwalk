@@ -21,7 +21,11 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` から読む。
   - `.class` から宣言を組み立て、メモリ上の `JavaFileObject` に差し込んで javac に渡す。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
-  - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ソースの宣言と引数数が競合する場合に記録する。
+  - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ローカルの型（ローカルクラス、ローカルの record と enum、それらの member の型）のうち明示の constructor を持つ型を記録の対象にする。
+    - `.class` の constructor の数がソースの側の constructor の数より多い場合に記録し、その型の constructor の呼び出しを引数の数によらず javac の索引で不採用にする。
+    - `.class` の側は synthetic の constructor を数えない。ソースの側は javac がソースから作る constructor（record の canonical constructor など）も数える。
+    - 引数の数ではなく constructor の数を比べるのは、ローカルクラスの constructor が捕捉した値の引数を `.class` に持ち、引数の数がソースとずれるため。
+    - 明示の constructor を持たない型には、この記録をしない。
   - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
   - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるときは、`.class` 側をスタブにしない。interface や annotation 型を含め、`analyze()` 後の erasure 型の比較で古い `.class` や単純名一致の別型置換を検出し、その呼び出しを不採用にして診断へ残す。
   - 元ソースの行・列とスタブ境界を保ち、外部 jar からはスタブを注入しない。
