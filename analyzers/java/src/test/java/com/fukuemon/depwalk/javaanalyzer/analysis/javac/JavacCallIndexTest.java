@@ -33,6 +33,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.stream.Collectors;
@@ -2438,7 +2439,7 @@ class JavacCallIndexTest {
     @DisplayName("imo-F: ERROR があるファイルで、変数から始まる長い連鎖が遅くならない")
     void longChainFromVariableInFileWithErrorIsFast() throws Exception {
         Path workspace = Files.createDirectories(temp.resolve("imoF-ws")).toRealPath();
-        write(workspace, "a/Chain.java", """
+        Path file = write(workspace, "a/Chain.java", """
                 package a;
                 public class Chain {
                     Chain b() { return this; }
@@ -2448,14 +2449,20 @@ class JavacCallIndexTest {
                     void broken() { missing(); }
                 }
                 """.formatted(".b()".repeat(1200)));
+        SourceSetAnalysisContext ctx = contextFor(workspace, List.of(), List.of(), "25", false);
 
-        Map<String, Object> meta = AnalysisTestSupport.classpathMetadata();
-        meta.put("allowIncompleteAnalysis", List.of("true"));
+        // 深い連鎖はスレッドの既定のスタックの大きさに左右されるので、大きいスタックで時間だけを測る。
+        AtomicReference<JavacCallIndex> index = new AtomicReference<>();
+        Thread thread = new Thread(null, () -> index.set(
+                JavacCallIndex.buildDefault(workspace, ctx, List.of(file), List.of(), List.of())), "chain", 64L << 20);
         long startNanos = System.nanoTime();
-        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        thread.start();
+        thread.join();
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
-        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
-        assertEdge(ran, "java:a.Chain#run(a.Chain)", "java:a.Chain#b()");
+
+        assertTrue(index.get() != null && index.get().isAvailable());
+        // 連鎖の 1200 件は解決し、ERROR のある文の呼び出しは解決しない。
+        assertEquals(1201, index.get().indexedSiteCount());
         assertTrue(elapsedMs < 8_000L, () -> "1200-step chain took too long: " + elapsedMs + "ms");
     }
 
