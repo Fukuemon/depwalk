@@ -73,6 +73,32 @@ final class GeneratedMemberStubber {
     }
 
     /**
+     * スタブへ安全に追加できず、javac の解決を信用できないメンバー宣言の記録。
+     * ソースに同名・競合引数数の宣言があり {@code .class} に別型の宣言がある場合 (古い {@code .class} や
+     * 単純名一致の別型 overload)、または型構文を書けずスキップしたメソッドを記録する。
+     *
+     * @param ownerBinaryName 宣言型の JVM binary name
+     * @param memberName メソッド名 (constructor は {@code <init>})
+     * @param arity ソース上の引数数 (可変長引数の場合は可変長パラメータを含む数)
+     * @param varargs 可変長引数か
+     */
+    record UnresolvableMember(String ownerBinaryName, String memberName, int arity, boolean varargs) {
+
+        boolean matchesCall(int argCount, boolean callIsVarargs) {
+            return aritiesOverlap(arity, varargs, argCount, callIsVarargs);
+        }
+    }
+
+    /**
+     * 型構文を書けずスタブ追加を見送った生成フィールドの記録。
+     *
+     * @param ownerBinaryName 宣言型の JVM binary name
+     * @param fieldName フィールド名
+     */
+    record UnresolvableField(String ownerBinaryName, String fieldName) {
+    }
+
+    /**
      * メモリ上で生成 member を差し込んだソース表現。
      *
      * @param realPath 実ファイルの正規化済みパス
@@ -80,7 +106,8 @@ final class GeneratedMemberStubber {
      * @param stubbedText javac に渡すスタブ挿入後ソース全文
      * @param lineMap 元ソース基準の行・列変換表
      * @param insertions {@code stubbedStart} 昇順の挿入区間一覧
-     * @param incompleteStubTypes 継承関係や型構文を正しくスタブ化できなかった生成入れ子型の binary name 集合
+     * @param unresolvableMembers スタブ化を見送り javac 解決を不採用にすべきメンバー一覧
+     * @param unresolvableFields スタブ化を見送り参照を不採用にすべきフィールド一覧
      */
     record StubbedSource(
             Path realPath,
@@ -88,22 +115,33 @@ final class GeneratedMemberStubber {
             String stubbedText,
             SourceLineMap lineMap,
             List<Insertion> insertions,
-            Set<String> incompleteStubTypes) {
+            Set<UnresolvableMember> unresolvableMembers,
+            Set<UnresolvableField> unresolvableFields) {
 
         static StubbedSource unmodified(Path realPath, String originalText) {
-            return new StubbedSource(
-                    realPath, originalText, originalText, SourceLineMap.of(originalText), List.of(), Set.of());
-        }
-
-        static StubbedSource unmodifiedWithIncomplete(
-                Path realPath, String originalText, Set<String> incompleteStubTypes) {
             return new StubbedSource(
                     realPath,
                     originalText,
                     originalText,
                     SourceLineMap.of(originalText),
                     List.of(),
-                    Set.copyOf(incompleteStubTypes));
+                    Set.of(),
+                    Set.of());
+        }
+
+        static StubbedSource unmodifiedWithUnresolvable(
+                Path realPath,
+                String originalText,
+                Set<UnresolvableMember> unresolvableMembers,
+                Set<UnresolvableField> unresolvableFields) {
+            return new StubbedSource(
+                    realPath,
+                    originalText,
+                    originalText,
+                    SourceLineMap.of(originalText),
+                    List.of(),
+                    Set.copyOf(unresolvableMembers),
+                    Set.copyOf(unresolvableFields));
         }
 
         /** {@code stubbedOffset} が注入スタブ区間内にあるかを返す。 */
@@ -192,7 +230,24 @@ final class GeneratedMemberStubber {
     private record MethodKey(String name, List<String> simpleParamTypes) {
     }
 
+    private record SourceMember(String name, int arity, boolean varargs) {
+    }
+
     private record StubMethod(boolean constructor, int sourceArity, String declaration) {
+    }
+
+    /** 2 つのメソッド・コンストラクタ宣言が、同じ呼び出し引数数で競合しうるかを判定する。 */
+    static boolean aritiesOverlap(int arity1, boolean varargs1, int arity2, boolean varargs2) {
+        if (!varargs1 && !varargs2) {
+            return arity1 == arity2;
+        }
+        if (varargs1 && varargs2) {
+            return true;
+        }
+        if (varargs1) {
+            return arity2 >= Math.max(0, arity1 - 1);
+        }
+        return arity1 >= Math.max(0, arity2 - 1);
     }
 
     private final JavaCompiler compiler;
@@ -269,33 +324,39 @@ final class GeneratedMemberStubber {
                 ? ""
                 : cu.getPackageName().toString().replace('.', '/') + "/";
         TreeMap<Integer, String> insertionsByOffset = new TreeMap<>();
-        Set<String> incompleteStubTypes = new LinkedHashSet<>();
+        Set<UnresolvableMember> unresolvableMembers = new LinkedHashSet<>();
+        Set<UnresolvableField> unresolvableFields = new LinkedHashSet<>();
         for (Tree decl : cu.getTypeDecls()) {
             if (decl instanceof ClassTree classTree && !classTree.getSimpleName().isEmpty()) {
                 collectClassInsertions(
                         cu,
                         classTree,
                         pkgPrefix + classTree.getSimpleName(),
+                        originalText,
                         positions,
                         insertionsByOffset,
-                        incompleteStubTypes);
+                        unresolvableMembers,
+                        unresolvableFields);
             }
         }
         if (insertionsByOffset.isEmpty()) {
-            return incompleteStubTypes.isEmpty()
+            return (unresolvableMembers.isEmpty() && unresolvableFields.isEmpty())
                     ? StubbedSource.unmodified(realPath, originalText)
-                    : StubbedSource.unmodifiedWithIncomplete(realPath, originalText, incompleteStubTypes);
+                    : StubbedSource.unmodifiedWithUnresolvable(
+                            realPath, originalText, unresolvableMembers, unresolvableFields);
         }
-        return applyInsertions(realPath, originalText, insertionsByOffset, incompleteStubTypes);
+        return applyInsertions(realPath, originalText, insertionsByOffset, unresolvableMembers, unresolvableFields);
     }
 
     private void collectClassInsertions(
             CompilationUnitTree cu,
             ClassTree classTree,
             String internalName,
+            String originalText,
             SourcePositions positions,
             TreeMap<Integer, String> insertionsByOffset,
-            Set<String> incompleteStubTypes) throws IOException {
+            Set<UnresolvableMember> unresolvableMembers,
+            Set<UnresolvableField> unresolvableFields) throws IOException {
         Set<String> declaredNested = new HashSet<>();
         for (Tree member : classTree.getMembers()) {
             if (member instanceof ClassTree nested && !nested.getSimpleName().isEmpty()) {
@@ -305,9 +366,11 @@ final class GeneratedMemberStubber {
                         cu,
                         nested,
                         internalName + "$" + nestedName,
+                        originalText,
                         positions,
                         insertionsByOffset,
-                        incompleteStubTypes);
+                        unresolvableMembers,
+                        unresolvableFields);
             }
         }
         Tree.Kind kind = classTree.getKind();
@@ -322,7 +385,8 @@ final class GeneratedMemberStubber {
         if (endPos <= 0 || endPos > Integer.MAX_VALUE) {
             return;
         }
-        Set<MethodKey> sourceMethods = new HashSet<>();
+        Map<MethodKey, Integer> sourceMethodCounts = new HashMap<>();
+        List<SourceMember> sourceMembers = new ArrayList<>();
         Set<String> sourceFields = new HashSet<>();
         Set<String> recordComponentNames = new HashSet<>();
         int recordComponentCount = 0;
@@ -334,10 +398,13 @@ final class GeneratedMemberStubber {
                 if ("<init>".equals(name)) {
                     hasExplicitConstructor = true;
                 }
-                List<String> paramTypes = mt.getParameters().stream()
+                List<? extends VariableTree> params = mt.getParameters();
+                List<String> paramTypes = params.stream()
                         .map(param -> simpleTypeName(param.getType()))
                         .toList();
-                sourceMethods.add(new MethodKey(name, paramTypes));
+                sourceMethodCounts.merge(new MethodKey(name, paramTypes), 1, Integer::sum);
+                boolean isVarargs = isVarargsSourceMethod(cu, params, originalText, positions);
+                sourceMembers.add(new SourceMember(name, params.size(), isVarargs));
             } else if (member instanceof VariableTree vt) {
                 String fieldName = vt.getName().toString();
                 sourceFields.add(fieldName);
@@ -357,7 +424,8 @@ final class GeneratedMemberStubber {
         String body = generateMissingMembers(
                 classModel,
                 classTree.getSimpleName().toString(),
-                sourceMethods,
+                sourceMethodCounts,
+                sourceMembers,
                 sourceFields,
                 declaredNested,
                 hasExplicitConstructor,
@@ -366,17 +434,39 @@ final class GeneratedMemberStubber {
                 false,
                 recordComponentNames,
                 recordComponentCount,
-                incompleteStubTypes);
+                unresolvableMembers,
+                unresolvableFields);
         if (!body.isEmpty()) {
             // enum は定数末尾のセミコロンを省けるため、閉じ括弧の直前に `;` を置いて安全に member 節を開く。
             insertionsByOffset.put((int) endPos - 1, (isEnum ? ";" : "") + body);
         }
     }
 
+    private static boolean isVarargsSourceMethod(
+            CompilationUnitTree cu,
+            List<? extends VariableTree> params,
+            String originalText,
+            SourcePositions positions) {
+        if (params.isEmpty()) {
+            return false;
+        }
+        VariableTree last = params.get(params.size() - 1);
+        if (!(last.getType() instanceof ArrayTypeTree)) {
+            return false;
+        }
+        long start = positions.getStartPosition(cu, last);
+        long end = positions.getEndPosition(cu, last);
+        if (start < 0 || end <= start || end > originalText.length()) {
+            return false;
+        }
+        return originalText.substring((int) start, (int) end).contains("...");
+    }
+
     private String generateMissingMembers(
             ClassModel cm,
             String simpleName,
-            Set<MethodKey> sourceMethods,
+            Map<MethodKey, Integer> sourceMethodCounts,
+            List<SourceMember> sourceMembers,
             Set<String> sourceFields,
             Set<String> declaredNested,
             boolean hasExplicitConstructor,
@@ -385,9 +475,11 @@ final class GeneratedMemberStubber {
             boolean isInterface,
             Set<String> recordComponentNames,
             int recordComponentCount,
-            Set<String> incompleteStubTypes) throws IOException {
+            Set<UnresolvableMember> unresolvableMembers,
+            Set<UnresolvableField> unresolvableFields) throws IOException {
         StringBuilder sb = new StringBuilder();
         String selfInternal = cm.thisClass().asInternalName();
+        String selfBinary = selfInternal.replace('/', '.');
 
         for (FieldModel field : cm.fields()) {
             if (field.flags().has(AccessFlag.SYNTHETIC) || (isEnum && field.flags().has(AccessFlag.ENUM))) {
@@ -402,6 +494,7 @@ final class GeneratedMemberStubber {
                     .orElseGet(() -> Signature.of(field.fieldTypeSymbol()));
             String typeText = formatType(sig);
             if (typeText == null) {
+                unresolvableFields.add(new UnresolvableField(selfBinary, fieldName));
                 continue;
             }
             if (isInterface) {
@@ -415,35 +508,69 @@ final class GeneratedMemberStubber {
         }
 
         boolean isNonStaticInner = !isInterface && !isEnum && !isRecord && isNonStaticInnerClass(cm);
+        // 事前パス: .class 側の MethodKey (名前 + 単純引数型名列) の件数を集計し、
+        // ソースと同じ単純名の組が .class 側に多く存在するケース (例: ソース m(a.D)、.class m(a.D) + m(b.D)) を検出する。
+        Map<MethodKey, Integer> classMethodCounts = new HashMap<>();
+        Map<MethodKey, Boolean> classMethodHasVarargs = new HashMap<>();
+        Set<String> countedDescriptors = new HashSet<>();
+        for (MethodModel method : cm.methods()) {
+            if (!isEligibleClassMethod(method, isInterface, isEnum, isRecord, isNonStaticInner, selfInternal,
+                    recordComponentNames, recordComponentCount)) {
+                continue;
+            }
+            String name = method.methodName().stringValue();
+            String descriptorKey = name + method.methodTypeSymbol().descriptorString();
+            if (!countedDescriptors.add(descriptorKey)) {
+                continue;
+            }
+            boolean isCtor = "<init>".equals(name);
+            int outerParams = isCtor && isNonStaticInner ? 1 : 0;
+            MethodSignature methodSig = method.findAttribute(Attributes.signature())
+                    .map(attr -> attr.asMethodSignature())
+                    .orElseGet(() -> MethodSignature.of(method.methodTypeSymbol()));
+            int skip = (outerParams == 1 && methodSig.arguments().size() == method.methodTypeSymbol().parameterCount())
+                    ? 1
+                    : 0;
+            List<String> simpleParamNames = new ArrayList<>();
+            for (int i = skip; i < methodSig.arguments().size(); i++) {
+                simpleParamNames.add(simpleNameOfSignature(methodSig.arguments().get(i)));
+            }
+            MethodKey key = new MethodKey(name, simpleParamNames);
+            classMethodCounts.merge(key, 1, Integer::sum);
+            if (method.flags().has(AccessFlag.VARARGS)) {
+                classMethodHasVarargs.put(key, Boolean.TRUE);
+            }
+        }
+        Set<MethodKey> ambiguousSimpleNameKeys = new HashSet<>();
+        for (Map.Entry<MethodKey, Integer> entry : classMethodCounts.entrySet()) {
+            MethodKey key = entry.getKey();
+            int sourceCount = sourceMethodCounts.getOrDefault(key, 0);
+            if (sourceCount > 0 && entry.getValue() > sourceCount) {
+                ambiguousSimpleNameKeys.add(key);
+                boolean anyVarargs = Boolean.TRUE.equals(classMethodHasVarargs.get(key))
+                        || hasVarargsSourceWithKey(sourceMembers, key);
+                unresolvableMembers.add(new UnresolvableMember(
+                        selfBinary, key.name(), key.simpleParamTypes().size(), anyVarargs));
+            }
+        }
+
         Set<String> emittedMethodKeys = new HashSet<>();
         List<StubMethod> ctorStubs = new ArrayList<>();
         List<StubMethod> methodStubs = new ArrayList<>();
         boolean hasNonZeroGeneratedCtor = false;
 
         for (MethodModel method : cm.methods()) {
-            if (method.flags().has(AccessFlag.SYNTHETIC) || method.flags().has(AccessFlag.BRIDGE)) {
+            if (!isEligibleClassMethod(method, isInterface, isEnum, isRecord, isNonStaticInner, selfInternal,
+                    recordComponentNames, recordComponentCount)) {
                 continue;
             }
             String name = method.methodName().stringValue();
-            if (isJvmInternalName(name)) {
-                continue;
-            }
             boolean isCtor = "<init>".equals(name);
-            if (isInterface && isCtor) {
-                continue;
-            }
             int outerParams = isCtor && isNonStaticInner ? 1 : 0;
             int sourceArity = method.methodTypeSymbol().parameterCount() - outerParams;
-            if (sourceArity < 0) {
-                continue;
-            }
-            if (isEnum && (isCtor || "values".equals(name) || ("valueOf".equals(name) && sourceArity == 1))) {
-                continue;
-            }
-            if (isRecord && isImplicitRecordMember(name, sourceArity, recordComponentNames, recordComponentCount)) {
-                continue;
-            }
-            if (isCtor && containsAnonymousOrLocalSegment(selfInternal)) {
+            boolean varargs = method.flags().has(AccessFlag.VARARGS);
+            String descriptorKey = name + method.methodTypeSymbol().descriptorString();
+            if (!emittedMethodKeys.add(descriptorKey)) {
                 continue;
             }
             MethodSignature methodSig = method.findAttribute(Attributes.signature())
@@ -457,35 +584,42 @@ final class GeneratedMemberStubber {
             boolean valid = true;
             for (int i = skip; i < methodSig.arguments().size(); i++) {
                 Signature argSig = methodSig.arguments().get(i);
+                simpleParamNames.add(simpleNameOfSignature(argSig));
                 String formatted = formatType(argSig);
                 if (formatted == null) {
                     valid = false;
-                    break;
+                } else {
+                    formattedParamTypes.add(formatted);
                 }
-                formattedParamTypes.add(formatted);
-                simpleParamNames.add(simpleNameOfSignature(argSig));
-            }
-            if (!valid) {
-                continue;
             }
             MethodKey key = new MethodKey(name, simpleParamNames);
-            if (sourceMethods.contains(key)) {
+            if (ambiguousSimpleNameKeys.contains(key)) {
                 continue;
             }
-            String descriptorKey = name + method.methodTypeSymbol().descriptorString();
-            if (!emittedMethodKeys.add(descriptorKey)) {
+            if (sourceMethodCounts.containsKey(key)) {
+                continue;
+            }
+            // ソースに同じ名前かつ競合する引数数の宣言があるのに .class に別型の宣言がある場合 (古い .class 等) は、
+            // .class 側をスタブにせず、この型・名前・引数数の呼び出しを javac 索引で不採用として記録する。
+            if (conflictsWithSourceMember(sourceMembers, name, sourceArity, varargs)) {
+                unresolvableMembers.add(new UnresolvableMember(selfBinary, name, sourceArity, varargs));
+                continue;
+            }
+            if (!valid) {
+                unresolvableMembers.add(new UnresolvableMember(selfBinary, name, sourceArity, varargs));
                 continue;
             }
             String typeParams = formatTypeParams(methodSig.typeParameters());
             if (typeParams == null) {
+                unresolvableMembers.add(new UnresolvableMember(selfBinary, name, sourceArity, varargs));
                 continue;
             }
             String returnType = isCtor ? "" : formatType(methodSig.result());
             if (returnType == null) {
+                unresolvableMembers.add(new UnresolvableMember(selfBinary, name, sourceArity, varargs));
                 continue;
             }
             StringBuilder params = new StringBuilder();
-            boolean varargs = method.flags().has(AccessFlag.VARARGS);
             for (int i = 0; i < formattedParamTypes.size(); i++) {
                 if (i > 0) {
                     params.append(',');
@@ -561,28 +695,84 @@ final class GeneratedMemberStubber {
                     continue;
                 }
                 String nestedDecl = formatGeneratedNestedType(
-                        nestedClassFile, innerSimple, innerInternal, ic.flagsMask(), incompleteStubTypes);
+                        nestedClassFile,
+                        innerSimple,
+                        ic.flagsMask(),
+                        unresolvableMembers,
+                        unresolvableFields);
                 if (nestedDecl != null) {
                     sb.append(nestedDecl);
-                } else {
-                    incompleteStubTypes.add(innerInternal.replace('/', '.'));
                 }
             }
         });
         return sb.toString();
     }
 
+    private static boolean isEligibleClassMethod(
+            MethodModel method,
+            boolean isInterface,
+            boolean isEnum,
+            boolean isRecord,
+            boolean isNonStaticInner,
+            String selfInternal,
+            Set<String> recordComponentNames,
+            int recordComponentCount) {
+        if (method.flags().has(AccessFlag.SYNTHETIC) || method.flags().has(AccessFlag.BRIDGE)) {
+            return false;
+        }
+        String name = method.methodName().stringValue();
+        if (isJvmInternalName(name)) {
+            return false;
+        }
+        boolean isCtor = "<init>".equals(name);
+        if (isInterface && isCtor) {
+            return false;
+        }
+        int outerParams = isCtor && isNonStaticInner ? 1 : 0;
+        int sourceArity = method.methodTypeSymbol().parameterCount() - outerParams;
+        if (sourceArity < 0) {
+            return false;
+        }
+        if (isEnum && (isCtor || "values".equals(name) || ("valueOf".equals(name) && sourceArity == 1))) {
+            return false;
+        }
+        if (isRecord && isImplicitRecordMember(name, sourceArity, recordComponentNames, recordComponentCount)) {
+            return false;
+        }
+        return !isCtor || !containsAnonymousOrLocalSegment(selfInternal);
+    }
+
+    private static boolean conflictsWithSourceMember(
+            List<SourceMember> sourceMembers, String name, int arity, boolean varargs) {
+        for (SourceMember src : sourceMembers) {
+            if (src.name().equals(name) && aritiesOverlap(src.arity(), src.varargs(), arity, varargs)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasVarargsSourceWithKey(List<SourceMember> sourceMembers, MethodKey key) {
+        int arity = key.simpleParamTypes().size();
+        for (SourceMember src : sourceMembers) {
+            if (src.name().equals(key.name()) && src.arity() == arity && src.varargs()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * ソースに現れない生成入れ子型 (Lombok Builder や生成 enum / interface / subclass 等) の宣言スタブを組み立てる。
      * superclass / interfaces / record component 等の型構文を正確に書けない場合は {@code null} を返し、
-     * 呼び出し側で {@code incompleteStubTypes} へ記録してその型を使う呼び出しを不採用にする。
+     * 不完全なスタブをソースへ差し込まない (-Xprefer:source により参照側はエラー型となって不採用になる)。
      */
     private String formatGeneratedNestedType(
             Path nestedClassFile,
             String innerSimple,
-            String innerInternal,
             int innerFlagsMask,
-            Set<String> incompleteStubTypes) {
+            Set<UnresolvableMember> unresolvableMembers,
+            Set<UnresolvableField> unresolvableFields) {
         ClassModel nestedModel;
         try {
             nestedModel = ClassFile.of().parse(nestedClassFile);
@@ -680,7 +870,8 @@ final class GeneratedMemberStubber {
             nestedBody = generateMissingMembers(
                     nestedModel,
                     innerSimple,
-                    Set.of(),
+                    Map.of(),
+                    List.of(),
                     Set.of(),
                     Set.of(),
                     false,
@@ -689,7 +880,8 @@ final class GeneratedMemberStubber {
                     nestedIsInterface,
                     nestedRecordComponentNames,
                     nestedRecordComponentCount,
-                    incompleteStubTypes);
+                    unresolvableMembers,
+                    unresolvableFields);
         } catch (IOException | RuntimeException e) {
             return null;
         }
@@ -771,7 +963,8 @@ final class GeneratedMemberStubber {
             Path realPath,
             String originalText,
             TreeMap<Integer, String> insertionsByOffset,
-            Set<String> incompleteStubTypes) {
+            Set<UnresolvableMember> unresolvableMembers,
+            Set<UnresolvableField> unresolvableFields) {
         StringBuilder sb = new StringBuilder(originalText.length() + 256);
         List<Insertion> insertions = new ArrayList<>(insertionsByOffset.size());
         int lastOriginal = 0;
@@ -793,7 +986,8 @@ final class GeneratedMemberStubber {
                 sb.toString(),
                 SourceLineMap.of(originalText),
                 List.copyOf(insertions),
-                Set.copyOf(incompleteStubTypes));
+                Set.copyOf(unresolvableMembers),
+                Set.copyOf(unresolvableFields));
     }
 
     private static boolean isImplicitRecordMember(

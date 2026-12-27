@@ -19,6 +19,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Writer;
+import java.lang.classfile.ClassFile;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.MethodTypeDesc;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -1400,6 +1403,570 @@ class JavacCallIndexTest {
         OutOfMemoryError thrown = assertThrows(OutOfMemoryError.class, () -> JavacCallIndex.buildWithCompiler(
                 workspace, ctx, List.of(file), List.of(), List.of(), () -> oomCompiler));
         assertTrue(thrown.getMessage().contains("simulated Java heap space"));
+    }
+
+    @Test
+    @DisplayName("must-A: 継承元欠落の内側クラスからの無修飾 field・継承入れ子型・引数内無修飾呼び出しを外側へ誤解決せず、局所変数と引数は解決する")
+    void unqualifiedFieldAndInheritedNestedTypeFromBrokenInnerClassAreRejected() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("mustA-ws")).toRealPath();
+        Path libClasses = Files.createDirectories(temp.resolve("mustA-lib-classes")).toRealPath();
+        compile(temp.resolve("mustA-lib-build"), libClasses, List.of(), Map.of(
+                "lib/Base.java", "package lib; public class Base {}",
+                "lib/P2.java", "package lib; public class P2 { public void go() {} }",
+                "lib/Missing.java", """
+                        package lib;
+                        public class Missing extends Base {
+                            public P2 x;
+                            public static class Helper { public static Object go(String s) { return s; } }
+                            public Object foo(String s) { return s; }
+                        }
+                        """,
+                "lib/Mid.java", "package lib; public class Mid extends Missing {}"));
+        Files.delete(libClasses.resolve("lib/Missing.class"));
+        Path libJar = packJar(libClasses, temp.resolve("mustA-lib.jar"));
+
+        write(workspace, "a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }");
+        write(workspace, "a/A.java", """
+                package a;
+                import java.util.function.Function;
+                public class A {
+                    static class R1 { void go() {} }
+                    public static class Helper { public static Object go(String s) { return s; } }
+                    R1 x;
+                    static Object h(Object o) { return o; }
+                    static Object h(R1 o) { return o; }
+                    Object foo(String s) { return s; }
+                    class In extends lib.Mid {
+                        void fieldRecv() { x.go(); }
+                        void fieldArg() { h(x); }
+                        Runnable fieldRef() { return x::go; }
+                        Function<Opt, Object> nestedTypeCall(Function<Opt, Object> g) {
+                            return g != null ? g : o -> Helper.go(o.s());
+                        }
+                        Function<String, Object> nestedTypeRef(Function<String, Object> g) {
+                            return g != null ? g : Helper::go;
+                        }
+                        Function<Opt, Object> argUnqualifiedCall(Function<Opt, Object> g) {
+                            return g != null ? g : o -> h(foo(o.s()));
+                        }
+                        void localAndParam(R1 param) {
+                            R1 local = param;
+                            local.go();
+                            param.go();
+                        }
+                    }
+                }
+                """);
+
+        // strict モードでは誤った edge を出して成功してはならない。
+        AnalysisTestSupport.Ran strict = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(libJar.toString()));
+        assertEquals(1, strict.exitCode(), () -> "must fail strict analysis: " + strict.records());
+        assertTrue(strict.byType("error").stream().anyMatch(e -> "JAVA_INCOMPLETE_ANALYSIS".equals(e.get("code"))),
+                () -> "expected JAVA_INCOMPLETE_ANALYSIS: " + strict.records());
+
+        Map<String, Object> meta = AnalysisTestSupport.classpathMetadata(libJar.toString());
+        meta.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+
+        // 外側 A の field / Helper / foo へ誤って結び付かないこと。
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:a.A$In#fieldRecv()".equals(e.get("callerMethodId"))
+                                && "java:a.A$R1#go()".equals(e.get("calleeMethodId"))),
+                () -> "must not bind fieldRecv x.go() to outer R1#go: " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:a.A$In#fieldArg()".equals(e.get("callerMethodId"))
+                                && "java:a.A#h(a.A$R1)".equals(e.get("calleeMethodId"))),
+                () -> "must not bind fieldArg h(x) to A#h(R1): " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:a.A$In#fieldRef()".equals(e.get("callerMethodId"))
+                                && "java:a.A$R1#go()".equals(e.get("calleeMethodId"))),
+                () -> "must not bind fieldRef x::go to outer R1#go: " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:a.A$In#nestedTypeCall(java.util.function.Function)".equals(e.get("callerMethodId"))
+                                && "java:a.A$Helper#go(java.lang.String)".equals(e.get("calleeMethodId"))),
+                () -> "must not bind Helper.go to outer A$Helper#go: " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:a.A$In#nestedTypeRef(java.util.function.Function)".equals(e.get("callerMethodId"))
+                                && "java:a.A$Helper#go(java.lang.String)".equals(e.get("calleeMethodId"))),
+                () -> "must not bind Helper::go to outer A$Helper#go: " + ran.byType("callEdge"));
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        "java:a.A$In#argUnqualifiedCall(java.util.function.Function)".equals(e.get("callerMethodId"))
+                                && ("java:a.A#foo(java.lang.String)".equals(e.get("calleeMethodId"))
+                                        || "java:a.A#h(java.lang.Object)".equals(e.get("calleeMethodId")))),
+                () -> "must not bind h(foo(o.s())) across broken inner class: " + ran.byType("callEdge"));
+
+        // 一方、局所変数・メソッド引数・lambda 引数は対象外であり正しく解決される。
+        assertEdge(ran, "java:a.A$In#nestedTypeCall(java.util.function.Function)", "java:a.Opt#s()");
+        assertEdge(ran, "java:a.A$In#localAndParam(a.A$R1)", "java:a.A$R1#go()");
+    }
+
+    @Test
+    @DisplayName("must-B: 不採用呼び出しの戻り値を使う次呼び出し (6 形式・拡張 for の var・stale 由来) を不採用にし、型明示変数は対象外にする")
+    void callsUsingReturnTypeOfRejectedCallAreRejectedAcrossAllForms() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("mustB-ws")).toRealPath();
+        Path libClasses = Files.createDirectories(temp.resolve("mustB-lib-classes")).toRealPath();
+        compile(temp.resolve("mustB-lib-build"), libClasses, List.of(), Map.of(
+                "lib/Base.java", "package lib; public class Base {}",
+                "lib/Missing.java", "package lib; public class Missing extends Base { public void foo() {} }",
+                "lib/Mid.java", "package lib; public class Mid extends Missing {}"));
+        Files.delete(libClasses.resolve("lib/Missing.class"));
+        Path libJar = packJar(libClasses, temp.resolve("mustB-lib.jar"));
+
+        Path staleClasses = Files.createDirectories(temp.resolve("mustB-stale-classes")).toRealPath();
+        String staleSource = """
+                package a;
+                public class Stale {
+                    public static A.R1 pick(Object o) { return null; }
+                }
+                """;
+        String staleCompiled = """
+                package a;
+                public class Stale {
+                    public static A.R1 pick(Object o) { return null; }
+                    public static A.R2 pick(String o) { return null; }
+                }
+                """;
+        String optSource = "package a; public class Opt { public String s() { return \"\"; } }";
+        String derivedSource = "package a; public class Derived extends lib.Mid {}";
+        String aSource = """
+                package a;
+                import java.util.List;
+                import java.util.function.Function;
+                public class A {
+                    public interface VoidOp { void go(); }
+                    public interface ObjOp { Object go(); }
+                    public static class R1 {
+                        public void go() {}
+                        public void with(Function<String, Object> k) {}
+                        public class In {}
+                    }
+                    public static class R2 {
+                        public void go() {}
+                        public void with(Function<Integer, Object> k) {}
+                        public class In {}
+                    }
+                    static R1 f(Object o) { return null; }
+                    static R2 f(lib.Base b) { return null; }
+                    static List<R1> listOf(Object o) { return List.of(); }
+                    static List<R2> listOf(lib.Base b) { return List.of(); }
+                    static R1 fl(VoidOp o) { return null; }
+                    static R2 fl(ObjOp o) { return null; }
+                    static Object g(String s) { return null; }
+                    static Object g(Integer i) { return null; }
+                    lib.Missing m;
+
+                    // 1. f(new Derived()).go()
+                    void form1DirectRecv() { f(new Derived()).go(); }
+                    // 2. var r = f(new Derived()); r.go();
+                    void form2VarRecv() { var r = f(new Derived()); r.go(); }
+                    // 3. f(new Derived()).with(v -> g(v))
+                    void form3LambdaParam() { f(new Derived()).with(v -> g(v)); }
+                    // 4. f(new Derived()).new In()
+                    void form4QualifiedNew() { f(new Derived()).new In(); }
+                    // 5. f(new Derived())::go
+                    Runnable form5MethodRef() { return f(new Derived())::go; }
+                    // 6. var r = fl(() -> m.foo()); r.go();
+                    void form6VarOfLambdaError() { var r = fl(() -> m.foo()); r.go(); }
+                    // 7. 拡張 for の var
+                    void form7EnhancedForVar() { for (var r : listOf(new Derived())) { r.go(); } }
+                    // 8. 型を明示した変数は対象外
+                    void explicitTypedVar() { R1 r = f(new Derived()); r.go(); }
+                    // 9. 古い .class (UnresolvableMember) で不採用になった呼び出しの戻り値連鎖
+                    Function<Opt, Object> staleChain(Function<Opt, Object> given) {
+                        return given != null ? given : o -> {
+                            Stale.pick(o.s()).go();
+                            var u = Stale.pick(o.s());
+                            u.go();
+                            return null;
+                        };
+                    }
+                }
+                """;
+        write(workspace, "a/Opt.java", optSource);
+        write(workspace, "a/Derived.java", derivedSource);
+        write(workspace, "a/Stale.java", staleSource);
+        write(workspace, "a/A.java", aSource);
+
+        // Stale.class のみコンパイル済み projectOutputs に置く (A は Stale コンパイル用の最小定義でビルド)。
+        compile(temp.resolve("mustB-stale-build"), staleClasses, List.of(), Map.of(
+                "a/A.java", "package a; public class A { public static class R1 {} public static class R2 {} }",
+                "a/Stale.java", staleCompiled));
+        Files.delete(staleClasses.resolve("a/A.class"));
+        Files.delete(staleClasses.resolve("a/A$R1.class"));
+        Files.delete(staleClasses.resolve("a/A$R2.class"));
+
+        Map<String, Object> meta = AnalysisTestSupport.classpathMetadata(staleClasses.toString(), libJar.toString());
+        meta.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+
+        assertNoEdge(ran, "java:a.A#form1DirectRecv()", "java:a.A$R1#go()");
+        assertNoEdge(ran, "java:a.A#form2VarRecv()", "java:a.A$R1#go()");
+        assertNoEdge(ran, "java:a.A#form3LambdaParam()", "java:a.A$R1#with(java.util.function.Function)");
+        assertNoEdge(ran, "java:a.A#form3LambdaParam()", "java:a.A#g(java.lang.String)");
+        assertNoEdge(ran, "java:a.A#form4QualifiedNew()", "java:a.A$R1$In#<init>()");
+        assertNoEdge(ran, "java:a.A#form5MethodRef()", "java:a.A$R1#go()");
+        assertNoEdge(ran, "java:a.A#form6VarOfLambdaError()", "java:a.A$R2#go()");
+        assertNoEdge(ran, "java:a.A#form7EnhancedForVar()", "java:a.A$R1#go()");
+        assertNoEdge(ran, "java:a.A#staleChain(java.util.function.Function)", "java:a.A$R1#go()");
+        assertNoEdge(ran, "java:a.A#staleChain(java.util.function.Function)", "java:a.Stale#pick(java.lang.Object)");
+        // 型を明示した変数 R1 r は対象外であり R1#go() が解決される。
+        assertEdge(ran, "java:a.A#explicitTypedVar()", "java:a.A$R1#go()");
+    }
+
+    @Test
+    @DisplayName("古い .class (案 A)・must-C・nits-B: 同名・競合引数数や同単純名重複や書けないメンバーだけ不採用にし、同型の無関係メンバーは維持する")
+    void staleOverloadSameSimpleNameAndUnwritableMembersAreRejectedSelectively() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("stale-ws")).toRealPath();
+        Path classes = Files.createDirectories(temp.resolve("stale-classes")).toRealPath();
+
+        String opt = """
+                package a;
+                public class Opt {
+                    public String s() { return ""; }
+                    public b.D d() { return null; }
+                }
+                """;
+        String aD = "package a; public class D {}";
+        String bD = "package b; public class D {}";
+        String sSource = """
+                package a;
+                public class S {
+                    public S() {}
+                    public S(Object o) {}
+                    public static Object f(Object o) { return o; }
+                    public static Object f(Object a, Object b) { return a; }
+                    public static Object other(String s) { return s; }
+                    public static Object v(Object... args) { return args; }
+                    public Object inst(Object o) { return o; }
+                }
+                """;
+        String sCompiled = """
+                package a;
+                public class S {
+                    public S() {}
+                    public S(Object o) {}
+                    public S(String s) {}
+                    public static Object f(Object o) { return o; }
+                    public static Object f(String s) { return s; }
+                    public static Object f(Object a, Object b) { return a; }
+                    public static Object other(String s) { return s; }
+                    public static Object v(Object... args) { return args; }
+                    public static Object v(String a, String b) { return a; }
+                    public Object inst(Object o) { return o; }
+                    public Object inst(String s) { return s; }
+                }
+                """;
+        String subSource = "package a; public class SubS extends S {}";
+        String xSource = """
+                package a;
+                public class X {
+                    public static Object m(D o) { return o; }
+                    public static Object m(Object o) { return o; }
+                    public static Object ok(String s) { return s; }
+                }
+                """;
+        String xCompiled = """
+                package a;
+                public class X {
+                    public static Object m(D o) { return o; }
+                    public static Object m(b.D o) { return o; }
+                    public static Object m(Object o) { return o; }
+                    public static Object ok(String s) { return s; }
+                }
+                """;
+        String tSource = """
+                package a;
+                import java.util.function.Function;
+                import java.util.function.Supplier;
+                public class T {
+                    // JavaParser 経路の stale-overload は develop と同じ S#f(Object) のまま
+                    Runnable jpPath(boolean c) { return c ? () -> S.f("x") : null; }
+                    // stale-overload2: 競合 arity=1 は不採用、無関係な other / arity=2 は解決
+                    Function<Opt, Object> staleMethod(Function<Opt, Object> g) {
+                        return g != null ? g : o -> S.f(o.s());
+                    }
+                    Function<Opt, Object> unrelatedMembers(Function<Opt, Object> g) {
+                        return g != null ? g : o -> {
+                            S.other(o.s());
+                            S.f(o.s(), o.s());
+                            return new S();
+                        };
+                    }
+                    // constructor と constructor reference
+                    Function<Opt, Object> staleCtor(Function<Opt, Object> g) {
+                        return g != null ? g : o -> new S(o.s());
+                    }
+                    Function<String, S> staleCtorRef(Function<String, S> g) {
+                        return g != null ? g : S::new;
+                    }
+                    Supplier<S> okZeroCtorRef(Supplier<S> g) {
+                        return g != null ? g : S::new;
+                    }
+                    // 可変長引数
+                    Function<Opt, Object> staleVarargs(Function<Opt, Object> g) {
+                        return g != null ? g : o -> S.v(o.s(), o.s());
+                    }
+                    // 継承した型からの呼び出しと method reference
+                    Function<Opt, Object> inheritedStale(Function<Opt, Object> g) {
+                        return g != null ? g : o -> new SubS().inst(o.s());
+                    }
+                    Function<String, Object> inheritedStaleRef(SubS sub, Function<String, Object> g) {
+                        return g != null ? g : sub::inst;
+                    }
+                    // must-C: same-simple-name と method reference
+                    Function<Opt, Object> sameSimple(Function<Opt, Object> g) {
+                        return g != null ? g : o -> X.m(o.d());
+                    }
+                    Function<b.D, Object> sameSimpleRef(Function<b.D, Object> g) {
+                        return g != null ? g : X::m;
+                    }
+                    Function<Opt, Object> sameTypeUnrelated(Function<Opt, Object> g) {
+                        return g != null ? g : o -> X.ok(o.s());
+                    }
+                }
+                """;
+        write(workspace, "a/Opt.java", opt);
+        write(workspace, "a/D.java", aD);
+        write(workspace, "b/D.java", bD);
+        write(workspace, "a/S.java", sSource);
+        write(workspace, "a/SubS.java", subSource);
+        write(workspace, "a/X.java", xSource);
+        write(workspace, "a/T.java", tSource);
+
+        compile(temp.resolve("stale-build"), classes, List.of(), Map.of(
+                "a/Opt.java", opt,
+                "a/D.java", aD,
+                "b/D.java", bD,
+                "a/S.java", sCompiled,
+                "a/SubS.java", subSource,
+                "a/X.java", xCompiled,
+                "a/T.java", tSource));
+
+        Map<String, Object> meta = AnalysisTestSupport.classesDirMetadata(classes);
+        meta.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+
+        // JavaParser 経路の stale-overload は develop と同じ S#f(Object)
+        assertEdge(ran, "java:a.T#jpPath(boolean)", "java:a.S#f(java.lang.Object)");
+        // 競合する呼び出しは誤った Object overload に結び付かず不採用
+        assertNoEdge(ran, "java:a.T#staleMethod(java.util.function.Function)", "java:a.S#f(java.lang.Object)");
+        assertNoEdge(ran, "java:a.T#staleMethod(java.util.function.Function)", "java:a.S#f(java.lang.String)");
+        assertNoEdge(ran, "java:a.T#staleCtor(java.util.function.Function)", "java:a.S#<init>(java.lang.Object)");
+        assertNoEdge(ran, "java:a.T#staleCtorRef(java.util.function.Function)", "java:a.S#<init>(java.lang.Object)");
+        assertNoEdge(ran, "java:a.T#staleVarargs(java.util.function.Function)", "java:a.S#v(java.lang.Object[])");
+        assertNoEdge(ran, "java:a.T#inheritedStale(java.util.function.Function)", "java:a.S#inst(java.lang.Object)");
+        assertNoEdge(ran, "java:a.T#inheritedStaleRef(a.SubS,java.util.function.Function)", "java:a.S#inst(java.lang.Object)");
+        assertNoEdge(ran, "java:a.T#sameSimple(java.util.function.Function)", "java:a.X#m(java.lang.Object)");
+        assertNoEdge(ran, "java:a.T#sameSimpleRef(java.util.function.Function)", "java:a.X#m(java.lang.Object)");
+
+        // 同じ型にある無関係なメンバーや競合しない引数数は正常に解決される
+        assertEdge(ran, "java:a.T#unrelatedMembers(java.util.function.Function)", "java:a.S#other(java.lang.String)");
+        assertEdge(ran, "java:a.T#unrelatedMembers(java.util.function.Function)", "java:a.S#f(java.lang.Object,java.lang.Object)");
+        assertEdge(ran, "java:a.T#unrelatedMembers(java.util.function.Function)", "java:a.S#<init>()");
+        assertEdge(ran, "java:a.T#okZeroCtorRef(java.util.function.Supplier)", "java:a.S#<init>()");
+        assertEdge(ran, "java:a.T#sameTypeUnrelated(java.util.function.Function)", "java:a.X#ok(java.lang.String)");
+    }
+
+    @Test
+    @DisplayName("nits-B: 書けない型シグネチャでスキップされた生成メソッドと生成フィールドが、別 overload や親フィールドへ誤解決されない")
+    void unwritableStubMethodAndFieldAreRecordedAndRejected() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("nitsB-ws")).toRealPath();
+        Path classes = Files.createDirectories(temp.resolve("nitsB-classes")).toRealPath();
+
+        String opt = "package a; public class Opt { public Object any() { return null; } }";
+        String r1 = "package a; public class R1 { public void go() {} }";
+        String base = "package a; public class Base { public R1 f; }";
+        String subSource = """
+                package a;
+                public class Sub extends Base {
+                    public static Object take(Object o) { return o; }
+                    public void run() { f.go(); }
+                }
+                """;
+        String callerSource = """
+                package a;
+                import java.util.function.Function;
+                public class Caller {
+                    Function<Opt, Object> callTake(Function<Opt, Object> g) {
+                        return g != null ? g : o -> Sub.take(o.any());
+                    }
+                    Function<Sub, Object> accessField(Function<Sub, Object> g) {
+                        return g != null ? g : s -> { s.f.go(); return null; };
+                    }
+                }
+                """;
+        write(workspace, "a/Opt.java", opt);
+        write(workspace, "a/R1.java", r1);
+        write(workspace, "a/Base.java", base);
+        write(workspace, "a/Sub.java", subSource);
+        write(workspace, "a/Caller.java", callerSource);
+
+        compile(temp.resolve("nitsB-build"), classes, List.of(), Map.of(
+                "a/Opt.java", opt,
+                "a/R1.java", r1,
+                "a/Base.java", base,
+                "a/Sub.java", subSource,
+                "a/Caller.java", callerSource));
+
+        // Sub.class に、匿名クラス型 (La/Holder$1;) のフィールド f とメソッド take(La/Holder$1;) を追加する。
+        // どちらもソース構文に書けずスタブがスキップされるため、UnresolvableField / UnresolvableMember に記録される。
+        Path subClass = classes.resolve("a/Sub.class");
+        ClassDesc anonType = ClassDesc.ofDescriptor("La/Holder$1;");
+        byte[] transformed = ClassFile.of().build(ClassDesc.of("a", "Sub"), cb -> {
+            cb.withSuperclass(ClassDesc.of("a", "Base"));
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withField("f", anonType, ClassFile.ACC_PUBLIC);
+            cb.withMethodBody(
+                    "take",
+                    MethodTypeDesc.of(ClassDesc.of("java.lang", "Object"), anonType),
+                    ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC,
+                    code -> code.aconst_null().areturn());
+            cb.withMethodBody(
+                    "take",
+                    MethodTypeDesc.of(ClassDesc.of("java.lang", "Object"), ClassDesc.of("java.lang", "Object")),
+                    ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC,
+                    code -> code.aconst_null().areturn());
+        });
+        Files.write(subClass, transformed);
+
+        Map<String, Object> meta = AnalysisTestSupport.classesDirMetadata(classes);
+        meta.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertNoEdge(ran, "java:a.Caller#callTake(java.util.function.Function)", "java:a.Sub#take(java.lang.Object)");
+        assertNoEdge(ran, "java:a.Caller#accessField(java.util.function.Function)", "java:a.R1#go()");
+    }
+
+    @Test
+    @DisplayName("imo-A: 検査例外の未処理 (sneaky3) と抽象メソッドの未実装 (class-range) で、正しい呼び出し解決が不採用にならない")
+    void sneakyThrowsAndMissingAbstractImplErrorsDoNotRejectValidCalls() throws Exception {
+        // 1. sneaky3: @SneakyThrows + 生成同名同 arity overload
+        Path wsSneaky = Files.createDirectories(temp.resolve("imoA-sneaky-ws")).toRealPath();
+        Path sneakyClasses = Files.createDirectories(temp.resolve("imoA-sneaky-classes")).toRealPath();
+        Path lombokClasses = Files.createDirectories(temp.resolve("imoA-lombok-classes")).toRealPath();
+        compile(temp.resolve("imoA-lombok-build"), lombokClasses, List.of(), Map.of(
+                "lombok/SneakyThrows.java", "package lombok; public @interface SneakyThrows {}"));
+        Path lombokJar = packJar(lombokClasses, temp.resolve("imoA-lombok.jar"));
+
+        String pSrc = "package a; public class P {}";
+        String pFull = """
+                package a;
+                public class P {
+                    public P with(String s) { return this; }
+                    public String with(Integer i) { return null; }
+                }
+                """;
+        String ioSrc = """
+                package a;
+                import java.io.IOException;
+                public class IO {
+                    static void w(P s) throws IOException {}
+                    static void w(Object s) throws IOException {}
+                    static void q(P s) {}
+                    static void q(Object s) {}
+                }
+                """;
+        String tSrc = """
+                package a;
+                public class T {
+                    @lombok.SneakyThrows
+                    void run(P p) {
+                        IO.w(p.with("a"));
+                        IO.q(p.with("a"));
+                    }
+                }
+                """;
+        write(wsSneaky, "a/P.java", pSrc);
+        write(wsSneaky, "a/IO.java", ioSrc);
+        write(wsSneaky, "a/T.java", tSrc);
+        compile(temp.resolve("imoA-sneaky-build"), sneakyClasses, List.of(lombokJar), Map.of(
+                "a/P.java", pFull,
+                "a/IO.java", ioSrc,
+                "a/T.java", tSrc.replace("void run(P p)", "void run(P p) throws Exception")));
+
+        AnalysisTestSupport.Ran ranSneaky = AnalysisTestSupport.run(
+                wsSneaky, AnalysisTestSupport.classpathMetadata(sneakyClasses.toString(), lombokJar.toString()));
+        assertEquals(0, ranSneaky.exitCode(), () -> ranSneaky.stderr() + ranSneaky.records());
+        assertTrue(ranSneaky.stderr().contains("javacMismatch=0"), ranSneaky.stderr());
+        assertEdge(ranSneaky, "java:a.T#run(a.P)", "java:a.P#with(java.lang.String)");
+        assertEdge(ranSneaky, "java:a.T#run(a.P)", "java:a.IO#w(a.P)");
+        assertEdge(ranSneaky, "java:a.T#run(a.P)", "java:a.IO#q(a.P)");
+
+        // 2. class-range: interface メソッド未実装のクラス内にある無関係な呼び出し o.s()
+        Path wsClassRange = Files.createDirectories(temp.resolve("imoA-cr-ws")).toRealPath();
+        write(wsClassRange, "a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }");
+        write(wsClassRange, "a/HasN.java", "package a; public interface HasN { String getN(); }");
+        write(wsClassRange, "a/T.java", """
+                package a;
+                import java.util.function.Function;
+                public class T implements HasN {
+                    private String n;
+                    Function<Opt, Object> run(Function<Opt, Object> g) {
+                        return g != null ? g : o -> o.s();
+                    }
+                }
+                """);
+        AnalysisTestSupport.Ran ranCr = AnalysisTestSupport.run(wsClassRange, AnalysisTestSupport.classpathMetadata());
+        assertEquals(0, ranCr.exitCode(), () -> ranCr.stderr() + ranCr.records());
+        assertTrue(ranCr.stderr().contains("javacMismatch=0"), ranCr.stderr());
+        assertEdge(ranCr, "java:a.T#run(java.util.function.Function)", "java:a.Opt#s()");
+    }
+
+    @Test
+    @DisplayName("nits-D: 一部の context だけ javac が利用不可のとき、callSites= 行に javacMismatch と javacUnavailableContexts の両方を出力する")
+    void partialJavacUnavailableContextsAreReportedInCallSitesSummary() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("nitsD-ws")).toRealPath();
+        Path libDir = Files.createDirectories(workspace.resolve("lib"));
+        Path libSrc = Files.createDirectories(libDir.resolve("src/main/java"));
+        Path appDir = Files.createDirectories(workspace.resolve("app"));
+        Path appSrc = Files.createDirectories(appDir.resolve("src/main/java"));
+
+        write(libSrc, "com/example/lib/Lib.java", "package com.example.lib; public class Lib { public void ping() {} }");
+        write(appSrc, "com/example/app/App.java", """
+                package com.example.app;
+                import com.example.lib.Lib;
+                public class App {
+                    void run(Lib lib) { lib.ping(); }
+                }
+                """);
+
+        // :lib を非対応言語レベル "7" にして :lib だけ javac 利用不可にし、:app は "25" で利用可能にする。
+        SourceSetAnalysisContext libCtx = new SourceSetAnalysisContext(
+                ":lib|main", List.of(libSrc), List.of(), List.of(), List.of(),
+                ParserConfiguration.LanguageLevel.JAVA_25, "7", false);
+        SourceSetAnalysisContext appCtx = new SourceSetAnalysisContext(
+                ":app|main", List.of(appSrc), List.of(), List.of(), List.of(":lib|main"),
+                ParserConfiguration.LanguageLevel.JAVA_25, "25", false);
+
+        com.fukuemon.depwalk.javaanalyzer.protocol.AnalysisRequest request =
+                new com.fukuemon.depwalk.javaanalyzer.protocol.AnalysisRequest(
+                        "1", "analysisRequest", "nitsD-req", workspace.toString(),
+                        null, "java", null, null, null, null, Map.of());
+        com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory.Result ctxResult =
+                new com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory.Result(
+                        List.of(libCtx, appCtx), List.of());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        com.fasterxml.jackson.databind.ObjectMapper mapper =
+                com.fukuemon.depwalk.javaanalyzer.io.ProtocolObjectMapper.create();
+        com.fukuemon.depwalk.javaanalyzer.analysis.pipeline.AnalysisRunner.RunStats stats;
+        try (com.fukuemon.depwalk.javaanalyzer.io.RecordWriter writer =
+                     new com.fukuemon.depwalk.javaanalyzer.io.RecordWriter(out, mapper)) {
+            stats = com.fukuemon.depwalk.javaanalyzer.analysis.pipeline.AnalysisRunner.run(
+                    request, ctxResult, writer, false);
+        }
+
+        assertTrue(stats.callSiteSummary().contains("javacMismatch=0"), stats.callSiteSummary());
+        assertTrue(stats.callSiteSummary().contains("javacUnavailableContexts=1"), stats.callSiteSummary());
+    }
+
+    private static void assertNoEdge(AnalysisTestSupport.Ran ran, String caller, String callee) {
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
+                        caller.equals(e.get("callerMethodId")) && callee.equals(e.get("calleeMethodId"))),
+                () -> "unexpected edge " + caller + " -> " + callee + " in " + ran.byType("callEdge"));
     }
 
     private static Set<String> edgeSignatures(AnalysisTestSupport.Ran ran) {
