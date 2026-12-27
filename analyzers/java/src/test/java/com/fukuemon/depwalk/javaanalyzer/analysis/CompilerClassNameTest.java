@@ -540,6 +540,62 @@ class CompilerClassNameTest {
     }
 
     @Test
+    @DisplayName("定数の本体に宣言が無い member を本体の中から呼ぶとき、帰属は E のまま、ほかの定数の override は候補にしない")
+    void constantBodyReceiverExcludesOtherConstantsOverrides(@TempDir Path temp) throws Exception {
+        Path apiJar = buildExternalApiJar(temp);
+        String source = """
+                package com.example;
+                public enum E implements api.I {
+                    A {
+                        void run() {
+                            f();
+                            this.f();
+                            var self = this;
+                            self.f();
+                            Runnable r = this::f;
+                            new Object() { void z() {
+                                f();
+                            } }.z();
+                            h();
+                        }
+                    },
+                    B {
+                        public void f() {}
+                        void h() {}
+                    };
+                    void h() {}
+                }
+                """;
+        Path workspace = temp.resolve("workspace");
+        Path classes = temp.resolve("classes");
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(apiJar),
+                Map.of("com/example/E.java", source));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(apiJar.toString(), classes.toString()));
+
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        String run = "java:com.example.E$1#run()";
+        String anonymous = "java:com.example.E$1$1#z()";
+        // constraint: 定数の本体の this はほかの定数にならないので、実行される候補は api.I の default method だけである。
+        Set<String> inherited = Set.of("java:api.I#f()");
+        assertAll(
+                Stream.of(
+                                Map.entry(run, 5), Map.entry(run, 6), Map.entry(run, 8), Map.entry(run, 9),
+                                Map.entry(anonymous, 11))
+                        .map(site -> () -> {
+                            assertEdgeAtLine(ran, site.getKey(), "java:com.example.E#f()", site.getValue());
+                            assertEquals(inherited, candidateCalleesAtLine(ran, site.getKey(), site.getValue()),
+                                    () -> "line " + site.getValue() + ": " + ran.byType("callEdge"));
+                        }));
+        assertAll(
+                () -> assertEdgeAtLine(ran, run, "java:com.example.E#h()", 13),
+                () -> assertEquals(Set.of(), candidateCalleesAtLine(ran, run, 13),
+                        () -> ran.byType("callEdge").toString()));
+    }
+
+    @Test
     @DisplayName("定数の本体の this::f を local 実行と引数渡しに使うとき、viaMethodReference と viaCallableInvocation の edge が出る")
     void explicitThisMethodReferenceProducesMethodReferenceAndCallableInvocationEdges(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
@@ -675,6 +731,15 @@ class CompilerClassNameTest {
             }
         }
         return callees;
+    }
+
+    private static void assertEdgeAtLine(AnalysisTestSupport.Ran ran, String caller, String callee, int line) {
+        assertTrue(ran.byType("callEdge").stream().anyMatch(edge ->
+                        caller.equals(edge.get("callerMethodId"))
+                                && callee.equals(edge.get("calleeMethodId"))
+                                && ((Number) AnalysisTestSupport.<Map<String, Object>>field(edge, "callSite")
+                                        .get("startLine")).intValue() == line),
+                () -> caller + " -> " + callee + " at line " + line + " not found in " + ran.byType("callEdge"));
     }
 
     private static void assertEdgeWithFlagAtLine(
