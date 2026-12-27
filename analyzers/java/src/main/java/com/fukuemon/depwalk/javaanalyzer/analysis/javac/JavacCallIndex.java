@@ -36,6 +36,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -52,6 +53,7 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
+import javax.lang.model.element.NestingKind;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.ArrayType;
@@ -62,6 +64,7 @@ import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.type.TypeVariable;
 import javax.lang.model.type.WildcardType;
+import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.Diagnostic;
@@ -447,6 +450,11 @@ public final class JavacCallIndex {
         return Collections.unmodifiableSet(mismatchedSites);
     }
 
+    /** 呼び出し先を解決した call site の総数 (テスト用)。 */
+    int resolvedCallCount() {
+        return resolvedCalls.size();
+    }
+
     /** 索引化した call site の総数 (テスト用)。 */
     int indexedSiteCount() {
         return indexedSites.size();
@@ -590,6 +598,7 @@ public final class JavacCallIndex {
             }
         }
         String binaryName = elements.getBinaryName(te).toString();
+        boolean stubbable = canInsertStubs(te);
         List<GeneratedMemberStubber.ClassMethodSignature> classMethods = stubber.readEligibleClassMethods(
                 binaryName, isInterface, isEnum, isRecord, recordComponents, recordComponents.size());
         if (classMethods.isEmpty()) {
@@ -637,15 +646,14 @@ public final class JavacCallIndex {
             }
         }
 
-        if (sourceArities.isEmpty()) {
-            return;
-        }
         for (GeneratedMemberStubber.ClassMethodSignature cm : classMethods) {
             if (sourceSigs.contains(new ErasedMethodSig(cm.name(), cm.erasedParamBinaryNames()))) {
                 continue;
             }
             int cmArity = cm.erasedParamBinaryNames().size();
-            boolean conflicts = false;
+            // スタブを差し込まない型のメソッドは、同じ名前がソースに無くても javac に見えない。
+            // constructor は、ローカルクラスが捕捉した値の引数を持つので、ソースの宣言がある場合だけ比べる。
+            boolean conflicts = !stubbable && !MethodIds.CONSTRUCTOR_TOKEN.equals(cm.name());
             for (SourceMethodArity src : sourceArities) {
                 if (src.name().equals(cm.name())
                         && GeneratedMemberStubber.aritiesOverlap(src.arity(), src.varargs(), cmArity, cm.varargs())) {
@@ -659,6 +667,19 @@ public final class JavacCallIndex {
                                 binaryName, cm.name(), cmArity, cm.varargs()));
             }
         }
+    }
+
+    /** スタブを差し込むのは、ローカルクラスと匿名クラスの外にある class、enum、record だけである。 */
+    private static boolean canInsertStubs(TypeElement type) {
+        if (type.getKind().isInterface()) {
+            return false;
+        }
+        for (Element el = type; el instanceof TypeElement te; el = te.getEnclosingElement()) {
+            if (te.getNestingKind() == NestingKind.LOCAL || te.getNestingKind() == NestingKind.ANONYMOUS) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isInsertedDeclaration(
@@ -1345,6 +1366,10 @@ public final class JavacCallIndex {
                     declaringType, MethodIds.CONSTRUCTOR_TOKEN, argCount, callIsVarargs, false)) {
                 return null;
             }
+            // constructor を生成する annotation は、明示の constructor と併用できる。
+            if (lacksClassFile(declaringType) && hasExplicitConstructor(declaringType)) {
+                return null;
+            }
             List<String> params = erasedParams(exec);
             if (params == null) {
                 return null;
@@ -1400,7 +1425,7 @@ public final class JavacCallIndex {
                     }
                     ReceiverInfo receiver = extractReceiverInfo(receiverMirror);
                     if (receiver.hasBrokenHierarchy()
-                            || isInheritedWithoutClassFile(receiver.type(), declaringType)) {
+                            || isInheritedWithoutClassFile(upperBoundTypes(receiverMirror), declaringType)) {
                         return null;
                     }
                     receiverBinary = receiver.binaryName();
@@ -1415,6 +1440,9 @@ public final class JavacCallIndex {
                 if (hasUnresolvableMemberInEnclosing(callPath, declaringType, methodName, argCount)) {
                     return null;
                 }
+                if (hasEnclosingWithoutClassFile(callPath, implicit)) {
+                    return null;
+                }
                 if (isStatic && !implicit.foundEnclosing()
                         && isUntrustedThroughStaticImport(declaringType, methodName, argCount)) {
                     return null;
@@ -1422,7 +1450,7 @@ public final class JavacCallIndex {
                 TypeElement enclosingReceiver = implicit.receiverType();
                 if (enclosingReceiver != null) {
                     if (hasErrorInHierarchy(enclosingReceiver)
-                            || isInheritedWithoutClassFile(enclosingReceiver, declaringType)) {
+                            || isInheritedWithoutClassFile(List.of(enclosingReceiver), declaringType)) {
                         return null;
                     }
                     receiverBinary = elements.getBinaryName(enclosingReceiver).toString();
@@ -1477,7 +1505,8 @@ public final class JavacCallIndex {
                     return null;
                 }
                 ReceiverInfo receiver = extractReceiverInfo(qualifierMirror);
-                if (receiver.hasBrokenHierarchy() || isInheritedWithoutClassFile(receiver.type(), declaringType)) {
+                if (receiver.hasBrokenHierarchy()
+                        || isInheritedWithoutClassFile(upperBoundTypes(qualifierMirror), declaringType)) {
                     return null;
                 }
                 receiverBinary = receiver.binaryName();
@@ -1504,17 +1533,58 @@ public final class JavacCallIndex {
         }
 
         /**
-         * {@code .class} が無いソースのクラスは、生成されるはずの overload が分からない。受け手から宣言元の手前までの
-         * superclass のどれかが当たると、選んだ継承メソッドより適した overload があるかを判定できない。
+         * {@code .class} が無いソースの型は、生成されるはずのメンバーが分からない。受け手の型と、その supertype の
+         * うち宣言元の supertype でない型が当たると、選んだメンバーより適したものがあるかを判定できない。
+         * 宣言元が {@code null} のときは、全ての supertype を調べる。
          */
-        private boolean isInheritedWithoutClassFile(TypeElement receiver, TypeElement declaringType) {
-            for (TypeElement type = receiver;
-                    type != null && !type.equals(declaringType) && sourceFileOfType(type) != null;
-                    type = type.getSuperclass() instanceof DeclaredType dt && dt.asElement() instanceof TypeElement next
-                            ? next
-                            : null) {
-                if (!stubber.hasProjectClassFile(elements.getBinaryName(type).toString().replace('.', '/'))) {
+        private boolean isInheritedWithoutClassFile(Collection<TypeElement> receivers, TypeElement declaringType) {
+            Deque<TypeElement> pending = new ArrayDeque<>(receivers);
+            Set<TypeElement> seen = new HashSet<>();
+            while (!pending.isEmpty()) {
+                TypeElement type = pending.pop();
+                if (!seen.add(type)
+                        || declaringType != null
+                                && types.isSubtype(
+                                        types.erasure(declaringType.asType()), types.erasure(type.asType()))) {
+                    continue;
+                }
+                if (lacksClassFile(type)) {
                     return true;
+                }
+                for (TypeMirror supertype : types.directSupertypes(type.asType())) {
+                    if (supertype instanceof DeclaredType dt && dt.asElement() instanceof TypeElement next) {
+                        pending.push(next);
+                    }
+                }
+            }
+            return false;
+        }
+
+        /** 匿名クラスと enum の定数の本体には、member を生成する annotation を付けられないので除く。 */
+        private boolean lacksClassFile(TypeElement type) {
+            return type.getNestingKind() != NestingKind.ANONYMOUS
+                    && sourceFileOfType(type) != null
+                    && !stubber.hasProjectClassFile(elements.getBinaryName(type).toString().replace('.', '/'));
+        }
+
+        private boolean hasExplicitConstructor(TypeElement type) {
+            return ElementFilter.constructorsIn(type.getEnclosedElements()).stream()
+                    .anyMatch(constructor -> elements.getOrigin(constructor) == Elements.Origin.EXPLICIT);
+        }
+
+        /**
+         * 無修飾の名前は、名前が合うメンバーを持つ最も内側のクラスに解決する。選ばれたクラスより内側の
+         * クラスに {@code .class} が無い型があると、生成されるメンバーがそれを隠すかを判定できない。
+         */
+        private boolean hasEnclosingWithoutClassFile(TreePath usage, ImplicitReceiver implicit) {
+            for (TreePath p = usage.getParentPath(); p != null; p = p.getParentPath()) {
+                if (p.getLeaf() instanceof ClassTree && trees.getElement(p) instanceof TypeElement te) {
+                    if (implicit.foundEnclosing() && te.equals(implicit.receiverType())) {
+                        return false;
+                    }
+                    if (isInheritedWithoutClassFile(List.of(te), null)) {
+                        return true;
+                    }
                 }
             }
             return false;
@@ -1526,7 +1596,7 @@ public final class JavacCallIndex {
                     hasUnresolvableMemberInHierarchy(type, methodName, argCount, false, true)
                             || types.isSubtype(
                                             types.erasure(type.asType()), types.erasure(declaringType.asType()))
-                                    && isInheritedWithoutClassFile(type, declaringType));
+                                    && isInheritedWithoutClassFile(List.of(type), declaringType));
         }
 
         /** 名前を指定した static import と {@code *} の static import が指す型。 */
@@ -1553,9 +1623,14 @@ public final class JavacCallIndex {
                     || hasUnresolvableFieldInEnclosing(usage, declaringType, fieldName)) {
                 return true;
             }
-            return !implicit.foundEnclosing()
-                    && staticImportedTypes(fieldName).stream()
-                            .anyMatch(type -> hasUnresolvableFieldInHierarchy(type, fieldName, new HashSet<>()));
+            if (implicit.foundEnclosing()) {
+                return isInheritedWithoutClassFile(List.of(implicit.receiverType()), declaringType);
+            }
+            return staticImportedTypes(fieldName).stream().anyMatch(type ->
+                    hasUnresolvableFieldInHierarchy(type, fieldName, new HashSet<>())
+                            || types.isSubtype(
+                                            types.erasure(type.asType()), types.erasure(declaringType.asType()))
+                                    && isInheritedWithoutClassFile(List.of(type), declaringType));
         }
 
         /**
@@ -1607,7 +1682,6 @@ public final class JavacCallIndex {
         }
 
         private record ReceiverInfo(
-                TypeElement type,
                 String binaryName,
                 Path sourceFile,
                 List<String> constraints,
@@ -1620,10 +1694,10 @@ public final class JavacCallIndex {
                     .toList();
             TypeMirror erased = types.erasure(mirror);
             if (erased instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te) {
-                return new ReceiverInfo(te, elements.getBinaryName(te).toString(), sourceFileOfType(te),
+                return new ReceiverInfo(elements.getBinaryName(te).toString(), sourceFileOfType(te),
                         constraints, hasErrorInHierarchy(te));
             }
-            return new ReceiverInfo(null, null, null, constraints, false);
+            return new ReceiverInfo(null, null, constraints, false);
         }
 
         /** 型変数と交差型は erasure が最初の上限だけを残すので、全ての上限をたどる。 */
@@ -1757,7 +1831,10 @@ public final class JavacCallIndex {
                 Element el = trees.getElement(current);
                 if (el != null && (el.getKind() == ElementKind.FIELD || el.getKind() == ElementKind.ENUM_CONSTANT)) {
                     TypeMirror recvMirror = trees.getTypeMirror(new TreePath(current, ms.getExpression()));
-                    return hasUnresolvableFieldInMirror(recvMirror, ms.getIdentifier().toString());
+                    return hasUnresolvableFieldInMirror(recvMirror, ms.getIdentifier().toString())
+                            || recvMirror != null
+                                    && el.getEnclosingElement() instanceof TypeElement declaringType
+                                    && isInheritedWithoutClassFile(upperBoundTypes(recvMirror), declaringType);
                 }
             }
             return false;

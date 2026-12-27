@@ -91,8 +91,11 @@ class JavacCallIndexTest {
                 "}") + "\r\n";
         Path file = write(workspace, "example/Pos.java", source);
 
-        SourceSetAnalysisContext ctx = contextFor(workspace, List.of(), List.of(), "25", false);
-        JavacCallIndex index = JavacCallIndex.buildDefault(workspace, ctx, List.of(file), List.of(), List.of());
+        // .class が無いと、明示の constructor を持つクラスの constructor 呼び出しは解決しない。
+        Path classes = Files.createDirectories(temp.resolve("pos-classes")).toRealPath();
+        compile(temp.resolve("pos-build"), classes, List.of(), Map.of("example/Pos.java", source));
+        SourceSetAnalysisContext ctx = contextFor(workspace, List.of(), List.of(classes), "25", false);
+        JavacCallIndex index = JavacCallIndex.buildDefault(workspace, ctx, List.of(file), List.of(), List.of(classes));
 
         assertTrue(index.isAvailable(), () -> "unavailable: " + index.unavailableReason());
         CallSiteInventory inventory = new CallSiteInventory(workspace);
@@ -583,7 +586,13 @@ class JavacCallIndexTest {
                         "java:example.SourceDecls$1#helper()".equals(e.get("calleeMethodId"))),
                 () -> "expected JavaParser alone not to resolve qualified-anon helper(): " + withoutJavac.records());
 
-        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classpathMetadata());
+        // .class が無いと、明示の constructor を持つクラスの constructor 呼び出しは解決しない。
+        Path classes = Files.createDirectories(temp.resolve("decls-classes")).toRealPath();
+        compile(temp.resolve("decls-build"), classes, List.of(), Map.of(
+                "org/springframework/scheduling/annotation/Scheduled.java", scheduledAnno,
+                "example/SourceDecls.java", source));
+        AnalysisTestSupport.Ran ran =
+                AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
 
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertTrue(ran.stderr().contains("javacMismatch=0"), ran.stderr());
@@ -2463,6 +2472,7 @@ class JavacCallIndexTest {
         assertTrue(index.get() != null && index.get().isAvailable());
         // 連鎖の 1200 件は解決し、ERROR のある文の呼び出しは解決しない。
         assertEquals(1201, index.get().indexedSiteCount());
+        assertEquals(1200, index.get().resolvedCallCount());
         assertTrue(elapsedMs < 8_000L, () -> "1200-step chain took too long: " + elapsedMs + "ms");
     }
 
@@ -2733,6 +2743,298 @@ class JavacCallIndexTest {
         assertNoEdgeAndUnresolved(ran, "java:a.Z#ref(boolean,a.Fine)", "java:a.Fine#f(java.lang.Object)");
         // $ で始まる型の名前を書けないメンバーがあっても、同じクラスの他の生成メンバーは解決できる。
         assertEdge(ran, "java:a.Ok#run(java.util.function.Function)", "java:a.X3#ok(java.lang.String)");
+    }
+
+    @Test
+    @DisplayName("スタブを差し込まないローカルクラスと interface は、.class にだけあるメソッドと同じ名前の呼び出しを不採用にする")
+    void classOnlyMethodsOfLocalClassesAndInterfacesAreRejected() throws Exception {
+        String base = "package a; public class B { public Object w(Object o) { return o; } }";
+        String local = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    void m() {
+                        class L extends B {
+                            %s
+                            Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> w(o.s()); }
+                        }
+                    }
+                }
+                """;
+        String generated = "public Object w(String o) { return o; }";
+        assertRejected(analyzeWithout("local", Map.of("a/B.java", base, "a/T.java", local.formatted("")),
+                Map.of("a/T.java", local.formatted(generated))), "java:a.B#w(java.lang.Object)");
+
+        String outside = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    Function<Opt, Object> m(Function<Opt, Object> g) {
+                        class L extends B {
+                            %s
+                        }
+                        L l = new L();
+                        return g != null ? g : o -> l.w(o.s());
+                    }
+                }
+                """;
+        assertRejected(analyzeWithout("local-outside", Map.of("a/B.java", base, "a/T.java", outside.formatted("")),
+                Map.of("a/T.java", outside.formatted(generated))), "java:a.B#w(java.lang.Object)");
+
+        String enclosing = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    Object w(Object o) { return o; }
+                    void m() {
+                        class L {
+                            %s
+                            Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> w(o.s()); }
+                        }
+                    }
+                }
+                """;
+        assertRejected(analyzeWithout("local-enclosing", Map.of("a/T.java", enclosing.formatted("")),
+                Map.of("a/T.java", enclosing.formatted(generated))), "java:a.T#w(java.lang.Object)");
+
+        String i1 = "package a; public interface I1 { default Object w(Object o) { return o; } }";
+        String i2 = "package a; public interface I2 extends I1 { %s }";
+        String defaultW = "default Object w(String o) { return o; }";
+        String caller = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    Function<Opt, Object> run(Function<Opt, Object> g, I2 c) { return g != null ? g : o -> c.w(o.s()); }
+                    Function<String, Object> ref(boolean b, I2 c) { return b ? null : c::w; }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyzeWithout("iface-extra",
+                Map.of("a/I1.java", i1, "a/I2.java", i2.formatted(""), "a/T.java", caller),
+                Map.of("a/I2.java", i2.formatted(defaultW)));
+        assertNoEdgeAndUnresolved(ran, "java:a.T#run(java.util.function.Function,a.I2)", "java:a.I1#w(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#ref(boolean,a.I2)", "java:a.I1#w(java.lang.Object)");
+    }
+
+    @Test
+    @DisplayName("生成した入れ子の型を受け手にしても、その先の superclass に .class が無ければ不採用にする")
+    void missingClassFileBeyondGeneratedReceiverIsRejected() throws Exception {
+        String c = "package a; public class C { %s }";
+        String a = "package a; public class A { public Object w(Object o) { return o; } }";
+        String b = "package a; public class B extends A { %s }";
+        String t = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> C.n().w(o.s()); }
+                }
+                """;
+        assertRejected(analyzeWithout("stub-receiver",
+                Map.of("a/A.java", a, "a/B.java", b.formatted(""), "a/C.java", c.formatted(""), "a/T.java", t),
+                Map.of("a/B.java", b.formatted("public Object w(String o) { return o; }"),
+                        "a/C.java", c.formatted("public static class N extends B {} public static N n() { return null; }")),
+                "a/B.class"), "java:a.A#w(java.lang.Object)");
+    }
+
+    @Test
+    @DisplayName("無修飾の呼び出しは、選んだクラスより内側のクラスに .class が無ければ不採用にし、匿名クラスは親の型を調べる")
+    void unqualifiedCallPastEnclosingClassWithoutClassFileIsRejected() throws Exception {
+        String generated = "Object w(String o) { return o; }";
+        String enclosing = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    Object w(Object o) { return o; }
+                    class In {
+                        %s
+                        Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> w(o.s()); }
+                    }
+                }
+                """;
+        assertRejected(analyzeWithout("enc-inner-only", Map.of("a/T.java", enclosing.formatted("")),
+                Map.of("a/T.java", enclosing.formatted(generated)), "a/T$In.class"), "java:a.T#w(java.lang.Object)");
+
+        String x = "package a; public class X { public static Object w(Object o) { return o; } }";
+        String imported = """
+                package a;
+                import static a.X.w;
+                import java.util.function.Function;
+                public class T {
+                    %s
+                    Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> w(o.s()); }
+                }
+                """;
+        assertRejected(analyzeWithout("import-hidden", Map.of("a/X.java", x, "a/T.java", imported.formatted("")),
+                Map.of("a/T.java", imported.formatted(generated)), "a/T.class"), "java:a.X#w(java.lang.Object)");
+
+        Map<String, String> anonymous = Map.of(
+                "a/B.java", "package a; public class B { Object w(Object o) { return o; } }",
+                "a/P.java", "package a; public class P {}",
+                "a/T.java", """
+                        package a;
+                        import java.util.function.Function;
+                        public class T {
+                            Object w(Object o) { return o; }
+                            Object outer() {
+                                return new P() {
+                                    Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> w(o.s()); }
+                                };
+                            }
+                            Object inherited() {
+                                return new B() {
+                                    Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> w(o.s()); }
+                                };
+                            }
+                        }
+                        """);
+        // 匿名クラス自身の .class が無くても、親の型に .class があれば解決する。
+        AnalysisTestSupport.Ran own = analyzeWithout("anon-own", anonymous, Map.of(), "a/T$1.class", "a/T$2.class");
+        assertTrue(own.byType("callEdge").stream()
+                        .anyMatch(e -> "java:a.T#w(java.lang.Object)".equals(e.get("calleeMethodId"))),
+                () -> own.byType("callEdge").toString());
+        assertTrue(own.byType("callEdge").stream()
+                        .anyMatch(e -> "java:a.B#w(java.lang.Object)".equals(e.get("calleeMethodId"))),
+                () -> own.byType("callEdge").toString());
+        assertRejected(analyzeWithout("anon-parent", anonymous, Map.of(), "a/P.class"), "java:a.T#w(java.lang.Object)");
+    }
+
+    @Test
+    @DisplayName("enum の定数の本体は、自分の .class が無くても親の型があれば解決する")
+    void enumConstantBodyWithoutOwnClassFileIsResolved() throws Exception {
+        AnalysisTestSupport.Ran ran = analyzeWithout("enum-body", Map.of("a/E.java", """
+                package a;
+                import java.util.function.Function;
+                public enum E {
+                    A {
+                        Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> w(o.s()); }
+                    };
+                    Object w(Object o) { return o; }
+                }
+                """), Map.of(), "a/E$1.class");
+        assertTrue(ran.byType("callEdge").stream()
+                        .anyMatch(e -> "java:a.E#w(java.lang.Object)".equals(e.get("calleeMethodId"))),
+                () -> ran.byType("callEdge").toString());
+    }
+
+    @Test
+    @DisplayName(".class が無い interface・交差型の上限・constructor の型を通る呼び出しは不採用にし、自分のメソッドは変えない")
+    void missingClassFileOfInterfaceBoundOrConstructorIsRejected() throws Exception {
+        String i1 = "package a; public interface I1 { default Object w(Object o) { return o; } }";
+        String i2 = "package a; public interface I2 extends I1 { %s }";
+        String defaultW = "default Object w(String o) { return o; }";
+        String caller = """
+                package a;
+                import java.util.function.Function;
+                public class T {
+                    Function<Opt, Object> mid(Function<Opt, Object> g, I3 c) { return g != null ? g : o -> c.w(o.s()); }
+                    Function<Opt, Object> impl(Function<Opt, Object> g, C c) { return g != null ? g : o -> c.w(o.s()); }
+                }
+                """;
+        AnalysisTestSupport.Ran iface = analyzeWithout("iface-noclass",
+                Map.of("a/I1.java", i1, "a/I2.java", i2.formatted(""), "a/T.java", caller,
+                        "a/I3.java", "package a; public interface I3 extends I2 {}",
+                        "a/C.java", "package a; public class C implements I2 {}"),
+                Map.of("a/I2.java", i2.formatted(defaultW)), "a/I2.class");
+        assertNoEdgeAndUnresolved(iface, "java:a.T#mid(java.util.function.Function,a.I3)", "java:a.I1#w(java.lang.Object)");
+        assertNoEdgeAndUnresolved(iface, "java:a.T#impl(java.util.function.Function,a.C)", "java:a.I1#w(java.lang.Object)");
+
+        String fine = "package a; public class Fine { public Object f(Object o) { return o; } }";
+        String second = "package a; public interface I2 { Object f(Integer o); %s }";
+        AnalysisTestSupport.Ran intersection = analyzeWithout("inter-noclass",
+                Map.of("a/Fine.java", fine, "a/I2.java", second.formatted(""), "a/T.java", """
+                        package a;
+                        import java.util.function.Function;
+                        public class T {
+                            <Z extends Fine & I2> Function<String, Object> run(boolean c, Z z) { return c ? null : z::f; }
+                        }
+                        """),
+                Map.of("a/I2.java", second.formatted("Object f(String o);")), "a/I2.class");
+        assertRejected(intersection, "java:a.Fine#f(java.lang.Object)");
+
+        String c = "package a; public class C { C(Object o) {} %s }";
+        AnalysisTestSupport.Ran constructor = analyzeWithout("ctor-noclass",
+                Map.of("a/C.java", c.formatted(""), "a/T.java", """
+                        package a;
+                        import java.util.function.Function;
+                        public class T {
+                            Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> new C(o.s()); }
+                        }
+                        """),
+                Map.of("a/C.java", c.formatted("C(String o) {}")), "a/C.class");
+        assertRejected(constructor, "java:a.C#<init>(java.lang.Object)");
+
+        // 呼び出し先のクラス自身に .class が無い形は、生成されるメソッドがあっても変えない。
+        String own = "package a; public class C { Object w(Object o) { return o; } %s }";
+        AnalysisTestSupport.Ran ownMethod = analyzeWithout("own-noclass",
+                Map.of("a/C.java", own.formatted(""), "a/T.java", """
+                        package a;
+                        import java.util.function.Function;
+                        public class T {
+                            Function<Opt, Object> run(Function<Opt, Object> g, C c) { return g != null ? g : o -> c.w(o.s()); }
+                        }
+                        """),
+                Map.of("a/C.java", own.formatted("Object w(String o) { return o; }")), "a/C.class");
+        assertEdge(ownMethod, "java:a.T#run(java.util.function.Function,a.C)", "java:a.C#w(java.lang.Object)");
+    }
+
+    @Test
+    @DisplayName(".class が無いクラスで継承した field を使う文は javac の結果を使わない")
+    void inheritedFieldWithoutClassFileIsRejected() throws Exception {
+        Map<String, String> fields = new HashMap<>();
+        fields.put("a/Lg.java", "package a; public class Lg { Object go(Object o) { return o; } }");
+        fields.put("a/Lg2.java", "package a; public class Lg2 { Object go(Object o) { return o; } }");
+        fields.put("a/B.java", "package a; public class B { Lg log; }");
+        fields.put("a/C.java", "package a; public class C extends B {}");
+        String t = """
+                package a;
+                import java.util.function.Function;
+                public class T extends B {
+                    %s
+                    Function<Opt, Object> run(Function<Opt, Object> g) { return g != null ? g : o -> log.go(o.s()); }
+                    Function<Opt, Object> other(Function<Opt, Object> g, C c) { return g != null ? g : o -> c.log.go(o.s()); }
+                }
+                """;
+        fields.put("a/T.java", t.formatted(""));
+        AnalysisTestSupport.Ran ran = analyzeWithout("field-noclass", fields,
+                Map.of("a/T.java", t.formatted("Lg2 log;"), "a/C.java", "package a; public class C extends B { Lg2 log; }"),
+                "a/T.class", "a/C.class");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#run(java.util.function.Function)", "java:a.Opt#s()");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#other(java.util.function.Function,a.C)", "java:a.Opt#s()");
+    }
+
+    /**
+     * {@code sources} を解析する。{@code .class} は {@code generated} で上書きしたソースからコンパイルし、
+     * {@code dropped} を消す。{@code a.Opt} は共通で足す。
+     */
+    private AnalysisTestSupport.Ran analyzeWithout(
+            String name, Map<String, String> sources, Map<String, String> generated, String... dropped)
+            throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve(name + "-ws")).toRealPath();
+        Path classes = Files.createDirectories(temp.resolve(name + "-classes")).toRealPath();
+        Map<String, String> analyzed = new HashMap<>(sources);
+        analyzed.put("a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }");
+        for (Map.Entry<String, String> e : analyzed.entrySet()) {
+            write(workspace, e.getKey(), e.getValue());
+        }
+        Map<String, String> compiled = new HashMap<>(analyzed);
+        compiled.putAll(generated);
+        compile(temp.resolve(name + "-build"), classes, List.of(), compiled);
+        for (String file : dropped) {
+            Files.delete(classes.resolve(file));
+        }
+        Map<String, Object> meta = AnalysisTestSupport.classesDirMetadata(classes);
+        meta.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        return ran;
+    }
+
+    private static void assertRejected(AnalysisTestSupport.Ran ran, String wrongCallee) {
+        assertTrue(ran.byType("callEdge").stream().noneMatch(e -> wrongCallee.equals(e.get("calleeMethodId"))),
+                () -> "unexpected edge to " + wrongCallee + " in " + ran.byType("callEdge"));
+        assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                        && "call".equals(d.get("omission"))),
+                () -> "expected unresolved call diagnostic: " + ran.byType("diagnostic"));
     }
 
     private static void assertNoEdgeAndUnresolved(AnalysisTestSupport.Ran ran, String caller, String callee) {
