@@ -24,6 +24,7 @@ import com.sun.source.util.JavacTask;
 import com.sun.source.util.SourcePositions;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
+import com.sun.source.util.TreeScanner;
 import com.sun.source.util.Trees;
 
 import java.io.File;
@@ -33,8 +34,10 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -1029,26 +1032,45 @@ public final class JavacCallIndex {
         /**
          * 型の推論は 1 つの文の中で式から式へ伝わるので、欠落か ERROR がある文は、文の全体で javac の結果を使わない。
          * 文の単位は、メソッドと初期化子の block の直下の文と、型の直下の field と enum の定数である。
-         * その文で型を推論した変数は後の文へ型を運ぶので、信用しない変数として記録する。
          */
         @Override
-        public Void scan(Tree tree, Void unused) {
-            if (tree == null) {
-                return null;
-            }
+        public Void visitBlock(BlockTree tree, Void unused) {
             if (inStatement) {
-                inspect(tree);
-                return super.scan(tree, unused);
+                return super.visitBlock(tree, unused);
             }
-            if (!isStatementRoot(getCurrentPath(), tree)) {
-                return super.scan(tree, unused);
+            for (StatementTree statement : tree.getStatements()) {
+                scanStatement(statement);
             }
+            return null;
+        }
+
+        @Override
+        public Void visitClass(ClassTree tree, Void unused) {
+            if (inStatement) {
+                return super.visitClass(tree, unused);
+            }
+            scan(tree.getModifiers(), unused);
+            scan(tree.getTypeParameters(), unused);
+            scan(tree.getExtendsClause(), unused);
+            scan(tree.getImplementsClause(), unused);
+            for (Tree member : tree.getMembers()) {
+                if (member instanceof VariableTree) {
+                    scanStatement(member);
+                } else {
+                    scan(member, unused);
+                }
+            }
+            return null;
+        }
+
+        /** 文を 1 つ解析する。その文で型を推論した変数は後の文へ型を運ぶので、不採用の文では信用しない変数として記録する。 */
+        private void scanStatement(Tree statement) {
             inStatement = true;
-            long start = positions.getStartPosition(cu, tree);
-            long end = positions.getEndPosition(cu, tree);
+            long start = positions.getStartPosition(cu, statement);
+            long end = positions.getEndPosition(cu, statement);
             statementTainted = start >= 0 && end > start && hasDiagnosticErrorInRange(start, end);
-            inspect(tree);
-            super.scan(tree, unused);
+            inspectStatement(new TreePath(getCurrentPath(), statement));
+            scan(statement, null);
             if (statementTainted) {
                 untrustedVariables.addAll(statementInferredVariables);
             } else {
@@ -1057,19 +1079,33 @@ public final class JavacCallIndex {
             statementCalls.clear();
             statementInferredVariables.clear();
             inStatement = false;
-            return null;
         }
 
-        private static boolean isStatementRoot(TreePath parentPath, Tree tree) {
-            if (parentPath == null) {
-                return false;
+        /**
+         * 文の中の全ての node を調べる。
+         * node ごとの処理を走査の再帰に足すと長い連鎖で stack が足りなくなるので、再帰を使わずにたどる。
+         */
+        private void inspectStatement(TreePath statement) {
+            Deque<TreePath> pending = new ArrayDeque<>();
+            TreeScanner<Void, TreePath> pushChildren = new TreeScanner<>() {
+                @Override
+                public Void scan(Tree child, TreePath parent) {
+                    if (child != null) {
+                        pending.push(new TreePath(parent, child));
+                    }
+                    return null;
+                }
+            };
+            pending.push(statement);
+            while (!pending.isEmpty()) {
+                TreePath path = pending.pop();
+                inspect(path);
+                path.getLeaf().accept(pushChildren, path);
             }
-            Tree parent = parentPath.getLeaf();
-            return parent instanceof BlockTree || (parent instanceof ClassTree && tree instanceof VariableTree);
         }
 
-        private void inspect(Tree tree) {
-            TreePath path = new TreePath(getCurrentPath(), tree);
+        private void inspect(TreePath path) {
+            Tree tree = path.getLeaf();
             if (tree instanceof VariableTree vt) {
                 Element el = trees.getElement(path);
                 if (el != null) {
