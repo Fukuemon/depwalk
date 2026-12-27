@@ -1470,32 +1470,14 @@ class JavacCallIndexTest {
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
 
-        // 外側 A の field / Helper / foo へ誤って結び付かないこと。
-        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
-                        "java:a.A$In#fieldRecv()".equals(e.get("callerMethodId"))
-                                && "java:a.A$R1#go()".equals(e.get("calleeMethodId"))),
-                () -> "must not bind fieldRecv x.go() to outer R1#go: " + ran.byType("callEdge"));
-        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
-                        "java:a.A$In#fieldArg()".equals(e.get("callerMethodId"))
-                                && "java:a.A#h(a.A$R1)".equals(e.get("calleeMethodId"))),
-                () -> "must not bind fieldArg h(x) to A#h(R1): " + ran.byType("callEdge"));
-        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
-                        "java:a.A$In#fieldRef()".equals(e.get("callerMethodId"))
-                                && "java:a.A$R1#go()".equals(e.get("calleeMethodId"))),
-                () -> "must not bind fieldRef x::go to outer R1#go: " + ran.byType("callEdge"));
-        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
-                        "java:a.A$In#nestedTypeCall(java.util.function.Function)".equals(e.get("callerMethodId"))
-                                && "java:a.A$Helper#go(java.lang.String)".equals(e.get("calleeMethodId"))),
-                () -> "must not bind Helper.go to outer A$Helper#go: " + ran.byType("callEdge"));
-        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
-                        "java:a.A$In#nestedTypeRef(java.util.function.Function)".equals(e.get("callerMethodId"))
-                                && "java:a.A$Helper#go(java.lang.String)".equals(e.get("calleeMethodId"))),
-                () -> "must not bind Helper::go to outer A$Helper#go: " + ran.byType("callEdge"));
-        assertTrue(ran.byType("callEdge").stream().noneMatch(e ->
-                        "java:a.A$In#argUnqualifiedCall(java.util.function.Function)".equals(e.get("callerMethodId"))
-                                && ("java:a.A#foo(java.lang.String)".equals(e.get("calleeMethodId"))
-                                        || "java:a.A#h(java.lang.Object)".equals(e.get("calleeMethodId")))),
-                () -> "must not bind h(foo(o.s())) across broken inner class: " + ran.byType("callEdge"));
+        // 外側 A の field / Helper / foo へ誤って結び付かず、診断と silentOmission=0 が残ること (nits-E)。
+        assertNoEdgeAndUnresolved(ran, "java:a.A$In#fieldRecv()", "java:a.A$R1#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A$In#fieldArg()", "java:a.A#h(a.A$R1)");
+        assertNoEdgeAndUnresolved(ran, "java:a.A$In#fieldRef()", "java:a.A$R1#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A$In#nestedTypeCall(java.util.function.Function)", "java:a.A$Helper#go(java.lang.String)");
+        assertNoEdgeAndUnresolved(ran, "java:a.A$In#nestedTypeRef(java.util.function.Function)", "java:a.A$Helper#go(java.lang.String)");
+        assertNoEdgeAndUnresolved(ran, "java:a.A$In#argUnqualifiedCall(java.util.function.Function)", "java:a.A#foo(java.lang.String)");
+        assertNoEdgeAndUnresolved(ran, "java:a.A$In#argUnqualifiedCall(java.util.function.Function)", "java:a.A#h(java.lang.Object)");
 
         // 一方、局所変数・メソッド引数・lambda 引数は対象外であり正しく解決される。
         assertEdge(ran, "java:a.A$In#nestedTypeCall(java.util.function.Function)", "java:a.Opt#s()");
@@ -1602,16 +1584,16 @@ class JavacCallIndexTest {
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
 
-        assertNoEdge(ran, "java:a.A#form1DirectRecv()", "java:a.A$R1#go()");
-        assertNoEdge(ran, "java:a.A#form2VarRecv()", "java:a.A$R1#go()");
-        assertNoEdge(ran, "java:a.A#form3LambdaParam()", "java:a.A$R1#with(java.util.function.Function)");
-        assertNoEdge(ran, "java:a.A#form3LambdaParam()", "java:a.A#g(java.lang.String)");
-        assertNoEdge(ran, "java:a.A#form4QualifiedNew()", "java:a.A$R1$In#<init>()");
-        assertNoEdge(ran, "java:a.A#form5MethodRef()", "java:a.A$R1#go()");
-        assertNoEdge(ran, "java:a.A#form6VarOfLambdaError()", "java:a.A$R2#go()");
-        assertNoEdge(ran, "java:a.A#form7EnhancedForVar()", "java:a.A$R1#go()");
-        assertNoEdge(ran, "java:a.A#staleChain(java.util.function.Function)", "java:a.A$R1#go()");
-        assertNoEdge(ran, "java:a.A#staleChain(java.util.function.Function)", "java:a.Stale#pick(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#form1DirectRecv()", "java:a.A$R1#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#form2VarRecv()", "java:a.A$R1#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#form3LambdaParam()", "java:a.A$R1#with(java.util.function.Function)");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#form3LambdaParam()", "java:a.A#g(java.lang.String)");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#form4QualifiedNew()", "java:a.A$R1$In#<init>()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#form5MethodRef()", "java:a.A$R1#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#form6VarOfLambdaError()", "java:a.A$R2#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#form7EnhancedForVar()", "java:a.A$R1#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#staleChain(java.util.function.Function)", "java:a.A$R1#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.A#staleChain(java.util.function.Function)", "java:a.Stale#pick(java.lang.Object)");
         // 型を明示した変数 R1 r は対象外であり R1#go() が解決される。
         assertEdge(ran, "java:a.A#explicitTypedVar()", "java:a.A$R1#go()");
     }
@@ -1654,7 +1636,7 @@ class JavacCallIndexTest {
                     public static Object f(Object a, Object b) { return a; }
                     public static Object other(String s) { return s; }
                     public static Object v(Object... args) { return args; }
-                    public static Object v(String a, String b) { return a; }
+                    public static Object v(String... args) { return args; }
                     public Object inst(Object o) { return o; }
                     public Object inst(String s) { return s; }
                 }
@@ -1752,16 +1734,16 @@ class JavacCallIndexTest {
 
         // JavaParser 経路の stale-overload は develop と同じ S#f(Object)
         assertEdge(ran, "java:a.T#jpPath(boolean)", "java:a.S#f(java.lang.Object)");
-        // 競合する呼び出しは誤った Object overload に結び付かず不採用
-        assertNoEdge(ran, "java:a.T#staleMethod(java.util.function.Function)", "java:a.S#f(java.lang.Object)");
-        assertNoEdge(ran, "java:a.T#staleMethod(java.util.function.Function)", "java:a.S#f(java.lang.String)");
-        assertNoEdge(ran, "java:a.T#staleCtor(java.util.function.Function)", "java:a.S#<init>(java.lang.Object)");
-        assertNoEdge(ran, "java:a.T#staleCtorRef(java.util.function.Function)", "java:a.S#<init>(java.lang.Object)");
-        assertNoEdge(ran, "java:a.T#staleVarargs(java.util.function.Function)", "java:a.S#v(java.lang.Object[])");
-        assertNoEdge(ran, "java:a.T#inheritedStale(java.util.function.Function)", "java:a.S#inst(java.lang.Object)");
-        assertNoEdge(ran, "java:a.T#inheritedStaleRef(a.SubS,java.util.function.Function)", "java:a.S#inst(java.lang.Object)");
-        assertNoEdge(ran, "java:a.T#sameSimple(java.util.function.Function)", "java:a.X#m(java.lang.Object)");
-        assertNoEdge(ran, "java:a.T#sameSimpleRef(java.util.function.Function)", "java:a.X#m(java.lang.Object)");
+        // 競合する呼び出しは誤った Object overload に結び付かず不採用となり、診断と silentOmission=0 が残る
+        assertNoEdgeAndUnresolved(ran, "java:a.T#staleMethod(java.util.function.Function)", "java:a.S#f(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#staleMethod(java.util.function.Function)", "java:a.S#f(java.lang.String)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#staleCtor(java.util.function.Function)", "java:a.S#<init>(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#staleCtorRef(java.util.function.Function)", "java:a.S#<init>(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#staleVarargs(java.util.function.Function)", "java:a.S#v(java.lang.Object[])");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#inheritedStale(java.util.function.Function)", "java:a.S#inst(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#inheritedStaleRef(a.SubS,java.util.function.Function)", "java:a.S#inst(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#sameSimple(java.util.function.Function)", "java:a.X#m(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#sameSimpleRef(java.util.function.Function)", "java:a.X#m(java.lang.Object)");
 
         // 同じ型にある無関係なメンバーや競合しない引数数は正常に解決される
         assertEdge(ran, "java:a.T#unrelatedMembers(java.util.function.Function)", "java:a.S#other(java.lang.String)");
@@ -1837,8 +1819,8 @@ class JavacCallIndexTest {
         meta.put("allowIncompleteAnalysis", List.of("true"));
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
-        assertNoEdge(ran, "java:a.Caller#callTake(java.util.function.Function)", "java:a.Sub#take(java.lang.Object)");
-        assertNoEdge(ran, "java:a.Caller#accessField(java.util.function.Function)", "java:a.R1#go()");
+        assertNoEdgeAndUnresolved(ran, "java:a.Caller#callTake(java.util.function.Function)", "java:a.Sub#take(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.Caller#accessField(java.util.function.Function)", "java:a.R1#go()");
     }
 
     @Test
@@ -1961,6 +1943,487 @@ class JavacCallIndexTest {
 
         assertTrue(stats.callSiteSummary().contains("javacMismatch=0"), stats.callSiteSummary());
         assertTrue(stats.callSiteSummary().contains("javacUnavailableContexts=1"), stats.callSiteSummary());
+    }
+
+    @Test
+    @DisplayName("must-D / nits-F: 不採用呼び出しの引数にある型省略 lambda・method reference・enum 定数・未評価引数内呼び出しを統一規則で不採用にする")
+    void inferredLambdaAndMethodReferenceInsideRejectedCallArgsAreRejected() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("mustD-ws")).toRealPath();
+        Path libClasses = Files.createDirectories(temp.resolve("mustD-lib-classes")).toRealPath();
+        compile(temp.resolve("mustD-lib-build"), libClasses, List.of(), Map.of(
+                "lib/Base.java", "package lib; public class Base {}",
+                "lib/Missing.java", "package lib; public class Missing extends Base {}",
+                "lib/Mid.java", "package lib; public class Mid extends Missing {}"));
+        Files.delete(libClasses.resolve("lib/Missing.class"));
+        Path libJar = packJar(libClasses, temp.resolve("mustD-lib.jar"));
+
+        write(workspace, "a/Derived.java", "package a; public class Derived extends lib.Mid {}");
+        write(workspace, "a/A.java", """
+                package a;
+                import java.util.function.*;
+                public class A {
+                    static Object f(Object o, Function<? extends Number, Object> k) { return null; }
+                    static Object f(lib.Base b, Function<Integer, Object> k) { return null; }
+                    static Object rev(Function<? extends Number, Object> k, Object o) { return null; }
+                    static Object rev(Function<Integer, Object> k, lib.Base b) { return null; }
+                    static Object s(Object o, Supplier<? extends Function<? extends Number, Object>> k) { return null; }
+                    static Object s(lib.Base b, Supplier<Function<Integer, Object>> k) { return null; }
+                    static <T> Function<T, Object> wrap(Function<T, Object> k) { return k; }
+                    static Function<Integer, Object> passThrough(Object bad, Function<Integer, Object> k) { return k; }
+                    static class Box<T> implements Function<T, Object> {
+                        Box(Function<T, Object> k) {}
+                        public Object apply(T t) { return null; }
+                    }
+                    static Object g(Number s) { return null; }
+                    static Object g(Integer s) { return null; }
+                    static void ok() {}
+
+                    void bLambda() { f(new Derived(), v -> g(v)); }
+                    void bMref() { f(new Derived(), A::g); }
+                    void bCondMref(boolean c) { f(new Derived(), c ? A::g : null); }
+                    void bSwitch(int c) {
+                        f(new Derived(), switch (c) {
+                            case 1 -> v -> g(v);
+                            default -> null;
+                        });
+                    }
+                    void bYield(int c) {
+                        f(new Derived(), switch (c) {
+                            case 1: yield v -> g(v);
+                            default: yield null;
+                        });
+                    }
+                    void bYieldBlock(int c) {
+                        f(new Derived(), switch (c) {
+                            case 1 -> { yield v -> g(v); }
+                            default -> null;
+                        });
+                    }
+                    void bCurried() { s(new Derived(), () -> v -> g(v)); }
+                    void bCurriedBlock() { s(new Derived(), () -> { return v -> g(v); }); }
+                    void bCurriedMref() { s(new Derived(), () -> A::g); }
+                    void bWrap() { f(new Derived(), wrap(v -> g(v))); }
+                    void bWrapMref() { f(new Derived(), wrap(A::g)); }
+                    void bDiamond() { f(new Derived(), new Box<>(v -> g(v))); }
+                    void bCastParen(boolean c) { f(new Derived(), (c ? (v -> g(v)) : null)); }
+                    // 後に回した第 1 引数の後に不採用原因の第 2 引数が来るケース
+                    void deferredBeforeBadArg() { rev(wrap(v -> g(v)), new Derived()); }
+                    // 後に回した引数内の未評価呼び出し自体が不採用原因になり、外側も不採用になるケース
+                    void unvisitedCallInsideDeferredArg() {
+                        f(new Object(), passThrough(new Derived(), v -> g(v)));
+                    }
+                    // ClassTree の中には降りず、匿名クラス内の無関係な呼び出しを壊さないこと
+                    void anonClassNotTainted() {
+                        f(new Derived(), new Box<>(v -> {
+                            Runnable r = new Runnable() {
+                                @Override public void run() { ok(); }
+                            };
+                            r.run();
+                            return g(v);
+                        }));
+                    }
+                }
+                """);
+        write(workspace, "a/C.java", """
+                package a;
+                import java.util.function.*;
+                public class C {
+                    C(Object o, Function<? extends Number, Object> k) {}
+                    C(lib.Base o, Function<Integer, Object> k) {}
+                    static void run() { new C(new Derived(), v -> A.g(v)); }
+                    static void ref() { new C(new Derived(), A::g); }
+                }
+                """);
+        write(workspace, "a/E.java", """
+                package a;
+                import java.util.function.*;
+                public enum E {
+                    X(new Derived(), v -> E.g(v)),
+                    Y(new Derived(), E::g),
+                    Z(new Derived(), v -> E.g(v)) {
+                        void inBody() { E.ping(); }
+                    };
+                    E(Object o, Function<? extends Number, Object> k) {}
+                    E(lib.Base o, Function<Integer, Object> k) {}
+                    static Object g(Number s) { return null; }
+                    static Object g(Integer s) { return null; }
+                    static void ping() {}
+                }
+                """);
+
+        // enum 定数のみの strict 実行でも誤った edge で成功 (exitCode=0) してはならない。
+        Path enumWs = Files.createDirectories(temp.resolve("mustD-enum-ws")).toRealPath();
+        write(enumWs, "a/Derived.java", "package a; public class Derived extends lib.Mid {}");
+        write(enumWs, "a/E.java", Files.readString(workspace.resolve("a/E.java"), StandardCharsets.UTF_8));
+        AnalysisTestSupport.Ran strictEnum = AnalysisTestSupport.run(
+                enumWs, AnalysisTestSupport.classpathMetadata(libJar.toString()));
+        assertEquals(1, strictEnum.exitCode(), () -> "enum-strict must fail with exit 1: " + strictEnum.records());
+        assertTrue(strictEnum.byType("error").stream().anyMatch(e -> "JAVA_INCOMPLETE_ANALYSIS".equals(e.get("code"))),
+                () -> "expected JAVA_INCOMPLETE_ANALYSIS: " + strictEnum.records());
+
+        Map<String, Object> meta = AnalysisTestSupport.classpathMetadata(libJar.toString());
+        meta.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+
+        for (String caller : List.of(
+                "java:a.A#bLambda()",
+                "java:a.A#bMref()",
+                "java:a.A#bCondMref(boolean)",
+                "java:a.A#bSwitch(int)",
+                "java:a.A#bYield(int)",
+                "java:a.A#bYieldBlock(int)",
+                "java:a.A#bCurried()",
+                "java:a.A#bCurriedBlock()",
+                "java:a.A#bCurriedMref()",
+                "java:a.A#bWrap()",
+                "java:a.A#bWrapMref()",
+                "java:a.A#bDiamond()",
+                "java:a.A#bCastParen(boolean)",
+                "java:a.A#deferredBeforeBadArg()",
+                "java:a.A#unvisitedCallInsideDeferredArg()",
+                "java:a.A#anonClassNotTainted()",
+                "java:a.C#run()",
+                "java:a.C#ref()")) {
+            assertNoEdgeAndUnresolved(ran, caller, "java:a.A#g(java.lang.Number)");
+        }
+        assertNoEdge(ran, "java:a.E#<clinit>()", "java:a.E#g(java.lang.Number)");
+        assertTrue(ran.stderr().contains("silentOmission=0"), ran.stderr());
+        for (int line : List.of(4, 5, 6)) {
+            assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                            "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                    && "call".equals(d.get("omission"))
+                                    && d.get("sourceLocation") instanceof Map<?, ?> loc
+                                    && "a/E.java".equals(loc.get("path"))
+                                    && Integer.valueOf(line).equals(loc.get("startLine"))),
+                    () -> "expected JAVA_UNRESOLVED_SYMBOL diagnostic at a/E.java:" + line + ": " + ran.byType("diagnostic"));
+        }
+        assertEdge(ran, "java:a.E$1#inBody()", "java:a.E#ping()");
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e -> "java:a.A#ok()".equals(e.get("calleeMethodId"))),
+                () -> "unrelated call inside anonymous ClassTree must remain resolved: " + ran.byType("callEdge"));
+    }
+
+    @Test
+    @DisplayName("must-E: interface・annotation・同単純名の別型置換の古い .class を記録し、通常コードの正しい線は失わない")
+    void staleInterfaceSimpleReplacedAndAnnotationAreRecordedWithoutFalsePositivesOnNormalCode() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("mustE-ws")).toRealPath();
+        Path classes = Files.createDirectories(temp.resolve("mustE-classes")).toRealPath();
+
+        String opt = """
+                package a;
+                public class Opt {
+                    public String s() { return ""; }
+                    public b.D d() { return null; }
+                    public I i() { return null; }
+                    public Anno anno() { return null; }
+                }
+                """;
+        String aD = "package a; public class D {}";
+        String bD = "package b; public class D {}";
+        String iSrc = "package a; public interface I { Object f(Object o); Object ok(String s); }";
+        String iFull = "package a; public interface I { Object f(Object o); Object f(String o); Object ok(String s); }";
+        String jSrc = "package a; public interface J { static Object f(Object o) { return o; } }";
+        String jFull = """
+                package a;
+                public interface J {
+                    static Object f(Object o) { return o; }
+                    static Object f(String o) { return o; }
+                }
+                """;
+        String xSrc = """
+                package a;
+                public class X {
+                    public static Object m(D o) { return o; }
+                    public static Object m(Object o) { return o; }
+                }
+                """;
+        String xFull = """
+                package a;
+                public class X {
+                    public static Object m(b.D o) { return o; }
+                    public static Object m(Object o) { return o; }
+                }
+                """;
+        String annoSrc = "package a; public @interface Anno { String value() default \"\"; }";
+        // 普通のコード (ワイルドカード import・同パッケージ・java.lang・入れ子型・型変数・$付き型名)
+        String myDollar = "package a; public class My$T {}";
+        String normalSrc = """
+                package a;
+                import java.util.*;
+                public class Normal<T extends Comparable<T>> {
+                    public class In {
+                        public In(T t, String s) {}
+                        public In(List<T> t) {}
+                    }
+                    public <E extends T> Object m(E e, Map<String, ? super T>[] m, int[][] i, String s) { return e; }
+                    public Object n(Normal<T>.In in, String... s) { return in; }
+                    public static Object dollar(My$T a, String s) { return s; }
+                    public static Object samePkg(D d, String s) { return s; }
+                }
+                """;
+        String staleCaller = """
+                package a;
+                import java.util.function.Function;
+                public class StaleCaller {
+                    Function<Opt, Object> iface(Function<Opt, Object> g) { return g != null ? g : o -> o.i().f(o.s()); }
+                    Function<Opt, Object> ifaceOk(Function<Opt, Object> g) { return g != null ? g : o -> o.i().ok(o.s()); }
+                    Function<Opt, Object> ifaceStatic(Function<Opt, Object> g) { return g != null ? g : o -> J.f(o.s()); }
+                    Function<Opt, Object> simpleReplaced(Function<Opt, Object> g) { return g != null ? g : o -> X.m(o.d()); }
+                    Function<Opt, Object> annoCall(Function<Opt, Object> g) { return g != null ? g : o -> o.anno().value(); }
+                }
+                """;
+        String normalCaller = """
+                package a;
+                import java.util.*;
+                import java.util.function.Function;
+                public class NormalCaller {
+                    Function<Opt, Object> run(Function<Opt, Object> g) {
+                        return g != null ? g : o -> List.of(
+                                new Normal<String>().m("", null, null, o.s()),
+                                new Normal<String>().n(null, o.s()),
+                                new Normal<String>().new In("", o.s()),
+                                Normal.dollar(new My$T(), o.s()),
+                                Normal.samePkg(new D(), o.s()));
+                    }
+                }
+                """;
+
+        write(workspace, "a/Opt.java", opt);
+        write(workspace, "a/D.java", aD);
+        write(workspace, "b/D.java", bD);
+        write(workspace, "a/I.java", iSrc);
+        write(workspace, "a/J.java", jSrc);
+        write(workspace, "a/X.java", xSrc);
+        write(workspace, "a/Anno.java", annoSrc);
+        write(workspace, "a/My$T.java", myDollar);
+        write(workspace, "a/Normal.java", normalSrc);
+        write(workspace, "a/StaleCaller.java", staleCaller);
+        write(workspace, "a/NormalCaller.java", normalCaller);
+
+        compile(temp.resolve("mustE-build"), classes, List.of(), Map.ofEntries(
+                Map.entry("a/Opt.java", opt),
+                Map.entry("a/D.java", aD),
+                Map.entry("b/D.java", bD),
+                Map.entry("a/I.java", iFull),
+                Map.entry("a/J.java", jFull),
+                Map.entry("a/X.java", xFull),
+                Map.entry("a/Anno.java", annoSrc),
+                Map.entry("a/My$T.java", myDollar),
+                Map.entry("a/Normal.java", normalSrc),
+                Map.entry("a/StaleCaller.java", staleCaller),
+                Map.entry("a/NormalCaller.java", normalCaller)));
+
+        // Anno.class に、古い interface 時代の value(Object...) 競合メソッドを追加して @interface でも記録されることを確認する。
+        byte[] staleAnno = ClassFile.of().build(ClassDesc.of("a", "Anno"), cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT | ClassFile.ACC_ANNOTATION);
+            cb.withInterfaceSymbols(ClassDesc.of("java.lang.annotation", "Annotation"));
+            cb.withMethod(
+                    "value",
+                    MethodTypeDesc.of(ClassDesc.of("java.lang", "String")),
+                    ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT,
+                    mb -> { });
+            cb.withMethod(
+                    "value",
+                    MethodTypeDesc.of(ClassDesc.of("java.lang", "String"), ClassDesc.of("java.lang", "Object").arrayType()),
+                    ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT | ClassFile.ACC_VARARGS,
+                    mb -> { });
+        });
+        Files.write(classes.resolve("a/Anno.class"), staleAnno);
+
+        // 1. strict モードで古い .class があるケースが失敗 (exit 1) すること
+        AnalysisTestSupport.Ran strict = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(1, strict.exitCode(), () -> "stale interface / simple-replaced must fail strict: " + strict.records());
+
+        // 2. 緩和モードで誤った Object overload 等が出ず診断と silentOmission=0 が残ること
+        Map<String, Object> meta = AnalysisTestSupport.classesDirMetadata(classes);
+        meta.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+
+        assertNoEdgeAndUnresolved(ran, "java:a.StaleCaller#iface(java.util.function.Function)", "java:a.I#f(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.StaleCaller#ifaceStatic(java.util.function.Function)", "java:a.J#f(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.StaleCaller#simpleReplaced(java.util.function.Function)", "java:a.X#m(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.StaleCaller#annoCall(java.util.function.Function)", "java:a.Anno#value()");
+
+        // 無関係な interface メソッドと通常コード (wildcard import / 同 pkg / java.lang / 入れ子 / 型変数 / $型) はすべて解決される
+        assertEdge(ran, "java:a.StaleCaller#ifaceOk(java.util.function.Function)", "java:a.I#ok(java.lang.String)");
+        assertEdge(ran, "java:a.NormalCaller#run(java.util.function.Function)",
+                "java:a.Normal#m(T,java.util.Map[],int[][],java.lang.String)");
+        assertEdge(ran, "java:a.NormalCaller#run(java.util.function.Function)",
+                "java:a.Normal#n(a.Normal$In,java.lang.String[])");
+        assertEdge(ran, "java:a.NormalCaller#run(java.util.function.Function)",
+                "java:a.Normal$In#<init>(java.lang.Comparable,java.lang.String)");
+        assertEdge(ran, "java:a.NormalCaller#run(java.util.function.Function)",
+                "java:a.Normal#dollar(a.My$T,java.lang.String)");
+        assertEdge(ran, "java:a.NormalCaller#run(java.util.function.Function)",
+                "java:a.Normal#samePkg(a.D,java.lang.String)");
+    }
+
+    @Test
+    @DisplayName("must-F: 抽象メソッド未実装クラスと下位型では全ての未実装抽象メソッド名の呼び出しと method reference を不採用にし、無関係な呼び出しは維持する")
+    void unimplementedAbstractMethodsRejectMatchingReceiverCallsOnly() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("mustF-ws")).toRealPath();
+        write(workspace, "a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }");
+        write(workspace, "a/AbsW.java", """
+                package a;
+                public abstract class AbsW {
+                    abstract Object w1(Object o);
+                    abstract Object w2(Object o);
+                    Object impl(Object o) { return o; }
+                    Object helper(String s) { return s; }
+                }
+                """);
+        write(workspace, "a/T.java", """
+                package a;
+                import java.util.function.Function;
+                public class T extends AbsW {
+                    @Override Object impl(Object o) { return o; }
+                    Function<Opt, Object> callW1(Function<Opt, Object> g) { return g != null ? g : o -> w1(o.s()); }
+                    Function<Opt, Object> callW2(Function<Opt, Object> g) { return g != null ? g : o -> w2(o.s()); }
+                    Function<Opt, Object> callThisW1(Function<Opt, Object> g) { return g != null ? g : o -> this.w1(o.s()); }
+                    Function<String, Object> refThisW1(Function<String, Object> g) { return g != null ? g : this::w1; }
+                    Function<Opt, Object> unrelated(Function<Opt, Object> g) {
+                        return g != null ? g : o -> {
+                            impl(o.s());
+                            return helper(o.s());
+                        };
+                    }
+                }
+                """);
+        write(workspace, "a/SubT.java", """
+                package a;
+                import java.util.function.Function;
+                public class SubT extends T {
+                    Function<Opt, Object> subCallW1(Function<Opt, Object> g) { return g != null ? g : o -> w1(o.s()); }
+                    Function<Opt, Object> subCallW2(SubT sub, Function<Opt, Object> g) { return g != null ? g : o -> sub.w2(o.s()); }
+                    Function<String, Object> subRefW2(SubT sub, Function<String, Object> g) { return g != null ? g : sub::w2; }
+                }
+                """);
+
+        // strict モードで失敗 (exitCode=1) すること
+        AnalysisTestSupport.Ran strict = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classpathMetadata());
+        assertEquals(1, strict.exitCode(), () -> "abstract-super must fail strict: " + strict.records());
+        assertTrue(strict.byType("error").stream().anyMatch(e -> "JAVA_INCOMPLETE_ANALYSIS".equals(e.get("code"))),
+                () -> "expected JAVA_INCOMPLETE_ANALYSIS: " + strict.records());
+
+        // 緩和モード: w1・w2 (2 つ以上の未実装抽象メソッド) とも、無修飾・this・下位型・method reference すべて不採用
+        Map<String, Object> meta = AnalysisTestSupport.classpathMetadata();
+        meta.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, meta);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+
+        assertNoEdgeAndUnresolved(ran, "java:a.T#callW1(java.util.function.Function)", "java:a.AbsW#w1(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#callW2(java.util.function.Function)", "java:a.AbsW#w2(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#callThisW1(java.util.function.Function)", "java:a.AbsW#w1(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.T#refThisW1(java.util.function.Function)", "java:a.AbsW#w1(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.SubT#subCallW1(java.util.function.Function)", "java:a.AbsW#w1(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.SubT#subCallW2(a.SubT,java.util.function.Function)", "java:a.AbsW#w2(java.lang.Object)");
+        assertNoEdgeAndUnresolved(ran, "java:a.SubT#subRefW2(a.SubT,java.util.function.Function)", "java:a.AbsW#w2(java.lang.Object)");
+
+        // クラス内の無関係な呼び出し (o.s()・impl・helper) はそのまま採用される
+        assertEdge(ran, "java:a.T#callW1(java.util.function.Function)", "java:a.Opt#s()");
+        assertEdge(ran, "java:a.T#unrelated(java.util.function.Function)", "java:a.T#impl(java.lang.Object)");
+        assertEdge(ran, "java:a.T#unrelated(java.util.function.Function)", "java:a.AbsW#helper(java.lang.String)");
+    }
+
+    @Test
+    @DisplayName("imo-C: TYPE_USE アノテーション付き引数型が .class と一致するとき古い .class と誤認せず解決する")
+    void typeUseAnnotatedParametersMatchClassFileAndResolveWithoutStaleFalsePositive() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("imoC-ws")).toRealPath();
+        Path classes = Files.createDirectories(temp.resolve("imoC-classes")).toRealPath();
+
+        String opt = "package a; public class Opt { public String s() { return \"\"; } }";
+        String anno = """
+                package a;
+                import java.lang.annotation.*;
+                @Target(ElementType.TYPE_USE)
+                public @interface N {}
+                """;
+        String xSrc = """
+                package a;
+                import java.util.Map;
+                public class X {
+                    static Map.Entry<String, String> e() { return null; }
+                    static String[] a() { return null; }
+                    public static Object ent(Map.@N Entry<String, String> a, String b) { return a; }
+                    public static Object ent(Integer a, String b) { return a; }
+                    public static Object arr(String @N [] a, String b) { return a; }
+                    public static Object arr(Integer a, String b) { return a; }
+                    public static Object qual(java.lang.@N String b) { return b; }
+                    public static Object qual(Integer b) { return b; }
+                    public static Object var(String b, String @N ... a) { return a; }
+                    public static Object var(Integer b, String... a) { return a; }
+                }
+                """;
+        String tSrc = """
+                package a;
+                import java.util.List;
+                import java.util.function.Function;
+                public class T {
+                    Function<Opt, Object> run(Function<Opt, Object> g) {
+                        return g != null ? g : o -> List.of(
+                                X.ent(X.e(), o.s()),
+                                X.arr(X.a(), o.s()),
+                                X.qual(o.s()),
+                                X.var(o.s(), o.s()));
+                    }
+                }
+                """;
+        write(workspace, "a/Opt.java", opt);
+        write(workspace, "a/N.java", anno);
+        write(workspace, "a/X.java", xSrc);
+        write(workspace, "a/T.java", tSrc);
+        compile(temp.resolve("imoC-build"), classes, List.of(), Map.of(
+                "a/Opt.java", opt,
+                "a/N.java", anno,
+                "a/X.java", xSrc,
+                "a/T.java", tSrc));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.stderr().contains("javacMismatch=0"), ran.stderr());
+        assertEdge(ran, "java:a.T#run(java.util.function.Function)", "java:a.X#ent(java.util.Map$Entry,java.lang.String)");
+        assertEdge(ran, "java:a.T#run(java.util.function.Function)", "java:a.X#arr(java.lang.String[],java.lang.String)");
+        assertEdge(ran, "java:a.T#run(java.util.function.Function)", "java:a.X#qual(java.lang.String)");
+        assertEdge(ran, "java:a.T#run(java.util.function.Function)", "java:a.X#var(java.lang.String,java.lang.String[])");
+    }
+
+    @Test
+    @DisplayName("imo-D: 同じ部分式を含む長いメソッド連鎖でも位置計算と再走査を抑えて解決でき、変数を参照する式は誤キャッシュしない")
+    void longMethodChainIsFastAndVariableReferencesAreNotStaleCached() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("imoD-ws")).toRealPath();
+        StringBuilder chain = new StringBuilder("this");
+        for (int i = 0; i < 300; i++) {
+            chain.append(".b()");
+        }
+        write(workspace, "a/Chain.java", """
+                package a;
+                public class Chain {
+                    Chain b() { return this; }
+                    void run() {
+                        %s;
+                    }
+                }
+                """.formatted(chain));
+
+        long startNanos = System.nanoTime();
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classpathMetadata());
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.stderr().contains("javacMismatch=0"), ran.stderr());
+        assertEdge(ran, "java:a.Chain#run()", "java:a.Chain#b()");
+        assertTrue(elapsedMs < 15_000L, () -> "300-step chain took too long: " + elapsedMs + "ms");
+    }
+
+    private static void assertNoEdgeAndUnresolved(AnalysisTestSupport.Ran ran, String caller, String callee) {
+        assertNoEdge(ran, caller, callee);
+        assertTrue(ran.stderr().contains("silentOmission=0"),
+                () -> "expected silentOmission=0 in stderr: " + ran.stderr());
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "call".equals(d.get("omission"))
+                                && caller.equals(d.get("relatedMethodId"))),
+                () -> "expected JAVA_UNRESOLVED_SYMBOL diagnostic for " + caller + ": " + ran.byType("diagnostic"));
     }
 
     private static void assertNoEdge(AnalysisTestSupport.Ran ran, String caller, String callee) {

@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.javac;
 
+import com.sun.source.tree.AnnotatedTypeTree;
 import com.sun.source.tree.ArrayTypeTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
@@ -27,6 +28,7 @@ import java.lang.classfile.Signature;
 import java.lang.classfile.attribute.InnerClassInfo;
 import java.lang.classfile.attribute.RecordComponentInfo;
 import java.lang.classfile.constantpool.ClassEntry;
+import java.lang.constant.ClassDesc;
 import java.lang.reflect.AccessFlag;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -98,6 +100,10 @@ final class GeneratedMemberStubber {
     record UnresolvableField(String ownerBinaryName, String fieldName) {
     }
 
+    /** {@code .class} に宣言されている有効メソッド 1 件の erasure 済み署名 ({@code analyze()} 後の厳密比較用)。 */
+    record ClassMethodSignature(String name, List<String> erasedParamBinaryNames, boolean varargs) {
+    }
+
     /**
      * メモリ上で生成 member を差し込んだソース表現。
      *
@@ -106,8 +112,9 @@ final class GeneratedMemberStubber {
      * @param stubbedText javac に渡すスタブ挿入後ソース全文
      * @param lineMap 元ソース基準の行・列変換表
      * @param insertions {@code stubbedStart} 昇順の挿入区間一覧
-     * @param unresolvableMembers スタブ化を見送り javac 解決を不採用にすべきメンバー一覧
-     * @param unresolvableFields スタブ化を見送り参照を不採用にすべきフィールド一覧
+     * @param unresolvableMembers 型構文を書けずスタブ化を見送ったメンバー一覧
+     * @param unresolvableFields 型構文を書けずスタブ化を見送ったフィールド一覧
+     * @param topLevelTypeNames このファイルで宣言されたトップレベル型の完全修飾名一覧
      */
     record StubbedSource(
             Path realPath,
@@ -116,7 +123,8 @@ final class GeneratedMemberStubber {
             SourceLineMap lineMap,
             List<Insertion> insertions,
             Set<UnresolvableMember> unresolvableMembers,
-            Set<UnresolvableField> unresolvableFields) {
+            Set<UnresolvableField> unresolvableFields,
+            Set<String> topLevelTypeNames) {
 
         static StubbedSource unmodified(Path realPath, String originalText) {
             return new StubbedSource(
@@ -126,14 +134,16 @@ final class GeneratedMemberStubber {
                     SourceLineMap.of(originalText),
                     List.of(),
                     Set.of(),
+                    Set.of(),
                     Set.of());
         }
 
-        static StubbedSource unmodifiedWithUnresolvable(
+        static StubbedSource unmodifiedWithMetadata(
                 Path realPath,
                 String originalText,
                 Set<UnresolvableMember> unresolvableMembers,
-                Set<UnresolvableField> unresolvableFields) {
+                Set<UnresolvableField> unresolvableFields,
+                Set<String> topLevelTypeNames) {
             return new StubbedSource(
                     realPath,
                     originalText,
@@ -141,7 +151,8 @@ final class GeneratedMemberStubber {
                     SourceLineMap.of(originalText),
                     List.of(),
                     Set.copyOf(unresolvableMembers),
-                    Set.copyOf(unresolvableFields));
+                    Set.copyOf(unresolvableFields),
+                    Set.copyOf(topLevelTypeNames));
         }
 
         /** {@code stubbedOffset} が注入スタブ区間内にあるかを返す。 */
@@ -320,14 +331,17 @@ final class GeneratedMemberStubber {
 
     private StubbedSource stubCompilationUnit(
             CompilationUnitTree cu, Path realPath, String originalText, SourcePositions positions) throws IOException {
+        String pkgDot = cu.getPackageName() == null ? "" : cu.getPackageName().toString() + ".";
         String pkgPrefix = cu.getPackageName() == null
                 ? ""
                 : cu.getPackageName().toString().replace('.', '/') + "/";
         TreeMap<Integer, String> insertionsByOffset = new TreeMap<>();
         Set<UnresolvableMember> unresolvableMembers = new LinkedHashSet<>();
         Set<UnresolvableField> unresolvableFields = new LinkedHashSet<>();
+        Set<String> topLevelTypeNames = new LinkedHashSet<>();
         for (Tree decl : cu.getTypeDecls()) {
             if (decl instanceof ClassTree classTree && !classTree.getSimpleName().isEmpty()) {
+                topLevelTypeNames.add(pkgDot + classTree.getSimpleName());
                 collectClassInsertions(
                         cu,
                         classTree,
@@ -340,12 +354,13 @@ final class GeneratedMemberStubber {
             }
         }
         if (insertionsByOffset.isEmpty()) {
-            return (unresolvableMembers.isEmpty() && unresolvableFields.isEmpty())
+            return (unresolvableMembers.isEmpty() && unresolvableFields.isEmpty() && topLevelTypeNames.isEmpty())
                     ? StubbedSource.unmodified(realPath, originalText)
-                    : StubbedSource.unmodifiedWithUnresolvable(
-                            realPath, originalText, unresolvableMembers, unresolvableFields);
+                    : StubbedSource.unmodifiedWithMetadata(
+                            realPath, originalText, unresolvableMembers, unresolvableFields, topLevelTypeNames);
         }
-        return applyInsertions(realPath, originalText, insertionsByOffset, unresolvableMembers, unresolvableFields);
+        return applyInsertions(
+                realPath, originalText, insertionsByOffset, unresolvableMembers, unresolvableFields, topLevelTypeNames);
     }
 
     private void collectClassInsertions(
@@ -451,7 +466,8 @@ final class GeneratedMemberStubber {
             return false;
         }
         VariableTree last = params.get(params.size() - 1);
-        if (!(last.getType() instanceof ArrayTypeTree)) {
+        Tree lastType = unwrapAnnotated(last.getType());
+        if (!(lastType instanceof ArrayTypeTree)) {
             return false;
         }
         long start = positions.getStartPosition(cu, last);
@@ -460,6 +476,14 @@ final class GeneratedMemberStubber {
             return false;
         }
         return originalText.substring((int) start, (int) end).contains("...");
+    }
+
+    private static Tree unwrapAnnotated(Tree typeTree) {
+        Tree cur = typeTree;
+        while (cur instanceof AnnotatedTypeTree annotated) {
+            cur = annotated.getUnderlyingType();
+        }
+        return cur;
     }
 
     private String generateMissingMembers(
@@ -547,10 +571,6 @@ final class GeneratedMemberStubber {
             int sourceCount = sourceMethodCounts.getOrDefault(key, 0);
             if (sourceCount > 0 && entry.getValue() > sourceCount) {
                 ambiguousSimpleNameKeys.add(key);
-                boolean anyVarargs = Boolean.TRUE.equals(classMethodHasVarargs.get(key))
-                        || hasVarargsSourceWithKey(sourceMembers, key);
-                unresolvableMembers.add(new UnresolvableMember(
-                        selfBinary, key.name(), key.simpleParamTypes().size(), anyVarargs));
             }
         }
 
@@ -600,9 +620,9 @@ final class GeneratedMemberStubber {
                 continue;
             }
             // ソースに同じ名前かつ競合する引数数の宣言があるのに .class に別型の宣言がある場合 (古い .class 等) は、
-            // .class 側をスタブにせず、この型・名前・引数数の呼び出しを javac 索引で不採用として記録する。
+            // .class 側をスタブにしない。不採用メンバーとしての最終記録は analyze() 後に javac の完全修飾
+            // erasure 型と .class の JVM descriptor を突き合わせて行う。
             if (conflictsWithSourceMember(sourceMembers, name, sourceArity, varargs)) {
-                unresolvableMembers.add(new UnresolvableMember(selfBinary, name, sourceArity, varargs));
                 continue;
             }
             if (!valid) {
@@ -948,6 +968,68 @@ final class GeneratedMemberStubber {
         return "null";
     }
 
+    /**
+     * {@code projectOutputs} 上の {@code .class} を読み、ソースの宣言と erasure binary name で
+     * 比較可能な有効メソッド一覧を返す (interface・annotation 型を含む全型が対象)。
+     * {@code .class} が存在しないか読めない場合は空を返す。
+     */
+    List<ClassMethodSignature> readEligibleClassMethods(
+            String binaryName,
+            boolean isInterface,
+            boolean isEnum,
+            boolean isRecord,
+            Set<String> recordComponentNames,
+            int recordComponentCount) {
+        String internalName = binaryName.replace('.', '/');
+        Path classFile = findProjectClassFile(internalName);
+        if (classFile == null) {
+            return List.of();
+        }
+        ClassModel cm;
+        try {
+            cm = ClassFile.of().parse(classFile);
+        } catch (IOException | RuntimeException e) {
+            return List.of();
+        }
+        boolean isNonStaticInner = !isInterface && !isEnum && !isRecord && isNonStaticInnerClass(cm);
+        List<ClassMethodSignature> result = new ArrayList<>();
+        Set<String> seenDescriptors = new HashSet<>();
+        for (MethodModel method : cm.methods()) {
+            if (!isEligibleClassMethod(method, isInterface, isEnum, isRecord, isNonStaticInner, internalName,
+                    recordComponentNames, recordComponentCount)) {
+                continue;
+            }
+            String name = method.methodName().stringValue();
+            String descriptorKey = name + method.methodTypeSymbol().descriptorString();
+            if (!seenDescriptors.add(descriptorKey)) {
+                continue;
+            }
+            boolean isCtor = "<init>".equals(name);
+            int outerParams = isCtor && isNonStaticInner ? 1 : 0;
+            List<ClassDesc> paramDescs = method.methodTypeSymbol().parameterList();
+            List<String> erased = new ArrayList<>(Math.max(0, paramDescs.size() - outerParams));
+            for (int i = outerParams; i < paramDescs.size(); i++) {
+                erased.add(classDescToBinaryName(paramDescs.get(i)));
+            }
+            result.add(new ClassMethodSignature(name, List.copyOf(erased), method.flags().has(AccessFlag.VARARGS)));
+        }
+        return result;
+    }
+
+    private static String classDescToBinaryName(ClassDesc desc) {
+        if (desc.isPrimitive()) {
+            return desc.displayName();
+        }
+        if (desc.isArray()) {
+            return classDescToBinaryName(desc.componentType()) + "[]";
+        }
+        String descriptor = desc.descriptorString();
+        if (descriptor.startsWith("L") && descriptor.endsWith(";")) {
+            return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
+        }
+        return descriptor;
+    }
+
     private Path findProjectClassFile(String internalName) {
         String relative = internalName + ".class";
         for (Path outputDir : projectOutputs) {
@@ -964,7 +1046,8 @@ final class GeneratedMemberStubber {
             String originalText,
             TreeMap<Integer, String> insertionsByOffset,
             Set<UnresolvableMember> unresolvableMembers,
-            Set<UnresolvableField> unresolvableFields) {
+            Set<UnresolvableField> unresolvableFields,
+            Set<String> topLevelTypeNames) {
         StringBuilder sb = new StringBuilder(originalText.length() + 256);
         List<Insertion> insertions = new ArrayList<>(insertionsByOffset.size());
         int lastOriginal = 0;
@@ -987,7 +1070,8 @@ final class GeneratedMemberStubber {
                 SourceLineMap.of(originalText),
                 List.copyOf(insertions),
                 Set.copyOf(unresolvableMembers),
-                Set.copyOf(unresolvableFields));
+                Set.copyOf(unresolvableFields),
+                Set.copyOf(topLevelTypeNames));
     }
 
     private static boolean isImplicitRecordMember(
@@ -1115,8 +1199,11 @@ final class GeneratedMemberStubber {
         };
     }
 
-    /** ソース AST の引数型から、パッケージ修飾と型引数を除いた単純名 (配列・可変長は {@code []}) を求める。 */
+    /** ソース AST の引数型から、TYPE_USE アノテーション・パッケージ修飾・型引数を除いた単純名 (配列・可変長は {@code []}) を求める。 */
     private static String simpleTypeName(Tree typeTree) {
+        if (typeTree instanceof AnnotatedTypeTree annotated) {
+            return simpleTypeName(annotated.getUnderlyingType());
+        }
         if (typeTree instanceof ParameterizedTypeTree parameterized) {
             return simpleTypeName(parameterized.getType());
         }
