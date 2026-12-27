@@ -10,6 +10,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyInde
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -103,6 +104,11 @@ final class BytecodeRescue {
      *     継承メソッドとの取り違えを防ぐ)
      */
     Rescue methodRescue(MethodCallExpr mce, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
+        // constraint: JavaParser は定数の本体の this を enum 自身の型にするため、救済すると
+        // 定数の本体の method への呼び出しが、enum の同じ名前の method に向く。
+        if (mce.getScope().map(BytecodeRescue::isThisOfEnumConstantBody).orElse(false)) {
+            return null;
+        }
         String ownerBinaryName = bytecodeRescueOwner(mce, enclosingTypeNode);
         if (ownerBinaryName == null) {
             return null;
@@ -125,6 +131,15 @@ final class BytecodeRescue {
         }
         return new Rescue(owner,
                 candidate.declaringType(), candidate.methodName(), candidate.parameterTypes(), "method");
+    }
+
+    /** 式が、本体を持つ enum の定数の本体に直接ある修飾の無い {@code this} (括弧を含む) かを返す。 */
+    private static boolean isThisOfEnumConstantBody(Expression expression) {
+        return AttributionSites.isUnqualifiedThis(expression)
+                && BinaryNames.enclosingClassOf(AttributionSites.unwrapParentheses(expression))
+                        .filter(enclosing -> enclosing instanceof EnumConstantDeclaration constant
+                                && BinaryNames.hasClassBody(constant))
+                        .isPresent();
     }
 
     /**

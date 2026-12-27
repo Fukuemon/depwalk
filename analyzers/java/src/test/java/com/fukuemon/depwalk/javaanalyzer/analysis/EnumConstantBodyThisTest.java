@@ -1,0 +1,89 @@
+package com.fukuemon.depwalk.javaanalyzer.analysis;
+
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@DisplayName("enum の定数の本体で this を受け手にする呼び出し")
+class EnumConstantBodyThisTest {
+
+    private static final JavacCallIndex.Builder UNAVAILABLE =
+            (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
+
+    private static final String CALLER = "java:com.example.E$1#run()";
+    private static final String MISSING = "package com.example; class Missing { static String value() { return null; } }";
+
+    private static final String OVERLOAD = """
+            package com.example;
+            public enum E {
+                A {
+                    void run() { %s; }
+                    void f(String s) {}
+                };
+                void f(int i) {}
+            }
+            """;
+
+    @Test
+    @DisplayName("javac を使えないとき、this.f の呼び出しは enum の method に結び付けず未解決の診断にする")
+    void thisCallWithoutJavac(@TempDir Path root) throws Exception {
+        Run run = analyze(root, OVERLOAD.formatted("this.f(\"x\")"), false);
+
+        assertEquals(Set.of(), run.callees());
+        assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+    }
+
+    @Test
+    @DisplayName("javac が不採用にした this.f の呼び出しは、enum の method に結び付けず未解決の診断にする")
+    void thisCallRejectedByJavac(@TempDir Path root) throws Exception {
+        Run run = analyze(root, OVERLOAD.formatted("this.f(Missing.value())"), true);
+
+        assertEquals(Set.of(), run.callees());
+        assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+    }
+
+    // tests
+    private record Run(AnalysisTestSupport.Ran ran) {
+        Set<String> callees() {
+            return ran.byType("callEdge").stream()
+                    .filter(edge -> CALLER.equals(edge.get("callerMethodId")))
+                    .map(edge -> (String) edge.get("calleeMethodId"))
+                    .collect(Collectors.toSet());
+        }
+
+        boolean unresolvedAt(String code) {
+            return ran.byType("diagnostic").stream().anyMatch(diagnostic ->
+                    code.equals(diagnostic.get("code")) && CALLER.equals(diagnostic.get("relatedMethodId")));
+        }
+    }
+
+    /** {@code rejected} が真なら javac を使い、classpath に無い {@code Missing} で呼び出しを不採用にさせる。 */
+    private static Run analyze(Path root, String source, boolean rejected) throws Exception {
+        Path workspace = root.resolve("workspace");
+        Path classes = root.resolve("classes");
+        AnalysisTestSupport.writeSource(workspace, "com/example/E.java", source);
+        Map<String, String> compiled = rejected
+                ? Map.of("com/example/E.java", source, "com/example/Missing.java", MISSING)
+                : Map.of("com/example/E.java", source);
+        AnalysisTestSupport.compileFixture(
+                root.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), compiled);
+        java.nio.file.Files.deleteIfExists(classes.resolve("com/example/Missing.class"));
+        Map<String, Object> metadata = AnalysisTestSupport.classesDirMetadata(classes);
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = rejected
+                ? AnalysisTestSupport.run(workspace, metadata)
+                : AnalysisTestSupport.runWithJavacIndexBuilder(workspace, metadata, UNAVAILABLE);
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        return new Run(ran);
+    }
+}
