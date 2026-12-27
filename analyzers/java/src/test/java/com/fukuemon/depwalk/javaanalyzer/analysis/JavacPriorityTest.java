@@ -119,7 +119,7 @@ class JavacPriorityTest {
     @Test
     @DisplayName("定数の本体と enum に型の違う同名の method があるとき、this.f(...) と f(...) は javac が選ぶ宣言への線にする")
     void constantBodyCallsUseJavacDeclaration(@TempDir Path temp) throws Exception {
-        AnalysisTestSupport.Ran ran = run(temp, "com/example/E.java", """
+        AnalysisTestSupport.Ran ran = runStrict(temp, "com/example/E.java", """
                 package com.example;
                 public enum E {
                     A {
@@ -133,8 +133,14 @@ class JavacPriorityTest {
                 }
                 """);
 
-        assertEquals(Set.of("java:com.example.E$1#f(int)"),
-                callees(ran, "java:com.example.E$1#run()", "f"), () -> ran.records().toString());
+        List<String> calls = ran.byType("callEdge").stream()
+                .filter(edge -> "java:com.example.E$1#run()".equals(edge.get("callerMethodId")))
+                .map(edge -> AnalysisTestSupport.<Map<String, Object>>field(edge, "callSite").get("startLine")
+                        + " " + edge.get("calleeMethodId"))
+                .sorted()
+                .toList();
+        assertEquals(List.of("6 java:com.example.E$1#f(int)", "7 java:com.example.E$1#f(int)"), calls,
+                () -> ran.records().toString());
     }
 
     @Test
@@ -172,6 +178,7 @@ class JavacPriorityTest {
                     void run() {
                         new Thread() {};
                         new I() {};
+                        new Object() {};
                     }
                 }
                 """);
@@ -237,7 +244,7 @@ class JavacPriorityTest {
     }
 
     @Test
-    @DisplayName("record の accessor と enum の values() の node は、型の宣言の行を持つ")
+    @DisplayName("record の accessor と hashCode() と enum の values() の node は、型の宣言の行を持つ")
     void implicitMemberNodesKeepTypeLine(@TempDir Path temp) throws Exception {
         AnalysisTestSupport.Ran ran = run(temp, "com/example/S.java", """
                 package com.example;
@@ -246,13 +253,29 @@ class JavacPriorityTest {
                     enum K { X }
                     void run() {
                         new R(1).a();
+                        new R(1).hashCode();
                         K.values();
                     }
                 }
                 """);
 
         assertEquals(3, startLine(ran, "java:com.example.S$R#a()"));
+        assertEquals(3, startLine(ran, "java:com.example.S$R#hashCode()"));
         assertEquals(4, startLine(ran, "java:com.example.S$K#values()"));
+    }
+
+    /** 欠落を許さずに解析する。 */
+    private static AnalysisTestSupport.Ran runStrict(Path temp, String path, String source) throws Exception {
+        Path workspace = temp.resolve("workspace");
+        Path classes = temp.resolve("classes");
+        AnalysisTestSupport.writeSource(workspace, path, source);
+        AnalysisTestSupport.compileFixture(
+                temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(),
+                Map.of(path, source));
+        AnalysisTestSupport.Ran ran =
+                AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+        assertEquals(0, ran.exitCode(), ran.stderr() + ran.records());
+        return ran;
     }
 
     private static AnalysisTestSupport.Ran run(Path temp, String path, String source) throws Exception {
@@ -287,13 +310,9 @@ class JavacPriorityTest {
         Set<String> callees = new TreeSet<>();
         for (Map<String, Object> edge : ran.byType("callEdge")) {
             String callee = (String) edge.get("calleeMethodId");
-            if (caller.equals(edge.get("callerMethodId")) && callee.contains("#" + name + "(")
-                    || caller.equals(edge.get("callerMethodId")) && callee.contains("#<" + name)) {
+            if (caller.equals(edge.get("callerMethodId")) && callee.contains("#" + name + "(")) {
                 callees.add(callee);
             }
-        }
-        if ("<init>".equals(name)) {
-            callees.removeIf(callee -> !callee.contains("#<init>"));
         }
         return callees;
     }
