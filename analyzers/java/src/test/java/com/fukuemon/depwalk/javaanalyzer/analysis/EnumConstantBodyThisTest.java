@@ -80,6 +80,72 @@ class EnumConstantBodyThisTest {
         assertTrue(!run.callees().contains("java:com.example.E#f(int)"), () -> run.ran().records().toString());
     }
 
+    private static final String SHADOWED = """
+            package com.example;
+            public enum E {
+                A {
+                    X r = new X();
+                    void run() { %s; }
+                };
+                %s r;
+                static class X {
+                    void m(String s) {}
+                    int length(String s) { return 0; }
+                }
+                static class B { void m(int i) {} }
+            }
+            """;
+
+    @Test
+    @DisplayName("定数の本体が同じ名前の field を持つ this.field の呼び出しは、enum の field の型に結び付けない")
+    void shadowedFieldCall(@TempDir Path root) throws Exception {
+        Run without = analyze(root.resolve("a"), SHADOWED.formatted("this.r.m(\"x\")", "B"), false);
+        Run rejected = analyze(root.resolve("b"), SHADOWED.formatted("this.r.m(Missing.value())", "B"), true);
+
+        for (Run run : List.of(without, rejected)) {
+            assertTrue(!run.callees().contains("java:com.example.E$B#m(int)"), () -> run.ran().records().toString());
+            assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+        }
+    }
+
+    @Test
+    @DisplayName("enum の同じ名前の field が外部の型でも、this.field の呼び出しは external の除外にしない")
+    void shadowedFieldOfExternalTypeIsNotExcluded(@TempDir Path root) throws Exception {
+        Run run = analyze(root, SHADOWED.formatted("this.r.length(\"x\")", "String"), false);
+
+        assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+    }
+
+    @Test
+    @DisplayName("定数の本体が同じ名前の field を持つ this.field::m は、enum の field の型に結び付けない")
+    void shadowedFieldReference(@TempDir Path root) throws Exception {
+        Run without = analyze(root.resolve("a"), SHADOWED.formatted("java.util.function.Consumer<String> c = this.r::m", "B"), false);
+        Run rejected = analyze(
+                root.resolve("b"), SHADOWED.formatted("java.util.function.Consumer<String> c = this.r::m; c.accept(Missing.value())", "B"), true);
+
+        for (Run run : List.of(without, rejected)) {
+            assertTrue(!run.callees().contains("java:com.example.E$B#m(int)"), () -> run.ran().records().toString());
+        }
+        assertTrue(without.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> without.ran().records().toString());
+    }
+
+    @Test
+    @DisplayName("定数の本体に同じ名前の field が無い this.field の呼び出しは、enum の field の型へ救済する")
+    void unshadowedFieldCallKeepsRescue(@TempDir Path root) throws Exception {
+        Run run = analyze(root, """
+                package com.example;
+                public enum E {
+                    A {
+                        void run() { this.r.m(Missing.value()); }
+                    };
+                    B r;
+                    static class B { void m(Object o) {} }
+                }
+                """, true);
+
+        assertEquals(Set.of("java:com.example.E$B#m(java.lang.Object)"), run.callees());
+    }
+
     // tests
     private record Run(AnalysisTestSupport.Ran ran) {
         Set<String> callees() {

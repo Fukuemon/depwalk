@@ -44,6 +44,9 @@ final class UnresolvedCallClassifier {
     }
 
     Classification classifyMethodCall(MethodCallExpr mce, Node enclosingTypeNode, boolean verifySupertypeOverloads) {
+        if (mce.getScope().map(BytecodeRescue::isShadowedFieldOfEnumConstantBody).orElse(false)) {
+            return UNRESOLVED;
+        }
         BytecodeRescue.Rescue rescue =
                 bytecodeRescue.methodRescue(mce, enclosingTypeNode, verifySupertypeOverloads);
         if (rescue != null) {
@@ -83,6 +86,9 @@ final class UnresolvedCallClassifier {
      */
     Classification classifyMethodReference(
             MethodReferenceExpr mre, IntSupplier samArity, boolean verifySupertypeOverloads) {
+        if (BytecodeRescue.isShadowedFieldOfEnumConstantBody(mre.getScope())) {
+            return UNRESOLVED;
+        }
         BytecodeRescue.Rescue rescue = bytecodeRescue.methodReferenceRescue(mre, samArity, verifySupertypeOverloads);
         if (rescue != null) {
             return new Rescued(rescue);

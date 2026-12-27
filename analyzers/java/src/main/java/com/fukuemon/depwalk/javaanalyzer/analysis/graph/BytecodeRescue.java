@@ -11,6 +11,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyInde
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -140,6 +141,26 @@ final class BytecodeRescue {
                         .filter(enclosing -> enclosing instanceof EnumConstantDeclaration constant
                                 && BinaryNames.hasClassBody(constant))
                         .isPresent();
+    }
+
+    /**
+     * 式が、enum の定数の本体の {@code this.field} (括弧を含む) で、その定数の本体が同じ名前の field を
+     * 宣言しているかを返す。JavaParser はこの式を enum の同じ名前の field として解くため、真の式を
+     * 受け手にする呼び出しは、救済も external の分類もできない。
+     */
+    static boolean isShadowedFieldOfEnumConstantBody(Expression expression) {
+        if (!(AttributionSites.unwrapParentheses(expression) instanceof FieldAccessExpr fieldAccess)
+                || !isThisOfEnumConstantBody(fieldAccess.getScope())) {
+            return false;
+        }
+        String fieldName = fieldAccess.getNameAsString();
+        EnumConstantDeclaration constant = (EnumConstantDeclaration) BinaryNames
+                .enclosingClassOf(fieldAccess)
+                .orElseThrow();
+        return constant.getClassBody().stream()
+                .anyMatch(member -> member instanceof FieldDeclaration field
+                        && field.getVariables().stream()
+                                .anyMatch(variable -> fieldName.equals(variable.getNameAsString())));
     }
 
     /**
