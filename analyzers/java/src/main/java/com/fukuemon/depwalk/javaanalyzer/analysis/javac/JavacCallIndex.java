@@ -8,11 +8,10 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.RelativePaths;
 import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
-import com.sun.source.tree.EnhancedForLoopTree;
 import com.sun.source.tree.ExpressionStatementTree;
 import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
-import com.sun.source.tree.LambdaExpressionTree;
+import com.sun.source.tree.ImportTree;
 import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
@@ -374,6 +373,7 @@ public final class JavacCallIndex {
                     List<ErrorSpan> sourceErrors = errorSpansByFile.getOrDefault(cuRealPath, List.of());
                     String relPath = RelativePaths.toRecordPath(realWorkspaceRoot.relativize(cuRealPath).toString());
                     new CallSiteScanner(
+                            stubber,
                             cu,
                             relPath,
                             realWorkspaceRoot,
@@ -504,8 +504,8 @@ public final class JavacCallIndex {
                     if (!ct.getSimpleName().isEmpty()) {
                         Element el = trees.getElement(getCurrentPath());
                         if (el instanceof TypeElement te) {
-                            checkTypeAgainstClassFile(
-                                    te, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes, out);
+                            checkTypeAgainstClassFile(te, getCurrentPath(), stubber, stubbedByPath, trees, positions,
+                                    elements, types, checkedTypes, out);
                         }
                     }
                     return super.visitClass(ct, unused);
@@ -548,7 +548,8 @@ public final class JavacCallIndex {
             Types types,
             Set<TypeElement> checkedTypes,
             Map<String, List<GeneratedMemberStubber.UnresolvableMember>> out) {
-        checkTypeAgainstClassFile(te, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes, out);
+        checkTypeAgainstClassFile(
+                te, null, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes, out);
         for (Element enclosed : te.getEnclosedElements()) {
             if (enclosed instanceof TypeElement nested) {
                 checkTypeAndNestedAgainstClassFile(
@@ -559,6 +560,7 @@ public final class JavacCallIndex {
 
     private static void checkTypeAgainstClassFile(
             TypeElement te,
+            TreePath knownPath,
             GeneratedMemberStubber stubber,
             Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath,
             Trees trees,
@@ -570,7 +572,8 @@ public final class JavacCallIndex {
         if (!checkedTypes.add(te)) {
             return;
         }
-        if (isInsertedDeclaration(te, stubbedByPath, trees, positions)) {
+        TreePath typePath = knownPath != null ? knownPath : trees.getPath(te);
+        if (typePath != null && isInsertedDeclaration(typePath, stubbedByPath, positions)) {
             return;
         }
         ElementKind kind = te.getKind();
@@ -590,6 +593,19 @@ public final class JavacCallIndex {
             return;
         }
 
+        // メンバーごとに trees.getPath を呼ぶと、その都度ファイルの木を探すので、メンバー数の 2 乗の時間がかかる。
+        Set<Element> insertedMembers = new HashSet<>();
+        if (typePath != null && typePath.getLeaf() instanceof ClassTree classTree) {
+            for (Tree member : classTree.getMembers()) {
+                if (member instanceof MethodTree) {
+                    TreePath memberPath = new TreePath(typePath, member);
+                    if (isInsertedDeclaration(memberPath, stubbedByPath, positions)) {
+                        insertedMembers.add(trees.getElement(memberPath));
+                    }
+                }
+            }
+        }
+
         Set<ErasedMethodSig> sourceSigs = new HashSet<>();
         List<SourceMethodArity> sourceArities = new ArrayList<>();
         for (Element enclosed : te.getEnclosedElements()) {
@@ -599,7 +615,7 @@ public final class JavacCallIndex {
             if (exec.getKind() != ElementKind.METHOD && exec.getKind() != ElementKind.CONSTRUCTOR) {
                 continue;
             }
-            if (isInsertedDeclaration(exec, stubbedByPath, trees, positions)) {
+            if (insertedMembers.contains(exec)) {
                 continue;
             }
             String name = exec.getKind() == ElementKind.CONSTRUCTOR
@@ -643,14 +659,9 @@ public final class JavacCallIndex {
     }
 
     private static boolean isInsertedDeclaration(
-            Element el,
+            TreePath declPath,
             Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath,
-            Trees trees,
             SourcePositions positions) {
-        TreePath declPath = trees.getPath(el);
-        if (declPath == null) {
-            return false;
-        }
         CompilationUnitTree declCu = declPath.getCompilationUnit();
         long start = positions.getStartPosition(declCu, declPath.getLeaf());
         if (start == Diagnostic.NOPOS || start < 0) {
@@ -872,6 +883,7 @@ public final class JavacCallIndex {
             if (location != StandardLocation.SOURCE_PATH || !kinds.contains(JavaFileObject.Kind.SOURCE)) {
                 return listed;
             }
+            stubTogether(listed);
             List<JavaFileObject> wrapped = new ArrayList<>();
             for (JavaFileObject item : listed) {
                 wrapped.add(item.getKind() == JavaFileObject.Kind.SOURCE ? wrapSource(item) : item);
@@ -897,6 +909,25 @@ public final class JavacCallIndex {
         @Override
         public boolean isSameFile(FileObject a, FileObject b) {
             return super.isSameFile(unwrapFileObject(a), unwrapFileObject(b));
+        }
+
+        /** 1 ファイルずつスタブ化すると javac のタスクをファイルの数だけ作るので、先にまとめて作る。 */
+        private void stubTogether(Iterable<JavaFileObject> listed) {
+            List<Path> pending = new ArrayList<>();
+            for (JavaFileObject item : listed) {
+                if (item.getKind() == JavaFileObject.Kind.SOURCE && "file".equals(item.toUri().getScheme())) {
+                    Path real = normalizeReal(Path.of(item.toUri()));
+                    if (!stubbedByPath.containsKey(real)) {
+                        pending.add(real);
+                    }
+                }
+            }
+            try {
+                stubbedByPath.putAll(stubber.stubFiles(pending));
+            } catch (IOException | RuntimeException e) {
+                // 読めないファイルが 1 つあるとまとめての処理が失敗するので、残りは wrapSource で 1 つずつ作る。
+                rethrowIfOutOfMemory(e);
+            }
         }
 
         private JavaFileObject wrapSource(JavaFileObject original) {
@@ -940,6 +971,7 @@ public final class JavacCallIndex {
     /** 1 つの {@link CompilationUnitTree} を走査して全 call site の位置と解決結果を収集する。 */
     private static final class CallSiteScanner extends TreePathScanner<Void, Void> {
 
+        private final GeneratedMemberStubber stubber;
         private final CompilationUnitTree cu;
         private final String relPath;
         private final Path workspaceRoot;
@@ -955,28 +987,14 @@ public final class JavacCallIndex {
         private final Set<SiteKey> indexedSites;
         private final Map<SiteKey, ResolvedCall> resolvedCalls;
         private final Map<TypeElement, Boolean> brokenHierarchyCache = new HashMap<>();
-        private final Set<Tree> evaluatedCalls = Collections.newSetFromMap(new IdentityHashMap<>());
-        private final Set<Tree> rejectedCalls = Collections.newSetFromMap(new IdentityHashMap<>());
-        private final Set<MemberReferenceTree> forcedRejectedMemberRefs =
-                Collections.newSetFromMap(new IdentityHashMap<>());
         private final Set<Element> untrustedVariables = new HashSet<>();
-        private final Map<Tree, Boolean> exprTrustCache = new IdentityHashMap<>();
-
-        /** 引数の中から見つかった「外側の判定後に走査すべき推論対象」 (型省略 lambda 引数と method reference)。 */
-        private record InferredArgTargets(
-                List<Element> inferredLambdaParams, List<MemberReferenceTree> memberReferences) {
-            boolean isEmpty() {
-                return inferredLambdaParams.isEmpty() && memberReferences.isEmpty();
-            }
-        }
-
-        private record DeferredArgument(ExpressionTree arg, InferredArgTargets targets) {
-        }
-
-        private record ExprTrustResult(boolean untrusted, boolean uncacheable) {
-        }
+        private boolean inStatement;
+        private boolean statementTainted;
+        private final Map<SiteKey, ResolvedCall> statementCalls = new LinkedHashMap<>();
+        private final List<Element> statementInferredVariables = new ArrayList<>();
 
         CallSiteScanner(
+                GeneratedMemberStubber stubber,
                 CompilationUnitTree cu,
                 String relPath,
                 Path workspaceRoot,
@@ -991,6 +1009,7 @@ public final class JavacCallIndex {
                 Types types,
                 Set<SiteKey> indexedSites,
                 Map<SiteKey, ResolvedCall> resolvedCalls) {
+            this.stubber = stubber;
             this.cu = cu;
             this.relPath = relPath;
             this.workspaceRoot = workspaceRoot;
@@ -1007,59 +1026,79 @@ public final class JavacCallIndex {
             this.resolvedCalls = resolvedCalls;
         }
 
+        /**
+         * 型の推論は 1 つの文の中で式から式へ伝わるので、欠落か ERROR がある文は、文の全体で javac の結果を使わない。
+         * 文の単位は、メソッドと初期化子の block の直下の文と、型の直下の field と enum の定数である。
+         * その文で型を推論した変数は後の文へ型を運ぶので、信用しない変数として記録する。
+         */
         @Override
-        public Void visitVariable(VariableTree tree, Void unused) {
-            TreePath path = getCurrentPath();
-            Void r = super.visitVariable(tree, unused);
-            if (tree.getInitializer() != null && isInferredVariableType(tree)) {
-                TreePath initPath = new TreePath(path, tree.getInitializer());
-                if (isUntrustedExpression(initPath)) {
-                    Element varEl = trees.getElement(path);
-                    if (varEl != null) {
-                        untrustedVariables.add(varEl);
-                    }
-                }
+        public Void scan(Tree tree, Void unused) {
+            if (tree == null) {
+                return null;
             }
-            return r;
+            if (inStatement) {
+                inspect(tree);
+                return super.scan(tree, unused);
+            }
+            if (!isStatementRoot(getCurrentPath(), tree)) {
+                return super.scan(tree, unused);
+            }
+            inStatement = true;
+            long start = positions.getStartPosition(cu, tree);
+            long end = positions.getEndPosition(cu, tree);
+            statementTainted = start >= 0 && end > start && hasDiagnosticErrorInRange(start, end);
+            inspect(tree);
+            super.scan(tree, unused);
+            if (statementTainted) {
+                untrustedVariables.addAll(statementInferredVariables);
+            } else {
+                resolvedCalls.putAll(statementCalls);
+            }
+            statementCalls.clear();
+            statementInferredVariables.clear();
+            inStatement = false;
+            return null;
         }
 
-        @Override
-        public Void visitEnhancedForLoop(EnhancedForLoopTree tree, Void unused) {
-            TreePath path = getCurrentPath();
-            scan(tree.getExpression(), unused);
-            if (isInferredVariableType(tree.getVariable())) {
-                TreePath exprPath = new TreePath(path, tree.getExpression());
-                if (isUntrustedExpression(exprPath)) {
-                    Element varEl = trees.getElement(new TreePath(path, tree.getVariable()));
-                    if (varEl != null) {
-                        untrustedVariables.add(varEl);
-                    }
-                }
+        private static boolean isStatementRoot(TreePath parentPath, Tree tree) {
+            if (parentPath == null) {
+                return false;
             }
-            scan(tree.getVariable(), unused);
-            scan(tree.getStatement(), unused);
-            return null;
+            Tree parent = parentPath.getLeaf();
+            return parent instanceof BlockTree || (parent instanceof ClassTree && tree instanceof VariableTree);
+        }
+
+        private void inspect(Tree tree) {
+            TreePath path = new TreePath(getCurrentPath(), tree);
+            if (tree instanceof VariableTree vt) {
+                Element el = trees.getElement(path);
+                if (el != null) {
+                    if (isInferredVariableType(vt)) {
+                        statementInferredVariables.add(el);
+                    }
+                    statementTainted = statementTainted || hasErrorOrBrokenHierarchy(el.asType());
+                }
+            } else if (tree instanceof ExpressionTree) {
+                statementTainted = statementTainted || isUntrustedNode(path);
+            }
+        }
+
+        /** 呼び出し 1 件の解決結果を受け取る。解決できなければ、文の全体を不採用にする。 */
+        private void adopt(SiteKey key, ResolvedCall resolved) {
+            if (resolved == null) {
+                statementTainted = true;
+            } else if (key != null) {
+                (inStatement ? statementCalls : resolvedCalls).put(key, resolved);
+            }
         }
 
         @Override
         public Void visitMethodInvocation(MethodInvocationTree tree, Void unused) {
             TreePath path = getCurrentPath();
-            // レシーバと、型省略 lambda / method reference を含まない引数を先に走査する。
-            scan(tree.getTypeArguments(), unused);
-            scan(tree.getMethodSelect(), unused);
-            List<DeferredArgument> deferredArgs = new ArrayList<>();
-            for (ExpressionTree arg : tree.getArguments()) {
-                InferredArgTargets targets = collectInferredArgTargets(new TreePath(path, arg));
-                if (!targets.isEmpty()) {
-                    deferredArgs.add(new DeferredArgument(arg, targets));
-                } else {
-                    scan(arg, unused);
-                }
-            }
+            super.visitMethodInvocation(tree, unused);
 
             long start = positions.getStartPosition(cu, tree);
             long end = positions.getEndPosition(cu, tree);
-            boolean accepted = false;
             if (isValidNonStubRange(start, end)) {
                 boolean explicitCtor = isExplicitConstructorInvocation(tree);
                 CallSiteId.CallKind kind = explicitCtor
@@ -1077,28 +1116,13 @@ public final class JavacCallIndex {
                 SiteKey key = siteKeyOf(start, effectiveEnd, kind);
                 indexedSites.add(key);
 
-                Element el = trees.getElement(path);
-                if (el instanceof ExecutableElement exec
-                        && !hasDiagnosticErrorInRange(start, effectiveEnd)
-                        && isWellTyped(exec)
-                        && !hasUntrustedArgument(path, tree.getArguments())) {
-                    ResolvedCall resolved = explicitCtor
+                ResolvedCall resolved = null;
+                if (!statementTainted && trees.getElement(path) instanceof ExecutableElement exec && isWellTyped(exec)) {
+                    resolved = explicitCtor
                             ? buildConstructorCall(exec, tree.getArguments().size(), false)
                             : buildMethodCall(path, tree, exec);
-                    if (resolved != null) {
-                        resolvedCalls.put(key, resolved);
-                        accepted = true;
-                    }
                 }
-                evaluatedCalls.add(tree);
-                if (!accepted) {
-                    rejectedCalls.add(tree);
-                    rejectDeferredTargets(deferredArgs);
-                }
-            }
-
-            for (DeferredArgument deferred : deferredArgs) {
-                scan(deferred.arg(), unused);
+                adopt(key, resolved);
             }
             return null;
         }
@@ -1109,63 +1133,23 @@ public final class JavacCallIndex {
             scan(tree.getEnclosingExpression(), unused);
             scan(tree.getTypeArguments(), unused);
             scan(tree.getIdentifier(), unused);
-            List<DeferredArgument> deferredArgs = new ArrayList<>();
-            for (ExpressionTree arg : tree.getArguments()) {
-                InferredArgTargets targets = collectInferredArgTargets(new TreePath(path, arg));
-                if (!targets.isEmpty()) {
-                    deferredArgs.add(new DeferredArgument(arg, targets));
-                } else {
-                    scan(arg, unused);
-                }
-            }
+            scan(tree.getArguments(), unused);
 
             boolean enumConst = isEnumConstantInitializer(path, tree);
             long start = positions.getStartPosition(cu, tree);
             long end = positions.getEndPosition(cu, tree);
-            boolean accepted = false;
             if (isValidNonStubRange(start, end)) {
                 SiteKey key = enumConst ? null : siteKeyOf(start, end, CallSiteId.CallKind.OBJECT_CREATION);
                 if (key != null) {
                     indexedSites.add(key);
                 }
-
-                long checkEnd = end;
-                if (tree.getClassBody() != null) {
-                    // 匿名クラス本体の無関係なメソッド内エラーで親 constructor 呼び出しまで巻き込まない。
-                    long bodyStart = positions.getStartPosition(cu, tree.getClassBody());
-                    if (bodyStart > start) {
-                        checkEnd = bodyStart;
-                    }
-                }
-                boolean enclosingUntrusted = tree.getEnclosingExpression() != null
-                        && isUntrustedExpression(new TreePath(path, tree.getEnclosingExpression()));
-                boolean unqualifiedTypeUntrusted = !enumConst
-                        && tree.getEnclosingExpression() == null
-                        && tree.getIdentifier() != null
-                        && isUntrustedExpression(new TreePath(path, tree.getIdentifier()));
-                if (!enclosingUntrusted
-                        && !unqualifiedTypeUntrusted
-                        && !hasDiagnosticErrorInRange(start, checkEnd)
-                        && !hasUntrustedArgument(path, tree.getArguments())) {
-                    ResolvedCall resolved = tree.getClassBody() != null
+                ResolvedCall resolved = null;
+                if (!statementTainted) {
+                    resolved = tree.getClassBody() != null
                             ? resolveAnonymousSuperConstructor(path, tree)
                             : resolveDirectConstructor(path, tree.getArguments().size());
-                    if (resolved != null) {
-                        if (key != null) {
-                            resolvedCalls.put(key, resolved);
-                        }
-                        accepted = true;
-                    }
                 }
-                evaluatedCalls.add(tree);
-                if (!accepted) {
-                    rejectedCalls.add(tree);
-                    rejectDeferredTargets(deferredArgs);
-                }
-            }
-
-            for (DeferredArgument deferred : deferredArgs) {
-                scan(deferred.arg(), unused);
+                adopt(key, resolved);
             }
             scan(tree.getClassBody(), unused);
             return null;
@@ -1174,105 +1158,39 @@ public final class JavacCallIndex {
         @Override
         public Void visitMemberReference(MemberReferenceTree tree, Void unused) {
             TreePath path = getCurrentPath();
-            scan(tree.getQualifierExpression(), unused);
-            scan(tree.getTypeArguments(), unused);
+            super.visitMemberReference(tree, unused);
 
             long start = positions.getStartPosition(cu, tree);
             long end = positions.getEndPosition(cu, tree);
-            boolean accepted = false;
             if (isValidNonStubRange(start, end)) {
                 SiteKey key = siteKeyOf(start, end, CallSiteId.CallKind.METHOD_REFERENCE);
                 indexedSites.add(key);
-
-                TreePath qualifierPath = new TreePath(path, tree.getQualifierExpression());
-                if (!forcedRejectedMemberRefs.contains(tree)
-                        && !hasDiagnosticErrorInRange(start, end)
-                        && !isUntrustedExpression(qualifierPath)) {
-                    TypeMirror qualifierMirror = trees.getTypeMirror(qualifierPath);
-                    if (tree.getMode() == MemberReferenceTree.ReferenceMode.NEW) {
-                        if (qualifierMirror != null && qualifierMirror.getKind() == TypeKind.ARRAY) {
-                            if (!hasErrorOrBrokenHierarchy(qualifierMirror)) {
-                                resolvedCalls.put(key, ResolvedCall.forArrayConstructorReference());
-                                accepted = true;
-                            }
-                        } else if (!hasErrorOrBrokenHierarchy(qualifierMirror)) {
-                            Element el = trees.getElement(path);
-                            if (el instanceof ExecutableElement exec && isWellTyped(exec)) {
-                                ResolvedCall resolved = buildConstructorCall(
-                                        exec, exec.getParameters().size(), exec.isVarArgs());
-                                if (resolved != null) {
-                                    resolvedCalls.put(key, resolved);
-                                    accepted = true;
-                                }
-                            }
-                        }
-                    } else if (!hasErrorOrBrokenHierarchy(qualifierMirror)) {
-                        Element el = trees.getElement(path);
-                        if (el instanceof ExecutableElement exec && isWellTyped(exec)) {
-                            ResolvedCall resolved = buildMethodReferenceCall(qualifierMirror, exec);
-                            if (resolved != null) {
-                                resolvedCalls.put(key, resolved);
-                                accepted = true;
-                            }
-                        }
-                    }
-                }
-                evaluatedCalls.add(tree);
-                if (!accepted) {
-                    rejectedCalls.add(tree);
-                }
+                adopt(key, statementTainted ? null : resolveMemberReference(path, tree));
             }
             return null;
+        }
+
+        private ResolvedCall resolveMemberReference(TreePath path, MemberReferenceTree tree) {
+            TypeMirror qualifierMirror = trees.getTypeMirror(new TreePath(path, tree.getQualifierExpression()));
+            if (hasErrorOrBrokenHierarchy(qualifierMirror)) {
+                return null;
+            }
+            boolean constructorReference = tree.getMode() == MemberReferenceTree.ReferenceMode.NEW;
+            if (constructorReference && qualifierMirror != null && qualifierMirror.getKind() == TypeKind.ARRAY) {
+                return ResolvedCall.forArrayConstructorReference();
+            }
+            if (!(trees.getElement(path) instanceof ExecutableElement exec) || !isWellTyped(exec)) {
+                return null;
+            }
+            return constructorReference
+                    ? buildConstructorCall(exec, exec.getParameters().size(), exec.isVarArgs())
+                    : buildMethodReferenceCall(qualifierMirror, exec);
         }
 
         /** {@code var} 変数・拡張 for の {@code var}・型省略 lambda 引数など、ソース上で型が推論されているか。 */
         private boolean isInferredVariableType(VariableTree vt) {
             Tree typeTree = vt.getType();
             return typeTree == null || positions.getEndPosition(cu, typeTree) == Diagnostic.NOPOS;
-        }
-
-        /**
-         * 引数の中のどこかに含まれる「型を省略した lambda 引数」と「method reference」を 1 つの共通走査で集める。
-         * {@link ClassTree} の中には降りない。「走査を後に回すか」と「外側不採用時に信用しないと記録するか」で
-         * 同じ結果を使う。
-         */
-        private InferredArgTargets collectInferredArgTargets(TreePath argPath) {
-            List<Element> lambdaParams = new ArrayList<>();
-            List<MemberReferenceTree> memberRefs = new ArrayList<>();
-            new TreePathScanner<Void, Void>() {
-                @Override
-                public Void visitClass(ClassTree node, Void unused) {
-                    return null;
-                }
-
-                @Override
-                public Void visitLambdaExpression(LambdaExpressionTree node, Void unused) {
-                    TreePath lambdaPath = getCurrentPath();
-                    for (VariableTree param : node.getParameters()) {
-                        if (isInferredVariableType(param)) {
-                            Element paramEl = trees.getElement(new TreePath(lambdaPath, param));
-                            if (paramEl != null) {
-                                lambdaParams.add(paramEl);
-                            }
-                        }
-                    }
-                    return super.visitLambdaExpression(node, unused);
-                }
-
-                @Override
-                public Void visitMemberReference(MemberReferenceTree node, Void unused) {
-                    memberRefs.add(node);
-                    return super.visitMemberReference(node, unused);
-                }
-            }.scan(argPath, null);
-            return new InferredArgTargets(lambdaParams, memberRefs);
-        }
-
-        private void rejectDeferredTargets(List<DeferredArgument> deferredArgs) {
-            for (DeferredArgument deferred : deferredArgs) {
-                untrustedVariables.addAll(deferred.targets().inferredLambdaParams());
-                forcedRejectedMemberRefs.addAll(deferred.targets().memberReferences());
-            }
         }
 
         private boolean hasDiagnosticErrorInRange(long start, long end) {
@@ -1432,9 +1350,6 @@ public final class JavacCallIndex {
             if (select instanceof MemberSelectTree ms) {
                 TreePath selectPath = new TreePath(callPath, ms);
                 TreePath receiverPath = new TreePath(selectPath, ms.getExpression());
-                if (isUntrustedExpression(receiverPath)) {
-                    return null;
-                }
                 TypeMirror receiverMirror = trees.getTypeMirror(receiverPath);
                 if (hasErrorOrBrokenHierarchy(receiverMirror)) {
                     return null;
@@ -1448,7 +1363,8 @@ public final class JavacCallIndex {
                         return null;
                     }
                     ReceiverInfo receiver = extractReceiverInfo(receiverMirror);
-                    if (receiver.hasBrokenHierarchy()) {
+                    if (receiver.hasBrokenHierarchy()
+                            || isInheritedWithoutClassFile(receiver.type(), declaringType)) {
                         return null;
                     }
                     receiverBinary = receiver.binaryName();
@@ -1463,9 +1379,14 @@ public final class JavacCallIndex {
                 if (hasUnresolvableMemberInEnclosing(callPath, declaringType, methodName, argCount)) {
                     return null;
                 }
+                if (isStatic && !implicit.foundEnclosing()
+                        && isUntrustedThroughStaticImport(declaringType, methodName, argCount)) {
+                    return null;
+                }
                 TypeElement enclosingReceiver = implicit.receiverType();
                 if (enclosingReceiver != null) {
-                    if (hasErrorInHierarchy(enclosingReceiver)) {
+                    if (hasErrorInHierarchy(enclosingReceiver)
+                            || isInheritedWithoutClassFile(enclosingReceiver, declaringType)) {
                         return null;
                     }
                     receiverBinary = elements.getBinaryName(enclosingReceiver).toString();
@@ -1520,7 +1441,7 @@ public final class JavacCallIndex {
                     return null;
                 }
                 ReceiverInfo receiver = extractReceiverInfo(qualifierMirror);
-                if (receiver.hasBrokenHierarchy()) {
+                if (receiver.hasBrokenHierarchy() || isInheritedWithoutClassFile(receiver.type(), declaringType)) {
                     return null;
                 }
                 receiverBinary = receiver.binaryName();
@@ -1547,6 +1468,47 @@ public final class JavacCallIndex {
         }
 
         /**
+         * {@code .class} が無いソースのクラスは、生成されるはずの overload が分からない。受け手から宣言元の手前までの
+         * superclass のどれかが当たると、選んだ継承メソッドより適した overload があるかを判定できない。
+         */
+        private boolean isInheritedWithoutClassFile(TypeElement receiver, TypeElement declaringType) {
+            for (TypeElement type = receiver;
+                    type != null && !type.equals(declaringType) && sourceFileOfType(type) != null;
+                    type = type.getSuperclass() instanceof DeclaredType dt && dt.asElement() instanceof TypeElement next
+                            ? next
+                            : null) {
+                if (!stubber.hasProjectClassFile(elements.getBinaryName(type).toString().replace('.', '/'))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** 無修飾の static メソッドは、static import した型が持つ、javac には見えないメンバーにも隠され得る。 */
+        private boolean isUntrustedThroughStaticImport(TypeElement declaringType, String methodName, int argCount) {
+            for (ImportTree imported : cu.getImports()) {
+                if (!imported.isStatic()
+                        || !(imported.getQualifiedIdentifier() instanceof MemberSelectTree select)
+                        || !(select.getIdentifier().contentEquals(methodName)
+                                || select.getIdentifier().contentEquals("*"))) {
+                    continue;
+                }
+                TypeElement type = elements.getTypeElement(select.getExpression().toString());
+                if (type == null) {
+                    continue;
+                }
+                if (hasUnresolvableMemberInHierarchy(type, methodName, argCount, false, true)) {
+                    return true;
+                }
+                if (types.isSubtype(types.erasure(type.asType()), types.erasure(declaringType.asType()))
+                        && isInheritedWithoutClassFile(type, declaringType)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
          * {@code Type.instanceMethod()} のような型名レシーバかを判定する。
          * {@code Type.this} と {@code Type.super} は式なので型名レシーバではない。
          */
@@ -1562,14 +1524,8 @@ public final class JavacCallIndex {
             return el instanceof TypeElement;
         }
 
-        private record ImplicitReceiver(TypeElement receiverType, boolean brokenEnclosingHierarchy) {
-            static ImplicitReceiver broken() {
-                return new ImplicitReceiver(null, true);
-            }
-
-            static ImplicitReceiver of(TypeElement receiverType) {
-                return new ImplicitReceiver(receiverType, false);
-            }
+        private record ImplicitReceiver(
+                TypeElement receiverType, boolean foundEnclosing, boolean brokenEnclosingHierarchy) {
         }
 
         /**
@@ -1586,61 +1542,69 @@ public final class JavacCallIndex {
                     Element el = trees.getElement(p);
                     if (el instanceof TypeElement te) {
                         if (hasErrorInHierarchy(te)) {
-                            return ImplicitReceiver.broken();
+                            return new ImplicitReceiver(null, false, true);
                         }
                         if (firstEnclosing == null) {
                             firstEnclosing = te;
                         }
                         if (types.isSubtype(types.erasure(te.asType()), targetErased)) {
-                            return ImplicitReceiver.of(te);
+                            return new ImplicitReceiver(te, true, false);
                         }
                     }
                 }
             }
-            return ImplicitReceiver.of(fallbackToTarget ? targetType : firstEnclosing);
+            return new ImplicitReceiver(fallbackToTarget ? targetType : firstEnclosing, false, false);
         }
 
         private record ReceiverInfo(
-                String binaryName, Path sourceFile, List<String> constraints, boolean hasBrokenHierarchy) {
+                TypeElement type,
+                String binaryName,
+                Path sourceFile,
+                List<String> constraints,
+                boolean hasBrokenHierarchy) {
         }
 
         private ReceiverInfo extractReceiverInfo(TypeMirror mirror) {
-            LinkedHashSet<String> constraints = new LinkedHashSet<>();
-            collectReceiverConstraints(mirror, constraints, new HashSet<>());
+            List<String> constraints = upperBoundTypes(mirror).stream()
+                    .map(type -> elements.getBinaryName(type).toString())
+                    .toList();
             TypeMirror erased = types.erasure(mirror);
-            String binaryName = null;
-            Path sourceFile = null;
-            boolean broken = false;
             if (erased instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te) {
-                binaryName = elements.getBinaryName(te).toString();
-                sourceFile = sourceFileOfType(te);
-                broken = hasErrorInHierarchy(te);
+                return new ReceiverInfo(te, elements.getBinaryName(te).toString(), sourceFileOfType(te),
+                        constraints, hasErrorInHierarchy(te));
             }
-            return new ReceiverInfo(binaryName, sourceFile, List.copyOf(constraints), broken);
+            return new ReceiverInfo(null, null, null, constraints, false);
         }
 
-        private void collectReceiverConstraints(TypeMirror mirror, Set<String> out, Set<TypeVariable> visiting) {
+        /** 型変数と交差型は erasure が最初の上限だけを残すので、全ての上限をたどる。 */
+        private Set<TypeElement> upperBoundTypes(TypeMirror mirror) {
+            Set<TypeElement> out = new LinkedHashSet<>();
+            collectUpperBoundTypes(mirror, out, new HashSet<>());
+            return out;
+        }
+
+        private void collectUpperBoundTypes(TypeMirror mirror, Set<TypeElement> out, Set<TypeVariable> visiting) {
             if (mirror instanceof TypeVariable tv) {
                 if (!visiting.add(tv)) {
                     return;
                 }
-                collectReceiverConstraints(tv.getUpperBound(), out, visiting);
+                collectUpperBoundTypes(tv.getUpperBound(), out, visiting);
                 visiting.remove(tv);
                 return;
             }
             if (mirror instanceof IntersectionType intersection) {
                 for (TypeMirror bound : intersection.getBounds()) {
-                    collectReceiverConstraints(bound, out, visiting);
+                    collectUpperBoundTypes(bound, out, visiting);
                 }
                 return;
             }
             if (mirror instanceof WildcardType wildcard && wildcard.getExtendsBound() != null) {
-                collectReceiverConstraints(wildcard.getExtendsBound(), out, visiting);
+                collectUpperBoundTypes(wildcard.getExtendsBound(), out, visiting);
                 return;
             }
             TypeMirror erased = types.erasure(mirror);
             if (erased instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te) {
-                out.add(elements.getBinaryName(te).toString());
+                out.add(te);
             }
         }
 
@@ -1710,162 +1674,44 @@ public final class JavacCallIndex {
             return !hasErrorInHierarchy(te);
         }
 
-        private boolean hasUntrustedArgument(TreePath callPath, List<? extends ExpressionTree> arguments) {
-            for (ExpressionTree arg : arguments) {
-                if (isUntrustedExpression(new TreePath(callPath, arg))) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        /**
-         * 式 (レシーバ・{@code outer.new Inner()} の外側式・method reference の修飾子・引数・
-         * {@code var} 初期化子など) から決まった型が信用できないかを統一判定する。
-         *
-         * <p>変数を参照しない部分式の判定結果は {@code exprTrustCache} にメモ化し、長いメソッド連鎖で
-         * 同じ部分式を繰り返し走査しないようにする。変数を参照する式は後から変数が不採用汚染され得るため
-         * キャッシュに残さない。
-         */
-        private boolean isUntrustedExpression(TreePath rootPath) {
-            ExprTrustResult result = new TreePathScanner<ExprTrustResult, Void>() {
-                @Override
-                public ExprTrustResult reduce(ExprTrustResult r1, ExprTrustResult r2) {
-                    if (r1 == null) {
-                        return r2;
-                    }
-                    if (r2 == null) {
-                        return r1;
-                    }
-                    return new ExprTrustResult(
-                            r1.untrusted() || r2.untrusted(),
-                            r1.uncacheable() || r2.uncacheable());
-                }
-
-                @Override
-                public ExprTrustResult scan(TreePath path, Void unused) {
-                    if (path == null || path.getLeaf() == null || path.getLeaf() instanceof ClassTree) {
-                        return new ExprTrustResult(false, false);
-                    }
-                    return evaluateSubtree(path, true);
-                }
-
-                @Override
-                public ExprTrustResult scan(Tree tree, Void unused) {
-                    if (tree == null || tree instanceof ClassTree) {
-                        return new ExprTrustResult(false, false);
-                    }
-                    return evaluateSubtree(new TreePath(getCurrentPath(), tree), false);
-                }
-
-                private ExprTrustResult evaluateSubtree(TreePath current, boolean isRoot) {
-                    Tree leaf = current.getLeaf();
-                    Boolean cached = exprTrustCache.get(leaf);
-                    if (cached != null) {
-                        return new ExprTrustResult(cached, false);
-                    }
-                    ExprTrustResult self = evaluateSingleNode(current);
-                    ExprTrustResult children = isRoot
-                            ? super.scan(current, null)
-                            : super.scan(leaf, null);
-                    ExprTrustResult combined = reduce(self, children);
-                    if (combined == null) {
-                        combined = new ExprTrustResult(false, false);
-                    }
-                    // 変数を参照する式や未評価の呼び出しを含む部分木は、後から状態が変わり得るためキャッシュに残さない。
-                    if (!combined.uncacheable()) {
-                        exprTrustCache.put(leaf, combined.untrusted());
-                    }
-                    return combined;
-                }
-            }.scan(rootPath, null);
-            return result != null && result.untrusted();
-        }
-
-        private ExprTrustResult evaluateSingleNode(TreePath current) {
+        /** 式の木の 1 つの node が、欠けた型、信用しない変数、書けない field に当たるかを判定する。 */
+        private boolean isUntrustedNode(TreePath current) {
             Tree leaf = current.getLeaf();
-            boolean uncacheable = false;
-            if (leaf instanceof ExpressionTree) {
-                if (hasErrorOrBrokenHierarchy(trees.getTypeMirror(current))) {
-                    return new ExprTrustResult(true, false);
-                }
-                // ファイルに ERROR 診断が無いときは positions.getStartPosition / getEndPosition を計算しない (imo-D)。
-                if (!sourceErrors.isEmpty()) {
-                    long start = positions.getStartPosition(cu, leaf);
-                    long end = positions.getEndPosition(cu, leaf);
-                    if (leaf instanceof NewClassTree nc && nc.getClassBody() != null) {
-                        long bodyStart = positions.getStartPosition(cu, nc.getClassBody());
-                        if (bodyStart > start) {
-                            end = bodyStart;
-                        }
-                    }
-                    if (start >= 0 && end > start && hasDiagnosticErrorInRange(start, end)) {
-                        return new ExprTrustResult(true, false);
-                    }
-                }
-            }
-            if (leaf instanceof MethodInvocationTree || leaf instanceof NewClassTree || leaf instanceof MemberReferenceTree) {
-                if (rejectedCalls.contains(leaf)) {
-                    return new ExprTrustResult(true, false);
-                }
-                if (leaf instanceof MemberReferenceTree mre && forcedRejectedMemberRefs.contains(mre)) {
-                    return new ExprTrustResult(true, false);
-                }
-                if (!evaluatedCalls.contains(leaf)) {
-                    uncacheable = true;
-                    if (isUnvisitedSubCallUntrusted(current)) {
-                        return new ExprTrustResult(true, true);
-                    }
-                }
+            if (hasErrorOrBrokenHierarchy(trees.getTypeMirror(current))) {
+                return true;
             }
             if (leaf instanceof IdentifierTree id) {
                 String name = id.getName().toString();
-                if (!"this".equals(name) && !"super".equals(name) && !isDirectMethodInvocationSelect(current)) {
-                    Element el = trees.getElement(current);
-                    if (el == null) {
-                        uncacheable = true;
-                    } else {
-                        ElementKind kind = el.getKind();
-                        if (kind == ElementKind.LOCAL_VARIABLE
-                                || kind == ElementKind.PARAMETER
-                                || kind == ElementKind.EXCEPTION_PARAMETER
-                                || kind == ElementKind.RESOURCE_VARIABLE
-                                || kind == ElementKind.BINDING_VARIABLE) {
-                            uncacheable = true;
-                        }
-                        if (untrustedVariables.contains(el)) {
-                            return new ExprTrustResult(true, true);
-                        }
-                        if (kind == ElementKind.FIELD || kind == ElementKind.ENUM_CONSTANT) {
-                            if (el.getEnclosingElement() instanceof TypeElement declaringType) {
-                                if (walkEnclosingTo(current, declaringType, true).brokenEnclosingHierarchy()) {
-                                    return new ExprTrustResult(true, uncacheable);
-                                }
-                                if (hasUnresolvableFieldInEnclosing(current, declaringType, name)) {
-                                    return new ExprTrustResult(true, uncacheable);
-                                }
-                            }
-                        } else if (el instanceof TypeElement targetType) {
-                            TypeElement ownerType = (targetType.getEnclosingElement() instanceof TypeElement te)
-                                    ? te
-                                    : targetType;
-                            if (walkEnclosingTo(current, ownerType, true).brokenEnclosingHierarchy()) {
-                                return new ExprTrustResult(true, uncacheable);
-                            }
-                        }
-                    }
+                if ("this".equals(name) || "super".equals(name) || isDirectMethodInvocationSelect(current)) {
+                    return false;
                 }
+                Element el = trees.getElement(current);
+                if (el == null) {
+                    return false;
+                }
+                if (untrustedVariables.contains(el)) {
+                    return true;
+                }
+                ElementKind kind = el.getKind();
+                if (kind == ElementKind.FIELD || kind == ElementKind.ENUM_CONSTANT) {
+                    return el.getEnclosingElement() instanceof TypeElement declaringType
+                            && (walkEnclosingTo(current, declaringType, true).brokenEnclosingHierarchy()
+                                    || hasUnresolvableFieldInEnclosing(current, declaringType, name));
+                }
+                if (el instanceof TypeElement targetType) {
+                    TypeElement ownerType = targetType.getEnclosingElement() instanceof TypeElement te ? te : targetType;
+                    return walkEnclosingTo(current, ownerType, true).brokenEnclosingHierarchy();
+                }
+                return false;
             }
             if (leaf instanceof MemberSelectTree ms) {
                 Element el = trees.getElement(current);
                 if (el != null && (el.getKind() == ElementKind.FIELD || el.getKind() == ElementKind.ENUM_CONSTANT)) {
                     TypeMirror recvMirror = trees.getTypeMirror(new TreePath(current, ms.getExpression()));
-                    if (hasUnresolvableFieldInMirror(recvMirror, ms.getIdentifier().toString())) {
-                        return new ExprTrustResult(true, uncacheable);
-                    }
+                    return hasUnresolvableFieldInMirror(recvMirror, ms.getIdentifier().toString());
                 }
             }
-            return new ExprTrustResult(false, uncacheable);
+            return false;
         }
 
         private static boolean isDirectMethodInvocationSelect(TreePath idPath) {
@@ -1875,105 +1721,13 @@ public final class JavacCallIndex {
                     && mit.getMethodSelect() == idPath.getLeaf();
         }
 
-        /**
-         * まだ {@code visitMethodInvocation} 等で本評価されていない部分呼び出し (lambda 本体内の呼び出し等) が
-         * 不採用条件 (型エラー・{@code UnresolvableMember}・無修飾呼び出しの囲み階層欠落) に当たるかを調べる。
-         */
-        private boolean isUnvisitedSubCallUntrusted(TreePath subCallPath) {
-            Tree leaf = subCallPath.getLeaf();
-            Element el = trees.getElement(subCallPath);
-            if (leaf instanceof MethodInvocationTree mit) {
-                if (!(el instanceof ExecutableElement exec) || !isWellTyped(exec)) {
-                    return true;
-                }
-                if (!(exec.getEnclosingElement() instanceof TypeElement declaringType)) {
-                    return true;
-                }
-                boolean explicitCtor = isExplicitConstructorInvocation(mit);
-                int argCount = mit.getArguments().size();
-                if (explicitCtor) {
-                    return hasUnresolvableMemberInHierarchy(
-                            declaringType, MethodIds.CONSTRUCTOR_TOKEN, argCount, false, false);
-                }
-                String methodName = exec.getSimpleName().toString();
-                if (hasUnresolvableMemberInHierarchy(declaringType, methodName, argCount, false, true)) {
-                    return true;
-                }
-                if (mit.getMethodSelect() instanceof MemberSelectTree ms) {
-                    TreePath recvPath = new TreePath(new TreePath(subCallPath, ms), ms.getExpression());
-                    boolean isStatic = exec.getModifiers().contains(Modifier.STATIC);
-                    if (!isStatic && isTypeNameReceiver(recvPath)) {
-                        return true;
-                    }
-                    TypeMirror recvMirror = trees.getTypeMirror(recvPath);
-                    return hasUnresolvableMemberInMirror(recvMirror, methodName, argCount, false);
-                }
-                boolean isStatic = exec.getModifiers().contains(Modifier.STATIC);
-                if (walkEnclosingTo(subCallPath, declaringType, isStatic).brokenEnclosingHierarchy()) {
-                    return true;
-                }
-                return hasUnresolvableMemberInEnclosing(subCallPath, declaringType, methodName, argCount);
-            }
-            if (leaf instanceof NewClassTree nc) {
-                if (nc.getClassBody() != null) {
-                    return resolveAnonymousSuperConstructor(subCallPath, nc) == null;
-                }
-                if (!(el instanceof ExecutableElement exec) || !isWellTyped(exec)) {
-                    return true;
-                }
-                if (!(exec.getEnclosingElement() instanceof TypeElement declaringType)) {
-                    return true;
-                }
-                return hasUnresolvableMemberInHierarchy(
-                        declaringType, MethodIds.CONSTRUCTOR_TOKEN, nc.getArguments().size(), false, false);
-            }
-            if (leaf instanceof MemberReferenceTree mre) {
-                if (mre.getMode() == MemberReferenceTree.ReferenceMode.NEW) {
-                    TypeMirror qual = trees.getTypeMirror(new TreePath(subCallPath, mre.getQualifierExpression()));
-                    if (qual != null && qual.getKind() == TypeKind.ARRAY) {
-                        return false;
-                    }
-                    if (!(el instanceof ExecutableElement exec) || !isWellTyped(exec)) {
-                        return true;
-                    }
-                    if (!(exec.getEnclosingElement() instanceof TypeElement declaringType)) {
-                        return true;
-                    }
-                    return hasUnresolvableMemberInHierarchy(
-                            declaringType,
-                            MethodIds.CONSTRUCTOR_TOKEN,
-                            exec.getParameters().size(),
-                            exec.isVarArgs(),
-                            false);
-                }
-                if (!(el instanceof ExecutableElement exec) || !isWellTyped(exec)) {
-                    return true;
-                }
-                if (!(exec.getEnclosingElement() instanceof TypeElement declaringType)) {
-                    return true;
-                }
-                String methodName = exec.getSimpleName().toString();
-                int paramCount = exec.getParameters().size();
-                boolean varargs = exec.isVarArgs();
-                if (hasUnresolvableMemberInHierarchy(declaringType, methodName, paramCount, varargs, true)) {
-                    return true;
-                }
-                TypeMirror qual = trees.getTypeMirror(new TreePath(subCallPath, mre.getQualifierExpression()));
-                return hasUnresolvableMemberInMirror(qual, methodName, paramCount, varargs);
-            }
-            return false;
-        }
-
         private boolean hasUnresolvableMemberInMirror(
                 TypeMirror mirror, String memberName, int argCount, boolean callIsVarargs) {
             if (unresolvableMembersByOwner.isEmpty() || mirror == null) {
                 return false;
             }
-            TypeMirror erased = types.erasure(mirror);
-            if (erased instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te) {
-                return hasUnresolvableMemberInHierarchy(te, memberName, argCount, callIsVarargs, true);
-            }
-            return false;
+            return upperBoundTypes(mirror).stream().anyMatch(
+                    type -> hasUnresolvableMemberInHierarchy(type, memberName, argCount, callIsVarargs, true));
         }
 
         private boolean hasUnresolvableMemberInEnclosing(
@@ -2075,11 +1829,8 @@ public final class JavacCallIndex {
             if (unresolvableFieldsByOwner.isEmpty() || mirror == null) {
                 return false;
             }
-            TypeMirror erased = types.erasure(mirror);
-            if (erased instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te) {
-                return hasUnresolvableFieldInHierarchy(te, fieldName, new HashSet<>());
-            }
-            return false;
+            return upperBoundTypes(mirror).stream()
+                    .anyMatch(type -> hasUnresolvableFieldInHierarchy(type, fieldName, new HashSet<>()));
         }
 
         private boolean hasUnresolvableFieldInHierarchy(

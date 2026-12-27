@@ -958,7 +958,16 @@ final class GeneratedMemberStubber {
         if (containsAnonymousOrLocalSegment(internalName)) {
             return null;
         }
-        return internalName.replace('/', '.').replace('$', '.');
+        return toSourceName(internalName);
+    }
+
+    /**
+     * binary name をソースの型名にする。名前が {@code $} で始まるか終わる型は、{@code $} を区切りとして置き換えると
+     * 空の識別子ができ、スタブの構文が壊れるので、書けない型として {@code null} を返す。
+     */
+    private static String toSourceName(String binaryName) {
+        String name = binaryName.replace('/', '.').replace('$', '.');
+        return name.startsWith(".") || name.endsWith(".") || name.contains("..") ? null : name;
     }
 
     private static String defaultValueLiteral(Signature sig) {
@@ -1028,6 +1037,10 @@ final class GeneratedMemberStubber {
             return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
         }
         return descriptor;
+    }
+
+    boolean hasProjectClassFile(String internalName) {
+        return findProjectClassFile(internalName) != null;
     }
 
     private Path findProjectClassFile(String internalName) {
@@ -1162,9 +1175,13 @@ final class GeneratedMemberStubber {
                     if (outer == null) {
                         yield null;
                     }
-                    base = outer + "." + clazz.className().replace('$', '.');
+                    String inner = toSourceName(clazz.className());
+                    base = inner == null ? null : outer + "." + inner;
                 } else {
-                    base = clazz.className().replace('/', '.').replace('$', '.');
+                    base = toSourceName(clazz.className());
+                }
+                if (base == null) {
+                    yield null;
                 }
                 if (clazz.typeArgs().isEmpty()) {
                     yield base;
