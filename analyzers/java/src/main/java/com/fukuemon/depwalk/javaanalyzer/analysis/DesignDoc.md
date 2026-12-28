@@ -157,7 +157,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - checked 例外の未処理は不採用の根拠から外す。抽象メソッドの未実装は該当クラスと下位型上の未実装抽象メソッド名と同じ呼び出し・method reference を不採用にする。
 - **呼び出し先の不採用**: 次の呼び出しと field を使う式は採用せず、文の単位の規則に従う。
   - 古い `.class` か書けないメンバーの記録に当たる呼び出し。受け手が型変数か交差型のときは全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型も調べる。static import した field を使う式は、import した型の書けない field も調べる。
-  - ローカルクラスとその member の型の `.class` にだけある field の記録に隠される field（継承した field、外側のクラスの field、static import した field）を使う式。その field を使う文は、文の全体で javac の結果を使わない。
+  - ローカルクラスとその member の型の `.class` にだけある field の記録に隠される field（継承した field、外側のクラスの field）を使う式。その field を使う文は、文の全体で javac の結果を使わない。
   - `.class` が無いソースの型を通る呼び出しと field の参照。`.class` が無い型は、annotation で生成されるはずのメンバーが分からないため、選んだメンバーより適したものがあるかを判定できない。
     - 対象はソースのある型だけにし、外部 jar と JDK の型は対象外にする。
     - 継承したメソッドか field を選んだとき、受け手の型と、その supertype（class と interface）のうち宣言元の supertype でない型のどれかに `.class` が無い場合は採用しない。受け手が型変数か交差型のときは全ての上限の型を対象にし、生成した入れ子の型が途中にあってもその先の型を調べる。
@@ -183,7 +183,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - その field で型が決まった `var` の変数と、拡張 for の `var` の変数を受け手にする呼び出しと method reference。例は `var x = log; x.go("x")` と `for (var l : logs) l.go("x")` で、try-with-resources の `var` も含む。二段以上も含む（`var x = log; var y = x; y.go("x")`、`var z = x.child; z.go("x")`、`var xs = logs; for (var l : xs) l.go("x")`）。
       - その field を外側のインスタンスにする内側のクラスの生成（`log.new Q()`）と、その結果を使う呼び出し
       - その field が値になる switch 式（`->` の値と `yield` の値）と、代入の左辺がその field の式（`(log = null).go("x")`）を受け手にする呼び出しと method reference
-    - ローカルクラスとその member の型の `.class` にだけある生成 field に隠される field を使う呼び出しと method reference。対象にする隠される field は、継承した field、外側のクラスの field、static import した field。
+    - ローカルクラスとその member の型の `.class` にだけある生成 field に隠される field を使う呼び出しと method reference。対象にする隠される field は、継承した field と外側のクラスの field。
       - 対象にする書き方は、`log`、`this.log`、`L.this.log`、`new L().log` のような受け手の型を通す参照、そのローカルクラスを継承する型や、内側の匿名クラスからの使用。
       - 受け手のたどり方（配列の要素、条件式、switch 式、代入、`var` の変数、内側のクラスの生成）は、外側のクラスの無修飾の field を対象にする場合と同じにする。
       - 対象にしない形は、`super.log` と `((B) this).log` のように親の型を指定する形と、使う型がソースで同じ名前の field を宣言している形。どちらも線が出る。
@@ -219,8 +219,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - JavaParser が解決できない書き方では、診断に残る。条件式の中に書いた lambda と method reference（`g != null ? g : o -> z.f(o.s())`、`g != null ? g : z::f`）が当たる。
     - 継承元が欠けたクラスで、欠けた継承元に自身が宣言した入れ子の型と同じ名前の field があると、誤った線が出る。Java は式の先頭の名前を型より先に変数として解決するため。
       - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
-    - 内側のクラスで外側のクラスの無修飾の field が生成される field に隠され得るかの規則では、`import static` した field が対象外で、誤った線が残る。ローカルクラスの `.class` にだけある field の対象では、static import した field も後段を止める。
-      - 例は、`import static a.Const.log;` した `log` を内側のクラスで `log.go("x")` と使い、内側のクラスに生成される `log` がある形。
+    - `import static` した field は、生成される field に隠され得るかの規則でも、ローカルクラスの `.class` にだけある field の対象でも対象外で、誤った線が残る。
+      - 例は、`import static a.Const.log;` した `log` を内側のクラスかローカルクラスで `log.go("x")` と使い、そのクラスに生成される `log` がある形。
     - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。

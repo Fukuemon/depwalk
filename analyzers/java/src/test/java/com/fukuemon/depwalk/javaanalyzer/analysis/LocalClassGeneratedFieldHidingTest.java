@@ -61,6 +61,44 @@ class LocalClassGeneratedFieldHidingTest {
     }
 
     @Test
+    @DisplayName("static import した field を使う呼び出しは対象にせず、線が残る")
+    void staticImportedFieldKeepsEdge(@TempDir Path temp) throws Exception {
+        String target = """
+                package a;
+                import static a.Const.log;
+                public class T {
+                    void m() {
+                        class L {
+                            /*generated*/
+                            Object run() { return log.go("x"); }
+                        }
+                    }
+                }
+                """;
+        String go = " { Object go(Object o) { return o; } }";
+        Map<String, String> sources = new HashMap<>(Map.of(
+                "a/Lg.java", "package a; public class Lg" + go,
+                "a/Lg2.java", "package a; public class Lg2" + go,
+                "a/Const.java", "package a; public class Const { public static Lg log; }",
+                "a/T.java", target.replace("/*generated*/", "Lg2 log;")));
+        Path classes = temp.resolve("classes");
+        AnalysisTestSupport.compileFixture(
+                temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), sources);
+        sources.put("a/T.java", target);
+        Path workspace = temp.resolve("workspace");
+        for (Map.Entry<String, String> source : sources.entrySet()) {
+            AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());
+        }
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(hasEdgeTo(ran, HIDDEN_GO), () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).isEmpty(), () -> ran.records().toString()));
+    }
+
+    @Test
     @DisplayName("生成される field が無いとき、継承した field の型への線になる")
     void withoutGeneratedFieldKeepsEdge(@TempDir Path temp) throws Exception {
         AnalysisTestSupport.Ran ran = analyze(temp, "return g != null ? g : o -> log.go(o.s());", false);
