@@ -378,7 +378,7 @@ enum の定数の本体に型の違う同名の method や field の宣言があ
 javac の結果を使わない呼び出しでは、JavaParser の解決と、失敗したときの救済および除外の分類を使う。
 
 JavaParser の解決が失敗したとき、enum の定数の本体に直接ある次の呼び出しと参照は未解決の diagnostic にする。  
-括弧で囲んだ `this` と `this.r` も対象に含め、修飾のある `E.this` と、定数の本体の中の匿名クラスやローカルクラスの `this` は対象外にする。
+括弧で囲んだ `this` と `this.r` も対象に含め、定数の本体の中の匿名クラスやローカルクラスの `this` は対象外にする。
 
 - 修飾のない `this` を受け手にする method の呼び出し（`this.f()`）と method reference（`this::f`）は、救済せず未解決の diagnostic にする。
   - JavaParser はこの `this` を enum 自身の型にするため、救済すると定数の本体の method への呼び出しや参照が enum の同じ名前の method に向く。
