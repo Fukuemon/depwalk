@@ -280,6 +280,12 @@ Java に固有の `metadata` の key は次のとおり。
 未知の key は、Protocol の規則どおり無視する。  
 Core はこの表を知らず、Analyzer の側だけが解釈する。
 
+Java Analyzer は、同じ入力と同じ jar なら、出力する `metadata` の key を毎回同じ順で出す。  
+record の `metadata` と `error` の `details[].metadata` を対象にする。  
+同じ順で出すのは、JSONL を行のまま比べられるようにするため。  
+key をどの並びにするかは定めず、特定の順は契約にしない。  
+実装の制約として、key が 2 つ以上の `metadata` は `Map.of` や `Map.copyOf` のような列挙の順が決まらない map で作らず、`LinkedHashMap` のような順が決まる map で作る。
+
 ### diagnostic / error code 体系
 
 code は、`JAVA_` の prefix と大文字のスネークケースにする。  
