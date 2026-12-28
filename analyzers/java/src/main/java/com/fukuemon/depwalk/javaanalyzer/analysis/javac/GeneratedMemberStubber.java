@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 import javax.tools.ForwardingJavaFileManager;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -1052,6 +1053,22 @@ final class GeneratedMemberStubber {
                     .count();
         } catch (IOException | RuntimeException e) {
             return 0;
+        }
+    }
+
+    /** {@code .class} が宣言する field の名前を返す。synthetic は含めず、{@code .class} が無いか読めない場合は空。 */
+    Set<String> readClassFieldNames(String binaryName) {
+        Path classFile = findProjectClassFile(binaryName.replace('.', '/'));
+        if (classFile == null) {
+            return Set.of();
+        }
+        try {
+            return ClassFile.of().parse(classFile).fields().stream()
+                    .filter(field -> !field.flags().has(AccessFlag.SYNTHETIC))
+                    .map(field -> field.fieldName().stringValue())
+                    .collect(Collectors.toSet());
+        } catch (IOException | RuntimeException e) {
+            return Set.of();
         }
     }
 
