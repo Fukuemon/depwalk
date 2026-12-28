@@ -107,7 +107,7 @@ public final class CallGraphBuilder {
      * @param declIndex workspace の source 宣言から型の所有 context と source location を引く索引。
      *     bytecode 救済の対象を workspace source を持つ型に限定する判定に使う
      * @param bytecodeIndex 呼び出し元 context の classpath 視点で bytecode member
-     *     (method / constructor / field 型 / generic 戻り型) を引く索引。source だけでは解決できない
+     *     (method / constructor / field 型) を引く索引。source だけでは解決できない
      *     候補の救済に使う
      * @param reachableContextIds 自 context と Gradle project 依存で推移的に到達可能な context id の集合。
      *     救済候補の所有 context がこの集合に含まれない場合は救済を行わない

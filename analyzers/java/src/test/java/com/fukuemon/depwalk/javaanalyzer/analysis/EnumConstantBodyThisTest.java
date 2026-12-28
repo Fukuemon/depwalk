@@ -40,44 +40,36 @@ class EnumConstantBodyThisTest {
         Run run = analyze(root, OVERLOAD.formatted("this.f(\"x\")"), false);
 
         assertEquals(Set.of(), run.callees());
-        assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+        assertTrue(run.unresolvedOnLine(4), () -> run.ran().records().toString());
     }
 
     @Test
     @DisplayName("javac が不採用にした this.f の呼び出しは、enum の method に結び付けず未解決の診断にする")
     void thisCallRejectedByJavac(@TempDir Path root) throws Exception {
-        Run run = analyze(root, OVERLOAD.formatted("this.f(Missing.value())"), true);
+        Run run = analyze(root, OVERLOAD.formatted("this.f(\nMissing.value())"), true);
 
         assertEquals(Set.of(), run.callees());
-        assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+        assertTrue(run.unresolvedOnLine(4), () -> run.ran().records().toString());
     }
-
-    private static final String REFERENCE = """
-            package com.example;
-            public enum E {
-                A {
-                    void run() { %s; }
-                    void f(String s) {}
-                };
-                void f(int i) {}
-            }
-            """;
 
     @Test
     @DisplayName("javac を使えないとき、this::f は enum の method に結び付けず未解決の診断にする")
     void thisReferenceWithoutJavac(@TempDir Path root) throws Exception {
-        Run run = analyze(root, REFERENCE.formatted("java.util.function.Consumer<String> c = this::f"), false);
+        Run run = analyze(root, OVERLOAD.formatted("java.util.function.Consumer<String> c = this::f"), false);
 
         assertTrue(!run.callees().contains("java:com.example.E#f(int)"), () -> run.ran().records().toString());
-        assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+        assertTrue(run.unresolvedOnLine(4), () -> run.ran().records().toString());
+        assertEquals(0, run.referenceEdges(), () -> run.ran().records().toString());
     }
 
     @Test
     @DisplayName("javac が不採用にした this::f は、enum の method に結び付けない")
     void thisReferenceRejectedByJavac(@TempDir Path root) throws Exception {
-        Run run = analyze(root, REFERENCE.formatted("java.util.function.Consumer<String> c = this::f; c.accept(Missing.value())"), true);
+        Run run = analyze(root, OVERLOAD.formatted("java.util.function.Consumer<String> c = this::f;\nc.accept(Missing.value())"), true);
 
         assertTrue(!run.callees().contains("java:com.example.E#f(int)"), () -> run.ran().records().toString());
+        assertTrue(run.unresolvedOnLine(4), () -> run.ran().records().toString());
+        assertEquals(0, run.referenceEdges(), () -> run.ran().records().toString());
     }
 
     private static final String SHADOWED = """
@@ -100,11 +92,11 @@ class EnumConstantBodyThisTest {
     @DisplayName("定数の本体が同じ名前の field を持つ this.field の呼び出しは、enum の field の型に結び付けない")
     void shadowedFieldCall(@TempDir Path root) throws Exception {
         Run without = analyze(root.resolve("a"), SHADOWED.formatted("this.r.m(\"x\")", "B"), false);
-        Run rejected = analyze(root.resolve("b"), SHADOWED.formatted("this.r.m(Missing.value())", "B"), true);
+        Run rejected = analyze(root.resolve("b"), SHADOWED.formatted("this.r.m(\nMissing.value())", "B"), true);
 
         for (Run run : List.of(without, rejected)) {
             assertTrue(!run.callees().contains("java:com.example.E$B#m(int)"), () -> run.ran().records().toString());
-            assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+            assertTrue(run.unresolvedOnLine(5), () -> run.ran().records().toString());
         }
     }
 
@@ -113,7 +105,7 @@ class EnumConstantBodyThisTest {
     void shadowedFieldOfExternalTypeIsNotExcluded(@TempDir Path root) throws Exception {
         Run run = analyze(root, SHADOWED.formatted("this.r.length(\"x\")", "String"), false);
 
-        assertTrue(run.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> run.ran().records().toString());
+        assertTrue(run.unresolvedOnLine(5), () -> run.ran().records().toString());
     }
 
     @Test
@@ -121,12 +113,13 @@ class EnumConstantBodyThisTest {
     void shadowedFieldReference(@TempDir Path root) throws Exception {
         Run without = analyze(root.resolve("a"), SHADOWED.formatted("java.util.function.Consumer<String> c = this.r::m", "B"), false);
         Run rejected = analyze(
-                root.resolve("b"), SHADOWED.formatted("java.util.function.Consumer<String> c = this.r::m; c.accept(Missing.value())", "B"), true);
+                root.resolve("b"), SHADOWED.formatted("java.util.function.Consumer<String> c = this.r::m;\nc.accept(Missing.value())", "B"), true);
 
         for (Run run : List.of(without, rejected)) {
             assertTrue(!run.callees().contains("java:com.example.E$B#m(int)"), () -> run.ran().records().toString());
+            assertTrue(run.unresolvedOnLine(5), () -> run.ran().records().toString());
+            assertEquals(0, run.referenceEdges(), () -> run.ran().records().toString());
         }
-        assertTrue(without.unresolvedAt("JAVA_UNRESOLVED_SYMBOL"), () -> without.ran().records().toString());
     }
 
     @Test
@@ -146,7 +139,6 @@ class EnumConstantBodyThisTest {
         assertEquals(Set.of("java:com.example.E$B#m(java.lang.Object)"), run.callees());
     }
 
-    // tests
     private record Run(AnalysisTestSupport.Ran ran) {
         Set<String> callees() {
             return ran.byType("callEdge").stream()
@@ -155,9 +147,20 @@ class EnumConstantBodyThisTest {
                     .collect(Collectors.toSet());
         }
 
-        boolean unresolvedAt(String code) {
-            return ran.byType("diagnostic").stream().anyMatch(diagnostic ->
-                    code.equals(diagnostic.get("code")) && CALLER.equals(diagnostic.get("relatedMethodId")));
+        boolean unresolvedOnLine(int line) {
+            return ran.byType("diagnostic").stream().anyMatch(diagnostic -> {
+                Map<String, Object> location = AnalysisTestSupport.field(diagnostic, "sourceLocation");
+                return "JAVA_UNRESOLVED_SYMBOL".equals(diagnostic.get("code"))
+                        && CALLER.equals(diagnostic.get("relatedMethodId"))
+                        && ((Number) location.get("startLine")).intValue() == line;
+            });
+        }
+
+        long referenceEdges() {
+            return ran.byType("callEdge").stream()
+                    .filter(edge -> CALLER.equals(edge.get("callerMethodId")))
+                    .filter(edge -> Boolean.TRUE.equals(AnalysisTestSupport.metadataOf(edge).get("viaMethodReference")))
+                    .count();
         }
     }
 
