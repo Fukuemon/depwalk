@@ -103,8 +103,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 外側のクラスの無修飾の field が生成される field に隠され得る場合でも、次の形は後段を止めないため誤った線が残る。
     - field を変数に入れてから呼ぶ形（`var x = log; x.go()`）。
     - field を引数に渡す呼び出しの overload の選択（`h.take(log)`）。
-  - ローカルクラスの `.class` にだけある field が継承した field を隠す形は、後段か索引が継承した field の型への線を出す。
+  - ローカルクラスの `.class` にだけある field が継承した field か外側のクラスの field を隠す形は、`.class` がそろっていても、後段か索引が隠れる前の field の型への線を出す。
   - 古い `.class` がある交差型の受け手の呼び出し `z.f(...)` は、javac の索引が不採用にするが、後段は止めない。
-    - JavaParser が解決できる書き方（`z.f("x")`、条件式の中でない lambda の `z.f(o.s())` など）では、JavaParser の解決が交差型の上限のクラスにあるソースのメソッドへの線を出す。
+    - JavaParser が解決できる書き方（`z.f("x")`、条件式の中でない lambda の `z.f(o.s())` など）では、JavaParser の解決が交差型の上限のクラスにあるソースのメソッドへの線を出す。条件式の外に書いた method reference（`return z::f;`、`Function<String, Object> h = z::f;`、`q.map(z::f)`）も、同じくソースのメソッドへの線を出す。
     - `.class` にだけある同じ名前の overload が annotation で生成されるメンバーのときは、ソースのメソッドへの線は誤りになる。消した後の古い `.class` のときは正しい線になり、解析からは区別できない。
-    - JavaParser が解決できない書き方（条件式の中の lambda、method reference）では、診断に残る。
+    - JavaParser が解決できない書き方では、診断に残る。条件式の中に書いた lambda と method reference（`g != null ? g : o -> z.f(o.s())`、`g != null ? g : z::f`）が当たる。
