@@ -33,6 +33,7 @@ import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.LambdaExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
@@ -777,6 +778,10 @@ public final class CallGraphBuilder {
         if (key == null) {
             return false;
         }
+        if (javacCallIndex.hasUnknownTarget(key)) {
+            reportUnknownTarget(callNode, kind, ctx);
+            return true;
+        }
         JavacCallIndex.ResolvedCall resolved = javacCallIndex.find(key).orElse(null);
         if (resolved == null) {
             return false;
@@ -851,6 +856,29 @@ public final class CallGraphBuilder {
                 callSite,
                 calleeSymbol.methodId());
         return true;
+    }
+
+    /** JavaParser の解決と救済に渡すと誤った呼び出し先になり得る呼び出しを、診断に残す。 */
+    private void reportUnknownTarget(Node callNode, CallSiteId.CallKind kind, WalkContext ctx) {
+        String reason;
+        String target;
+        Expression scope;
+        if (callNode instanceof MethodReferenceExpr reference) {
+            reason = "unresolved-method-reference";
+            target = reference.getIdentifier();
+            scope = reference.getScope();
+        } else if (callNode instanceof ObjectCreationExpr creation) {
+            reason = "unresolved-constructor-call";
+            target = creation.getTypeAsString();
+            scope = creation.getScope().orElse(null);
+        } else {
+            MethodCallExpr call = (MethodCallExpr) callNode;
+            reason = "unresolved-method-call";
+            target = call.getNameAsString();
+            scope = call.getScope().orElse(null);
+        }
+        reportAndCommitUnresolved(callNode, kind, ctx, reason, target, diagnostics.metadataOf(
+                UnresolvedDiagnostics.PHASE_GENERATED_MEMBER_GUARD, null, scope, "implicit-this"));
     }
 
     private TypeSite javacTypeSite(String binaryName, Path sourceFile) {

@@ -81,7 +81,7 @@ final class MethodReferenceResolver {
         /**
          * call site を javac 索引の解決結果で出力する。JavaParser の解決と救済より先に呼ぶ。
          *
-         * @return javac 索引で終端 (edge / 除外) を記録した場合は {@code true}。
+         * @return javac 索引で終端 (edge / 除外 / 診断) を記録した場合は {@code true}。
          *     利用不可・位置不一致・javac 不採用で JavaParser の解決へ進むときは {@code false}
          */
         boolean tryEmitFromJavac(Node callNode, CallSiteId.CallKind kind, CallGraphBuilder.WalkContext ctx);

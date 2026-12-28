@@ -24,6 +24,7 @@ final class UnresolvedDiagnostics {
     static final String PHASE_BYTECODE_RESCUE = "bytecode-rescue";
     static final String PHASE_SYNTHESIS_STATIC_GUARD = "member-synthesis-static-guard";
     static final String PHASE_CONSTRUCTOR_REFERENCE_SELECTION = "constructor-reference-selection";
+    static final String PHASE_GENERATED_MEMBER_GUARD = "generated-member-guard";
 
     private final GraphAccumulator accumulator;
     private final SourceLocations sourceLocations;
