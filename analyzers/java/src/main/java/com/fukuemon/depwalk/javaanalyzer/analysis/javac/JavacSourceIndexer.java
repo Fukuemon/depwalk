@@ -1774,16 +1774,20 @@ final class JavacSourceIndexer {
         }
 
         /**
-         * {@code start} から宣言元の手前までの型で、{@code .class} にだけある同じ名前の field を探す。上の型の
-         * private の field は継承されないので使われないが、その型より上の同じ名前の field は隠す。
+         * {@code start} から宣言元の手前までの型で、{@code .class} にだけある同じ名前の field を探す。javac と同じく、
+         * 上の型の private の field に当たった道はそこで打ち切る。打ち切った後に別の道でも宣言元に着かず、
+         * {@code start} が宣言元の下位型なら、宣言元の field は継承されないので隠される。
          */
         private Lookup findClassOnlyField(
                 TypeElement start, TypeElement declaringType, String fieldName, String hiddenType) {
             Deque<TypeElement> pending = new ArrayDeque<>(List.of(start));
             Set<TypeElement> seen = new HashSet<>();
             Lookup result = Lookup.NONE;
+            boolean cutByPrivate = false;
+            boolean reachedDeclaring = false;
             while (!pending.isEmpty()) {
                 TypeElement type = pending.pop();
+                reachedDeclaring |= type.equals(declaringType);
                 if (!seen.add(type)
                         || types.isSubtype(
                                 types.erasure(declaringType.asType()), types.erasure(type.asType()))) {
@@ -1793,16 +1797,14 @@ final class JavacSourceIndexer {
                         .getOrDefault(elements.getBinaryName(type).toString(), Map.of())
                         .get(fieldName);
                 if (field != null) {
-                    if (!field.isPrivate() || type.equals(start)) {
-                        if (hiddenType == null || !hiddenType.equals(field.genericDescriptor())) {
-                            return Lookup.HIDDEN;
-                        }
-                        result = Lookup.SAME_TYPE;
-                        continue;
-                    }
-                    if (types.isSubtype(types.erasure(type.asType()), types.erasure(declaringType.asType()))) {
+                    if (field.isPrivate() && !type.equals(start)) {
+                        cutByPrivate = true;
+                    } else if (hiddenType == null || !hiddenType.equals(field.genericDescriptor())) {
                         return Lookup.HIDDEN;
+                    } else {
+                        result = Lookup.SAME_TYPE;
                     }
+                    continue;
                 }
                 for (TypeMirror supertype : types.directSupertypes(type.asType())) {
                     if (supertype instanceof DeclaredType dt && dt.asElement() instanceof TypeElement next) {
@@ -1810,7 +1812,11 @@ final class JavacSourceIndexer {
                     }
                 }
             }
-            return result;
+            boolean inheritanceBlocked = result == Lookup.NONE
+                    && cutByPrivate
+                    && !reachedDeclaring
+                    && types.isSubtype(types.erasure(start.asType()), types.erasure(declaringType.asType()));
+            return inheritanceBlocked ? Lookup.HIDDEN : result;
         }
 
         /** 型引数も型変数も持たず raw でもない型の descriptor を返す。それ以外は {@code null}。 */
