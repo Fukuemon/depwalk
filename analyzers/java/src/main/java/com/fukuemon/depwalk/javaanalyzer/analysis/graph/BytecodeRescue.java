@@ -144,13 +144,21 @@ final class BytecodeRescue {
     }
 
     /**
-     * 式が、enum の定数の本体の {@code this.field} (括弧を含む) で、その定数の本体が同じ名前の field を
-     * 宣言しているかを返す。JavaParser はこの式を enum の同じ名前の field として解くため、真の式を
+     * 式が、enum の定数の本体の {@code this.field} (括弧を含む) で、その定数の本体と enum の両方が同じ名前の
+     * field を持つかを返す。enum の側の field は、JavaParser がこの式の型を解けることで判定する。JavaParser はこの式を enum の同じ名前の field として解くため、真の式を
      * 受け手にする呼び出しは、救済も external の分類もできない。
      */
     static boolean isShadowedFieldOfEnumConstantBody(Expression expression) {
         if (!(AttributionSites.unwrapParentheses(expression) instanceof FieldAccessExpr fieldAccess)
                 || !isThisOfEnumConstantBody(fieldAccess.getScope())) {
+            return false;
+        }
+        // constraint: enum に同じ名前の field が無ければ JavaParser はこの式の型を解けず、
+        // 定数の本体の .class の field の型で正しく救済できる。
+        try {
+            fieldAccess.calculateResolvedType();
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
         }
         String fieldName = fieldAccess.getNameAsString();

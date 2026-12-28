@@ -139,6 +139,38 @@ class EnumConstantBodyThisTest {
         assertEquals(Set.of("java:com.example.E$B#m(java.lang.Object)"), run.callees());
     }
 
+    private static final String OWN_FIELD = """
+            package com.example;
+            public enum E {
+                A {
+                    X only = new X();
+                    void run() { %s; }
+                };
+                static class X { void m(String s) {} }
+            }
+            """;
+
+    @Test
+    @DisplayName("enum に同じ名前の field が無い this.field の呼び出しは、定数の本体の field の型へ救済する")
+    void ownFieldCallKeepsRescue(@TempDir Path root) throws Exception {
+        Run without = analyze(root.resolve("a"), OWN_FIELD.formatted("this.only.m(\"x\")"), false);
+        Run rejected = analyze(root.resolve("b"), OWN_FIELD.formatted("this.only.m(Missing.value())"), true);
+
+        for (Run run : List.of(without, rejected)) {
+            assertEquals(Set.of("java:com.example.E$X#m(java.lang.String)"), run.callees(),
+                    () -> run.ran().records().toString());
+        }
+    }
+
+    @Test
+    @DisplayName("enum に同じ名前の field が無くても、this.field::m は未解決の診断にする")
+    void ownFieldReferenceStaysUnresolved(@TempDir Path root) throws Exception {
+        Run run = analyze(root, OWN_FIELD.formatted("java.util.function.Consumer<String> c = this.only::m"), false);
+
+        assertEquals(0, run.referenceEdges(), () -> run.ran().records().toString());
+        assertTrue(run.unresolvedOnLine(5), () -> run.ran().records().toString());
+    }
+
     private record Run(AnalysisTestSupport.Ran ran) {
         Set<String> callees() {
             return ran.byType("callEdge").stream()
