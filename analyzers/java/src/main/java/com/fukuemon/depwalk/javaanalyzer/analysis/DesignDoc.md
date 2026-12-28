@@ -394,8 +394,21 @@ JavaParser の解決に成功したときは、定数の本体の `this` 自身�
 JavaParser が enum の宣言や enum の field の型で解決に成功したときは、その結果がそのまま使われる。  
 解決に失敗した後の分類でも、`this` を付けない `r.m()` や、`var t = this; t.f()` のような `this` の型から決まる受け手には、この制約が残る。
 
-名前付きのクラスの救済では、`project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge を出力する。  
-ただし、JavaParser 内部の `StackOverflowError` を隔離した後の救済に限り、次の条件で救済を見送り未解決の diagnostic として残す。
+名前付きのクラスの救済では、救済先の宣言型、名前、erasure の引数型が一致する宣言がソースにあるかで出力を分ける。
+
+- ソースに宣言があるときは、ソースの宣言の node と通常の edge を出力する。
+  - 対象は method と、ソースに明示した constructor。record の compact constructor を含む。
+  - node には `sourceLocation` があり、`declarationOrigin` は無い。`entryPoint` は通常の宣言と同じ。
+  - edge には `calleeOrigin` が無い。`viaLambda` と `viaMethodReference` は通常の edge と同じ。
+  - method の edge は `dispatch` を持ち、constructor の edge は持たない。
+  - method の呼び出しには、通常の解決と同じ規則で実装の候補の edge を足す。`static` と `super` の呼び出しには足さない。
+- ソースに宣言が無いときは、`project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge を出力する。
+  - 生成された member、暗黙の constructor、enum の `valueOf` などが当たる。
+
+制約として、引数の型を解決できない宣言はソースの宣言の索引に登録できない。  
+そのため、ソースに宣言があっても `project-bytecode` の形で出力する。
+
+JavaParser 内部の `StackOverflowError` を隔離した後の救済に限り、次の条件で救済を見送り未解決の diagnostic として残す。
 
 - method の救済と method reference の救済では、owner とその継承階層（superclass と interface）を確認する。
   - 同じ名前で同じ引数数または可変長引数の別型 overload があるときは救済せず、external の除外にも進まない。
