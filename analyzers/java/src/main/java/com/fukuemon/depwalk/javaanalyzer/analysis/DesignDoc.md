@@ -206,7 +206,9 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - 仮引数の無いメソッドは対象にしない。上の型に同じ形が生成されても override するため、選ぶ先は変わらない。可変長引数のメソッドは仮引数があるので、引数を渡さない呼び出しを含めて対象にする。
       - field の参照は対象にしない。宣言元の field が上の型の field を隠すため。
   - ほかの不採用の条件には広げず、対象外の不採用の呼び出しは後段の JavaParser の解決とバイトコード救済に進む。
-  - 宣言元より上の型の `.class` だけが無い、一部だけビルドしたプロジェクトでは、生成されるメソッドが実際には無くても、正しい線が診断になる。上の型が interface だけの場合や、static メソッドの呼び出しも当たる。例は、interface を実装する record の static な factory メソッド。
+  - 宣言元より上の型の `.class` だけが無い、一部だけビルドしたプロジェクトでは、生成されるメソッドが実際には無くても、正しい線が診断になる。上の型が interface だけの場合や、static メソッドの呼び出しも当たる。
+    - 例は、interface を実装する record の static な factory メソッド。
+    - interface `I` を実装する `record R(int x) implements I` の `r.equals("x")` も、`I` の `.class` が無いと診断になる。`I` に `equals(String)` が生成されると選ぶ先が変わるため。
   - strict モードでは、診断が 1 件でも残ると解析が失敗してグラフを出さないため、失敗する解析が増える。`.class` がそろっていても、ローカルクラスに生成される field が後段を止める対象に当たると診断になり、解析が失敗してグラフを出さない。
 - **制約**: 後段を止める対象に当たらない不採用の呼び出しは、JavaParser の解決とバイトコード救済に進む。
   - 後段の JavaParser かバイトコード救済が解決する呼び出しは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
@@ -285,7 +287,7 @@ ADR: [bytecode の member への救済は、型の根拠がある受け手にだ
 注入の対象と除外は次のとおり。
 
 - 対象は class の宣言と enum の宣言にする。
-  - interface には生成 member が付かず、record は accessor が言語仕様で暗黙に宣言されるため、対象の外にする。
+  - JavaParser の AST への生成 member の注入では、interface に生成 member が付かないとみなして対象の外にする。record も、accessor が言語仕様で暗黙に宣言されるため対象の外にする。
 - 言語仕様が暗黙に宣言する member は注入しない。
   - enum の values と valueOf、javac の暗黙の default constructor と同じ形のものが当たる。
 - class には、bytecode にだけある constructor（@AllArgsConstructor など）も注入する。
