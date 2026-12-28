@@ -13,6 +13,7 @@ import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.ConditionalExpressionTree;
+import com.sun.source.tree.ConstantCaseLabelTree;
 import com.sun.source.tree.ExpressionStatementTree;
 import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
@@ -1772,6 +1773,10 @@ final class JavacSourceIndexer {
                     return true;
                 }
                 ElementKind kind = el.getKind();
+                if (kind == ElementKind.ENUM_CONSTANT && isCaseLabel(current)) {
+                    // case ラベルの定数は switch の対象の型から決まり、同じ名前の field には隠されない。
+                    return false;
+                }
                 if (kind == ElementKind.FIELD || kind == ElementKind.ENUM_CONSTANT) {
                     return el.getEnclosingElement() instanceof TypeElement declaringType
                             && isUntrustedUnqualifiedField(current, declaringType, name);
@@ -1795,6 +1800,11 @@ final class JavacSourceIndexer {
                 }
             }
             return false;
+        }
+
+        private static boolean isCaseLabel(TreePath idPath) {
+            TreePath parent = idPath.getParentPath();
+            return parent != null && parent.getLeaf() instanceof ConstantCaseLabelTree;
         }
 
         private static boolean isDirectMethodInvocationSelect(TreePath idPath) {

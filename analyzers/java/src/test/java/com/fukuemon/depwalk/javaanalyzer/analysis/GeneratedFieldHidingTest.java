@@ -57,7 +57,88 @@ class GeneratedFieldHidingTest {
         assertAll(
                 () -> assertTrue(!hasEdgeTo(ran, OUTER_GO), () -> ran.records().toString()),
                 () -> assertTrue(!hasEdgeTo(ran, "java:a.Lg#self()"), () -> ran.records().toString()),
-                () -> assertEquals(2, phases(ran).size(), () -> ran.records().toString()));
+                () -> assertEquals(
+                        List.of("generated-member-guard", "generated-member-guard"),
+                        phases(ran),
+                        () -> ran.records().toString()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "o -> (log).go(\"x\")",
+        "o -> logs[0].go(\"x\")",
+        "o -> (g == null ? log : log).go(\"x\")",
+        "o -> log.child.go(\"x\")"
+    })
+    @DisplayName("括弧、配列、条件式、field の参照を通る受け手の呼び出しも、診断に残る")
+    void otherReceiverShapesLeaveDiagnostic(String expression, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, expression, "a/T$In.class");
+
+        assertAll(
+                () -> assertTrue(!hasEdgeTo(ran, OUTER_GO), () -> ran.records().toString()),
+                () -> assertEquals(List.of("generated-member-guard"), phases(ran), () -> ran.records().toString()));
+    }
+
+    @Test
+    @DisplayName("enum の case ラベルは field に隠されないので、同じ文の呼び出しは線になる")
+    void enumCaseLabelIsNotSuspected(@TempDir Path temp) throws Exception {
+        Map<String, String> sources = Map.of(
+                "a/Lg.java", "package a; public class Lg { Object go(Object o) { return o; } }",
+                "a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }",
+                "a/T.java", """
+                        package a;
+                        import java.util.function.Function;
+                        public enum T {
+                            A, B;
+                            static class In {
+                                Function<Opt, Object> run(T e, Function<Opt, Object> g, Lg p) {
+                                    switch (e) {
+                                        case A: return g != null ? g : o -> p.go(o.s());
+                                        default: return null;
+                                    }
+                                }
+                            }
+                        }
+                        """);
+        Path classes = temp.resolve("classes");
+        Path workspace = temp.resolve("workspace");
+        AnalysisTestSupport.compileFixture(
+                workspace, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), sources);
+        Files.delete(classes.resolve("a/T$In.class"));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(hasEdgeTo(ran, OUTER_GO), () -> ran.records().toString()),
+                () -> assertTrue(hasEdgeTo(ran, "java:a.Opt#s()"), () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).isEmpty(), () -> ran.records().toString()));
+    }
+
+    @Test
+    @DisplayName("内側のクラスの .class だけが無いとき、外側の外部の型の field を受け手にする呼び出しは診断になる")
+    void externalReceiverWithoutInnerClassFileLeavesDiagnostic(@TempDir Path temp) throws Exception {
+        Path workspace = temp.resolve("workspace");
+        Path classes = temp.resolve("classes");
+        AnalysisTestSupport.compileFixture(
+                workspace, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), Map.of("a/T.java", """
+                        package a;
+                        public class T {
+                            static java.util.logging.Logger log;
+                            static class In {
+                                void run() {
+                                    log.info("x");
+                                }
+                            }
+                        }
+                        """));
+        Files.delete(classes.resolve("a/T$In.class"));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
+
+        assertAll(
+                () -> assertEquals(1, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertEquals(List.of("generated-member-guard"), phases(ran), () -> ran.records().toString()));
     }
 
     @ParameterizedTest
@@ -124,6 +205,7 @@ class GeneratedFieldHidingTest {
                 import java.util.function.Function;
                 public class T {
                     static Lg log;
+                    static Lg[] logs;
                     static class In {
                         /*generated*/
                         Function<%1$s, Object> run(Function<%1$s, Object> g) {
@@ -134,11 +216,11 @@ class GeneratedFieldHidingTest {
                 """.formatted(parameter, expression);
         Map<String, String> sources = new HashMap<>(Map.of(
                 "a/Lg.java", "package a; public class Lg { Object go(Object o) { return o; } "
-                        + "Lg self() { return this; } }",
+                        + "Lg self() { return this; } Lg child; }",
                 "a/Lg2.java", "package a; public class Lg2 { Object go(Object o) { return o; } "
-                        + "Lg2 self() { return this; } }",
+                        + "Lg2 self() { return this; } Lg2 child; }",
                 "a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }",
-                "a/T.java", target.replace("/*generated*/", "Lg2 log;")));
+                "a/T.java", target.replace("/*generated*/", "Lg2 log; Lg2[] logs;")));
         Path classes = temp.resolve("classes");
         AnalysisTestSupport.compileFixture(
                 temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), sources);

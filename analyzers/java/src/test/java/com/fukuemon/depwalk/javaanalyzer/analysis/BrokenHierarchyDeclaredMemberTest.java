@@ -102,6 +102,29 @@ class BrokenHierarchyDeclaredMemberTest {
                 () -> assertTrue(diagnosticLines(ran).contains(7), () -> ran.records().toString()));
     }
 
+    @Test
+    @DisplayName("enum の case ラベルは欠けた継承元に隠されないので、同じ文の呼び出しは線になる")
+    void enumCaseLabelProducesEdges(@TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, """
+                package a;
+                import java.util.function.Function;
+                public class T extends lib.Mid {
+                    enum E { A, B }
+                    Function<Opt, Object> run(E e, Function<Opt, Object> g, R p) {
+                        switch (e) {
+                            case A: return g != null ? g : o -> p.x(o.s());
+                            default: return null;
+                        }
+                    }
+                }
+                """);
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(hasEdgeTo(ran, "java:a.R#x(java.lang.String)"), () -> ran.records().toString()),
+                () -> assertTrue(diagnosticLines(ran).isEmpty(), () -> ran.records().toString()));
+    }
+
     /** {@code lib.Mid} の継承元の {@code lib.Missing} を classpath から消して、{@code a.T} を解析する。 */
     private static AnalysisTestSupport.Ran analyze(Path temp, String target) throws Exception {
         Path lib = temp.resolve("lib");

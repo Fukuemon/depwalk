@@ -276,6 +276,7 @@ public final class JavacCallIndex {
             return path.toAbsolutePath().normalize();
         }
     }
+
     /**
      * 呼び出し先が、解析からは分からない生成されるメンバーになり得る呼び出しかを返す。
      * この呼び出しは、ほかの解決の手段に渡すと誤った呼び出し先になり得る。
@@ -283,5 +284,4 @@ public final class JavacCallIndex {
     public boolean hasUnknownTarget(SiteKey key) {
         return unknownTargetSites.contains(key);
     }
-
 }
