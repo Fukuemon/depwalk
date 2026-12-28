@@ -456,8 +456,8 @@ class QualifiedAnonymousCreationTest {
     }
 
     @Test
-    @DisplayName("must 1 再現 1: 2 段以上の chain の修飾式で先頭メソッドに継承 overload があるとき、誤った型へ前進解決して偽 edge を出さない")
-    void chainForwardAfterStackOverflowDoesNotEmitFalseEdgeFromWrongOverload(
+    @DisplayName("must 1 再現 1: 2 段以上の chain の修飾式で先頭メソッドに継承 overload があるとき、誤った型へ解決して偽 edge を出さない")
+    void chainAfterStackOverflowDoesNotEmitFalseEdgeFromWrongOverload(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String source = """
                 package example;
@@ -497,7 +497,7 @@ class QualifiedAnonymousCreationTest {
 
     @Test
     @DisplayName("must 1 再現 2: 2 段以上の chain で競合 overload の戻り値が外部型でも、後続呼び出しを external-target として黙って除外しない")
-    void chainForwardAfterStackOverflowDoesNotSilentlyExcludeNextWhenRivalReturnsExternalType(
+    void chainAfterStackOverflowDoesNotSilentlyExcludeNextWhenRivalReturnsExternalType(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String source = """
                 package example;
@@ -529,7 +529,7 @@ class QualifiedAnonymousCreationTest {
     }
 
     @Test
-    @DisplayName("must 1 再現 3: GenericChainTypes 経由の前進導出でも継承 overload の競合があれば誤った型へ進まない")
+    @DisplayName("must 1 再現 3: generic の戻り値の連鎖でも継承 overload の競合があれば誤った型へ進まない")
     void genericChainAfterStackOverflowDoesNotEmitFalseEdgeFromWrongOverload(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String source = """
@@ -569,8 +569,8 @@ class QualifiedAnonymousCreationTest {
     }
 
     @Test
-    @DisplayName("must 1 補完: 修飾式内の 2 段 chain に未解決引数があっても競合 overload へ誤って前進解決しない")
-    void chainForwardWithUnresolvedArgumentDoesNotEmitFalseEdge(
+    @DisplayName("must 1 補完: 修飾式内の 2 段 chain に未解決引数があっても競合 overload へ誤って解決しない")
+    void chainWithUnresolvedArgumentDoesNotEmitFalseEdge(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         String missingSource = """
                 package example;

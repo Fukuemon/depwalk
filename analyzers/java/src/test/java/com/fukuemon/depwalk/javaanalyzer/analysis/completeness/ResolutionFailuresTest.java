@@ -39,9 +39,9 @@ class ResolutionFailuresTest {
         error.setStackTrace(new StackTraceElement[] {
             new StackTraceElement("java.util.HashMap", "get", "HashMap.java", 572),
             new StackTraceElement(
-                    "com.fukuemon.depwalk.javaanalyzer.analysis.graph.GenericChainTypes",
-                    "typeOf",
-                    "GenericChainTypes.java",
+                    "com.fukuemon.depwalk.javaanalyzer.analysis.graph.BytecodeRescue",
+                    "methodRescue",
+                    "BytecodeRescue.java",
                     106)
         });
 

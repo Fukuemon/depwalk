@@ -29,9 +29,7 @@ class ExternalChainClassificationTest {
     @DisplayName("chain の起点が scope 外型のとき、解決に失敗した後続の呼び出しも external として除外され、診断は出ない")
     void chainWithExternalRootIsClassifiedExternal() throws Exception {
         // Ext.make() の戻り値は自己境界の generic (<T extends Ext> T) なので、target type のない
-        // chain の途中では JavaParser が解決に失敗する。存在しないメソッド名で失敗を模すと、
-        // classfile での前進の検証が進めず別の分類になるので、classfile に実在するメソッドで
-        // 解決だけが失敗する形にする。
+        // chain の途中では JavaParser が解決に失敗する。失敗する呼び出しは、classfile に実在する method にする。
         Path classes = compile("ext-src", "ext-classes",
                 Map.of("com/example/ext/Ext.java", """
                         package com.example.ext;
@@ -66,7 +64,7 @@ class ExternalChainClassificationTest {
     @Test
     @DisplayName("chain の起点が scope 外型でも、途中の呼び出しを classfile 上で確認できないとき、後続は診断のまま残る")
     void chainWithExternalRootStaysDiagnosticWhenIntermediateLinkNotOnClasspath() throws Exception {
-        // missingLink は Ext の classfile にないので、classfile での前進の検証が進めない。
+        // missingLink は Ext の classfile にないので、戻り値の型が分からない。
         Path classes = compile("ext2-src", "ext2-classes",
                 Map.of("com/example/ext/Ext.java", """
                         package com.example.ext;
@@ -97,8 +95,8 @@ class ExternalChainClassificationTest {
     }
 
     @Test
-    @DisplayName("chain の起点が scope 内型で前進解決の候補を 1 つに確定できないとき、external へ倒さず診断のまま残る")
-    void chainWithInScopeRootStaysDiagnosticWhenForwardResolutionIsAmbiguous() throws Exception {
+    @DisplayName("chain の起点が scope 内型で候補を 1 つに確定できないとき、external へ倒さず診断のまま残る")
+    void chainWithInScopeRootStaysDiagnosticWhenOverloadIsAmbiguous() throws Exception {
         // Holder は scope 内の source の型で、同名・同 arity の make(String) と make(Integer) があるので、
         // bytecode の候補が 1 つに決まらない。
         Path classes = compile("holder-src", "holder-classes",
@@ -245,8 +243,8 @@ class ExternalChainClassificationTest {
     }
 
     @Test
-    @DisplayName("scope 内 chain の各呼び出しを classfile の戻り値型で前進解決し、bytecode にしか無い member への呼び出しを呼び出し関係 (edge) として救済する")
-    void forwardResolvesChainThroughBytecodeReturnTypes() throws Exception {
+    @DisplayName("scope 内 chain の bytecode にしか無い member への呼び出しを呼び出し関係 (edge) として救済する")
+    void resolvesChainThroughBytecodeOnlyMembers() throws Exception {
         // Holder.make() と Dep.text() はどちらも source にない bytecode-only member で、
         // classfile にある make の戻り値型 Dep から text() を救済する。
         Path classes = compile("fwd-src", "fwd-classes",

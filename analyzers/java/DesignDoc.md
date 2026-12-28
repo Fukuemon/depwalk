@@ -54,7 +54,6 @@ Java Analyzer は、[PRD の Success Metrics](../../PRD.md#success-metrics) の�
 - single-project と multi-project を同じ request で扱う Gradle の build model の discovery と、source root の明示の override
 - parse、resolution、生成された member を含む call inventory の完全性の gate
 - framework が起動する暗黙の呼び出しの解決（entry point の分類、イベントの edge、callable invocation）
-- 型伝播救済層（generic signature の前進の導出による receiver の型の復元と、bytecode の救済への接続）
 
 持たないものは次のとおり。
 
@@ -513,8 +512,6 @@ JUnit で、`analyzers/java/` の中で確認する。
   - method reference と lambda の edge の先、`viaCallableInvocation` の標識
   - local 変数を経由する場合と parameter 1 段の追跡の範囲、対象外の形で edge を張らないこと
 - 同じ compilation unit の中での、bytecode にだけある member の AST への注入と、暗黙の宣言を注入しないこと
-- 型伝播救済層の generic の前進の導出
-  - chain link の型引数の伝播、固定表の適用の範囲、`java.lang.Object` での打ち切り
 - **複数の context（依存する project の関係）を要する規則**（cross-module の bytecode の救済など）は、`MultiContextAnalysisTestSupport` で検証する。
   - in-memory の fake の build model から、本番の context の構築（`discoveredContexts`）を通し、`AnalysisRunner` を直接動かす。
   - build model は、Tooling API が構造的に adapt する interface である。

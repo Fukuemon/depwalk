@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 導出の根拠は、AST の宣言型、classes の Signature 属性、JDK のコレクションの API が宣言する
  * generic の意味に限る。
  */
-@DisplayName("型伝播救済層の generic 前進導出")
+@DisplayName("generic の戻り値と JDK の連鎖を含む呼び出し")
 class ChainTypePropagationTest {
 
     @TempDir
@@ -153,7 +153,7 @@ class ChainTypePropagationTest {
                 () -> "invalid downstream call must still surface unresolved diagnostics with javac: "
                         + ran.byType("diagnostic"));
 
-        // javac が使えず型伝播救済層へフォールバックするときも、誤った要素型への edge を作らず診断を残す。
+        // javac が使えず JavaParser の解決と救済へ進むときも、誤った要素型への edge を作らず診断を残す。
         AnalysisTestSupport.Ran fallback = AnalysisTestSupport.runWithJavacIndexBuilder(
                 workspace,
                 metadata,

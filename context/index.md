@@ -22,7 +22,7 @@
 - [Analyzer Protocol / SPI](../core/internal/protocol/DesignDoc.md) — Core と Analyzer の間の JSONL の record、プロセスの契約、失敗の扱い、バージョンと互換性、contract test の観点
 - [Traversal（Caller / Callee の探索）](../core/internal/traversal/DesignDoc.md) — 呼び出しグラフの探索の API、到達集合の定義（minDepth、誘導部分グラフ、cycle 注釈、depthLimit cutoff）、探索順序の扱い、処理の流れ
 - [Java Analyzer](../analyzers/java/DesignDoc.md) — Java/Spring 解析の全体構成と、Analyzer 内部の package 構成、外部ライブラリの隔離、起動の契約、性能の方針
-- [Java Analyzer: 解析エンジン](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md) — 型の解決、bytecode member の補完、Spring DI、完全性の gate、型伝播救済、暗黙の呼び出し
+- [Java Analyzer: 解析エンジン](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md) — 型の解決、bytecode member の補完、Spring DI、完全性の gate、暗黙の呼び出し
 - [Java Analyzer: Source root discovery](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/discovery/DesignDoc.md) — Gradle の build model から source root と classpath を得る方式、互換の範囲、安全の境界
 - [Java Analyzer: Protocol への写像](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/protocol/DesignDoc.md) — Java の構文要素を JSONL の record へ写す規則（methodId、帰属型、dispatch、metadata、code）
 
@@ -37,7 +37,7 @@
 - [Gradle の discovery](../adr/adopt-gradle-tooling-api-discovery.md) — source root を指定しない request では、Gradle Tooling API で build の実効 model から解析 context を discovery する
 - [依存境界](../adr/core-analyzer-dependency-boundaries.md) — Core と Java Analyzer の依存境界を ACL と機械のチェックで固定し、Core はフラットな package 構成のまま保つ
 - [暗黙の呼び出し](../adr/framework-implicit-calls-in-metadata.md) — framework 由来の暗黙の呼び出しを、Protocol の schema を変えずに metadata で表す
-- [型伝播の救済](../adr/type-propagation-receiver-rescue.md) — receiver の型は、型根拠を保つ型伝播の救済層で導く
+- [bytecode の member への救済](../adr/type-propagation-receiver-rescue.md) — bytecode の member への救済は、型の根拠がある受け手にだけ行う
 - [誘導部分グラフ](../adr/traversal-induced-subgraph.md) — Traversal の結果を誘導部分グラフと SCC の判定で定める
 - [Java Analyzer の実装言語](../adr/java-analyzer-in-java.md) — Java Analyzer を Java で実装し、Kotlin を採らない
 - [帰属型](../adr/attribution-by-declaration-site.md) — 呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる

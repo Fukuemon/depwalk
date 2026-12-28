@@ -1,7 +1,7 @@
 ---
 type: feature-design
 title: "Java Analyzer: 解析エンジン"
-description: 型の解決、bytecode member の補完、Spring DI、完全性の gate、型伝播救済、暗黙の呼び出し
+description: 型の解決、bytecode member の補完、Spring DI、完全性の gate、暗黙の呼び出し
 status: stable
 governs:
   - analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/sootup
@@ -208,7 +208,7 @@ solver を経由する合成は、TypeSolver を通らない解決の流れに�
 実環境で最も多い未解決は、「entity 自身のメソッドの中から、自分の class の生成 getter を呼ぶ」形である。  
 そこで、生成 member の宣言そのものを、parse した後の AST へ注入して補う。  
 注入する先は、解析の対象の parse の結果と、solver の内部の parse の結果の両方である。  
-ADR: [receiver の型は、型根拠を保つ型伝播の救済層で導く](../../../../../../../../../../adr/type-propagation-receiver-rescue.md)
+ADR: [bytecode の member への救済は、型の根拠がある受け手にだけ行う](../../../../../../../../../../adr/type-propagation-receiver-rescue.md)
 
 注入の対象と除外は次のとおり。
 
@@ -360,40 +360,44 @@ outcome ledger の分類のロジック、帰属の意味論、emit される ed
 呼び出し先は、まず `analysis/javac` の呼び出し先索引を引く。  
 対象は method call、`new`、`this(...)` と `super(...)`、method reference、constructor reference とする。  
 javac が利用できないとき、位置が一致しないとき、または javac が不採用にしたときは、JavaParser の解決へ進む。  
-JavaParser の解決にも失敗した call site では、次の bytecode の救済と `external-target` の除外の分類を試みてから diagnostic にする。  
+JavaParser の解決にも失敗した call site では、bytecode の救済と `external-target` の除外の分類を試みてから diagnostic にする。  
 outcome ledger の 3 つの終端と帰属の意味論は、method call と同じものを当てる。
 
-匿名クラスと、本体を持つ enum の定数も、workspace のソースの宣言の索引に登録する。  
-そのため、匿名クラスと定数の本体の中の解決できない呼び出しは、scope の外として除外せず、救済か未解決の diagnostic の対象にする。
+匿名クラスと、本体を持つ enum の定数は、workspace のソースの宣言の索引に登録する。  
+そのため、受け手の型が匿名クラスか定数の本体の型になる呼び出し（その本体の中の、受け手を書かない呼び出しや `this` の呼び出しなど）は、解決できなくても scope の外の除外にしない。  
+匿名クラスと定数の本体の member は、bytecode の救済の先にしない。  
+ソースの宣言が 1 つに決まっても edge を出さず、未解決の diagnostic にする。  
+`project-bytecode` の node にもしない。
 
-匿名クラスと enum の定数の本体の member を bytecode の index で救済したときは、名前付きのクラスとは出力を分ける。  
-匿名クラスと定数の本体の member はソースに宣言があるため、`project-bytecode` の node や `calleeOrigin: "project-bytecode-member"` の edge にはしない。  
-救済先がソースの宣言の 1 つに決まるときだけ、`sourceLocation` を持つそのソースの宣言の node への edge にする。  
-edge の `dispatch` は、宣言が static なら `static`、それ以外は `virtual` にする。  
-method reference では edge に `viaMethodReference: true` も付ける。
+制約として、javac の結果を使えないとき、匿名クラスの生成式を直接受け手にした呼び出しと `var` の変数に入れてから呼ぶ形では、受け手の型が匿名クラスではなく生成式に書いた親の型になる。  
+生成式を直接受け手にした呼び出しの例は `new Object() { void go() {} }.go()` である。  
+親の型が scope の外なら `external-target` の除外になり、diagnostic が残らず、strict モードでも成功する。  
+親の型が scope の中なら、未解決の diagnostic になる。
 
-救済しない条件は次のとおり。
+enum の定数の本体に型の違う同名の method や field の宣言がある呼び出しと method reference は、javac を使えるときは javac が選ぶ宣言に結び付く。  
+javac の結果を使わない呼び出しでは、JavaParser の解決と、失敗したときの救済および除外の分類を使う。
 
-- 同じ名前で引数の数が同じか可変長引数を持つ、型の違う method が、匿名クラスや定数の本体か、enum 自身と supertype を含む継承元にあるときは、救済しない。
-  - 呼び出し先が 1 つに決まらないため、未解決の diagnostic として数える。
-  - JavaParser の解決が失敗した後に method の戻り値から後続の呼び出しの receiver の型を復元するときも、この一意性の判定を適用する。決まらないときは型の復元と external の判定を止め、未解決の diagnostic として残す。
-- 継承元の解決に失敗したとき（isolable な解決の失敗、または継承元の型宣言を取得できないとき）も救済しない。
-  - 未知の RuntimeException と LinkageError は競合として扱わず伝播させる。
+JavaParser の解決が失敗したとき、enum の定数の本体に直接ある次の呼び出しと参照は未解決の diagnostic にする。  
+括弧で囲んだ `this` と `this.r` も対象に含め、定数の本体の中の匿名クラスやローカルクラスの `this` は対象外にする。
 
-enum の定数の本体に型の違う同名の宣言がある `this.f()` と `f()` は、javac を使えるときは javac が選ぶ宣言に結び付く。  
-javac の結果を使わない呼び出しでは、JavaParser の解決と救済を使う。  
-このとき、enum の定数の本体にある修飾のない `this`（括弧で囲んだ式を含む）は、JavaParser の解決が失敗した後の救済と型の復元に限り、囲む enum ではなく定数の匿名クラスとして扱う。  
-`this` の呼び出し、`this::method`、`this.field` を対象にし、`E.this` と入れ子の匿名クラスやローカルクラスの `this` は対象外にする。  
+- 修飾のない `this` を受け手にする method の呼び出し（`this.f()`）と method reference（`this::f`）は、救済せず未解決の diagnostic にする。
+  - JavaParser はこの `this` を enum 自身の型にするため、救済すると定数の本体の method への呼び出しや参照が enum の同じ名前の method に向く。
+- 定数の本体と enum の両方に同じ名前の field があるときの `this.r.m()` と `this.r::m` は、救済も `external-target` の除外もせず、未解決の diagnostic にする。
+  - JavaParser はこの `this.r` を enum の field の型にするため、そのまま分類すると enum の field の型への線になるか、external として除外される。
+  - 定数の本体にだけ field がある `this.r.m()` は、定数の本体の bytecode の field の型で補って救済でき、一意な member への線が出る。
+
 JavaParser の解決に成功したときは、定数の本体の `this` 自身を receiver とする `this.f()` と `this::f`、および暗黙の `this` で呼ぶ `f()` に限り、囲む enum を receiver の型にする。  
-このとき JavaParser の結果をそのまま使う。`this.field.f()` は field の型を使い、継承階層の外からの static import は宣言型を使う。  
-定数の本体が enum と同じ名前の method か field を引数の型や field の型を変えて宣言していると、`this` の有無にかかわらず enum の側に結び付くことがある。  
-この制約は、javac の結果を使わない呼び出しにだけ残る。
+このとき JavaParser の結果をそのまま使う。  
+`this.field.f()` は field の型を使い、継承階層の外からの static import は宣言型を使う。
 
-名前付きのクラスの救済は、出力の形（`project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge）を変えない。  
-ただし、JavaParser 内部の `StackOverflowError` を隔離した後の救済に限り、次の条件で救済を見送り未解決の diagnostic として残す。  
-chain の途中の link で `StackOverflowError` が起きた場合も同じである。
+制約として、javac の結果を使わない呼び出しでは、定数の本体が enum と同じ名前の method か field を型を変えて宣言していても、enum の側に結び付くことがある。  
+JavaParser が enum の宣言や enum の field の型で解決に成功したときは、その結果がそのまま使われる。  
+解決に失敗した後の分類でも、`this` を付けない `r.m()` や、`var t = this; t.f()` のような `this` の型から決まる受け手には、この制約が残る。
 
-- メソッドの救済、chain の前進解決、総称型の前進導出では、owner とその継承階層（superclass と interface）を確認する。
+名前付きのクラスの救済では、`project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge を出力する。  
+ただし、JavaParser 内部の `StackOverflowError` を隔離した後の救済に限り、次の条件で救済を見送り未解決の diagnostic として残す。
+
+- method の救済と method reference の救済では、owner とその継承階層（superclass と interface）を確認する。
   - 同じ名前で同じ引数数または可変長引数の別型 overload があるときは救済せず、external の除外にも進まない。
   - `java.lang.Object` 以外の継承先を classpath から引けないときも同様である。
 - constructor の救済では、classfile に隠れた引数を持ちうる型は失敗の種類を問わず救済せず未解決の diagnostic として残す。
@@ -404,108 +408,25 @@ chain の途中の link で `StackOverflowError` が起きた場合も同じで�
 
 ### 呼び出し元の型が分からないとき
 
-receiver の型を取れない call は、次の順で分類を試みてから diagnostic にする。  
+javac の結果を使えず、JavaParser の解決にも失敗した呼び出しは、次の順で分類する。  
 どれも classfile と確定した AST だけを根拠にし、推測による型付けは行わない。
 
-1. **chain の前進の解決**: receiver の chain の各 link を、project の bytecode の候補の戻り値の型（descriptor と generic Signature から来る）で前進して解決する。
-   - owner の型を復元できたら、ふつうの救済と external の分類を当てる。
-   - 候補が一意でない link、primitive や配列の戻り値、project の外の classfile の link では前進しない。
-   - 暗黙の this の link は、囲む型で補う。
-   - 型の分からない単純名は、確定した AST の initializer か、囲む型の bytecode の field の型で補う。
-   - initializer は、使う位置から外へスコープを辿り、最初に見える local の宣言から採る。兄弟の block の宣言と、使う位置より後ろの宣言は採らない。辿るのは、囲む member の境界までである。
-   - field の型で補うのは、囲む member の中に、同じ名前の local の宣言（parameter とパターン変数を含む）が位置によらず 1 つもない場合に限る。上の「見える」宣言の判定とは別の、より広い判定である。
-   - 宣言を探す規則は、parameter とパターン変数を宣言として返さない。これらが field を shadowing しているときに、field の型で誤って判定する（false exclusion）のを避けるためである。
-2. **起点をさかのぼる external の判定**: 前進して解決できない場合、chain、変数の initializer、`this.field` をさかのぼって、最初に静的な型が取れる起点を探す。
-   - その型が scope の外（ソースの宣言の索引にない）なら、`external-target` の除外へ分類する。
-   - 起点が scope の中の型か暗黙の this の場合と、起点の型も取れない場合は、保守的に diagnostic に残す。
-   - 単純名の起点の field の型での補完には、規則 1 と同じ、同じ名前の local の宣言のチェックを当てる。
-3. **lambda parameter の規則**: receiver が lambda parameter の場合、lambda が代入される変数の宣言の型が scope の外なら、`external-target` へ分類する。
-   - 宣言の型は、functional interface の型そのものである。
-   - lambda を直接 method の引数に渡す形（unqualified な static import を経由するものを含む）は、external の判定の根拠にしない。
-   - 受け手の method の receiver の型や static import の元の class は、lambda parameter が実際に instantiate される型とは独立した情報だからである。
-   - external な受け手でも scope の中の型の parameter を取りうるため、diagnostic に残す。
+1. 受け手の型が取れれば、その型を owner にして、project の bytecode の一意な member へ救済する。
+   - 受け手の型は、静的な型か、暗黙の this では囲む型である。
+   - method の呼び出しで静的な型が取れないときは、単純名か `this.field` の受け手を、囲む型の bytecode の field の型で補う。method reference では補わない。
+   - 同じ名前の local の宣言（parameter とパターン変数を含む）が囲む member にある単純名は、field の型で補わない。
+2. 救済できず、受け手の型がソースの宣言の索引にないときは、`external-target` の除外にする。
+   - method reference では参照先の型、`super(...)` と `this(...)` では owner の型を使う。
+3. どれにも当たらなければ、未解決の diagnostic にする。
 
-SAM の arity を推論できない method reference は、救済せず diagnostic に残す。  
+呼び出しの連鎖の型を前にたどって復元すること、起点をさかのぼる external の判定、lambda の parameter の external の判定は行わない。  
+型を推測する規則の層は持たず、連鎖の型は javac の索引と JavaParser の解決で決める。
+
+method reference の候補は、SAM の引数の数で選ぶ。  
+引数の数は、関数型インタフェースの型の宣言から求める。  
+SAM の引数の数を推論できない method reference は、救済せず diagnostic に残す。  
 候補の列挙は owner の classfile が宣言する member に限られ、継承した overload を検証できない。  
 そのため、宣言の上で名前が一意であることを、参照先が一意である根拠にできない。
-
-### 型伝播救済層
-
-型伝播救済層は、「呼び出し元の型が分からないとき」の分類の規則を広げ、solver が失敗したときに receiver の式の型を段階的に導いて、bytecode の救済へつなぐ。  
-導く手段は次の 3 つで、どれも classfile と確定した AST を根拠にし、推測による型付けは行わない。  
-ADR: [receiver の型は、型根拠を保つ型伝播の救済層で導く](../../../../../../../../../../adr/type-propagation-receiver-rescue.md)
-
-1. **local 変数の宣言と初期化子**: receiver が local 変数（var の宣言を含む）のとき、宣言の型か初期化子の式の解決した型から、receiver の型を導く。
-   - 宣言は、規則 1 の initializer と同じく、使う位置から外へスコープを辿って最初に見えるものを採る。
-2. **chain link の generic signature**: 規則 1（chain の前進の解決）の適用を広げる。
-   - bytecode の generic Signature が型引数を持つ場合は、型引数を伝播して要素の型を復元する。
-   - JDK のコレクション、Stream、Optional、Map の link は、classfile の Signature と等価な「宣言済みの generic の意味論の固定表」で伝播する。
-3. **lambda parameter の functional interface の型引数**: lambda parameter の型を、lambda が渡された先の receiver の要素の型（手段 2 で復元した型引数）から導く。
-
-手段 2 の固定表の適用の範囲は次のとおり。
-
-- `Collectors.toMap` と 1 引数の `groupingBy` の結果の Map と、bound method reference の適用を含む。
-- Map の意味論は、明示して列挙した JDK の Map の型に限って当てる。
-  - 名前のパターンでは判定しない。
-    - 列挙にない型は導かないだけで、誤って導くことはない。
-- downstream collector の付いた `groupingBy` の値の型は導かない。
-  - 値の型が downstream に依存し、固定表では確定できないためである。
-- project の bytecode にない型への unbound method reference は導かない。
-- `java.lang.Object` は owner の根拠にしない。
-  - 型変数、raw、欠落の erasure と見分けが付かないため、既存の前進の解決と同じ規則で打ち切る。
-- **変位を持つ型引数（`?`、`? extends X`、`? super X`）は、generic をあきらめて erasure へ落とす。**
-  - chain の型の導出でも、要素の型の根拠にしない。
-  - 境界の型だけを見ると変位が消え、`List<? super Foo>` を `List<Foo>` として扱ってしまう。
-  - この差は overload の選択を変えるため、誤った edge になる。
-
-JavaParser が「型引数を Object へ落とした部分的な成功」の解決の結果を返す chain では、解決の結果を捨てずに手段 2 の導出とマージし、劣化した型引数だけを補う。  
-解決済みの erasure と導出の erasure が食い違う場合は、解決の結果を正とする。
-
-SAM の arity も、functional interface の bytecode から導く（例: `java.util.function.Function#apply` は arity 1）。  
-これで、arity の推論の失敗による救済のスキップは減る。  
-ただし、宣言の上で名前が一意であることを根拠にした救済はしない。
-
-型伝播救済層は、「呼び出し元の型が分からないとき」の規則と同じ分類の段階に組み込む。
-
-- 手段 2（chain link の generic signature）は、規則 1（chain の前進の解決）の適用の拡大である。
-- 手段 3（lambda parameter の型引数）は、規則 3（lambda parameter の規則）の前段の型の導出である。
-
-solver が解決できない method の呼び出しは、次の順で救済と分類を試みる。
-
-1. receiver の型が取れれば、その型を owner にして project の bytecode の一意な member へ救済する。
-   - receiver の型は、receiver の静的な型か、暗黙の this では囲む型である。
-   - 静的な型が取れないときは、囲む型の bytecode の field の型で補う。
-2. 救済できず、receiver の型がソースの宣言の索引にない場合は、`external-target` の除外へ分類する。
-3. receiver の型が取れない場合は、規則 1（chain の前進の解決）で owner の型を導く。
-4. 規則 1 で導けない場合は、手段 1〜3 を 1 回の generic の前進の導出でまとめて行い、owner の型を導く。
-5. 導いた owner の型がソースの宣言の索引になければ `external-target` へ分類し、あればその型で bytecode の救済を試みる。
-6. まだ分類できず、receiver の型が取れていない場合は、規則 2 か規則 3 で `external-target` に当たるかを判定する。
-7. どれにも当たらなければ、diagnostic に残す。
-
-手段 1〜3 は別々の段にならず、規則 1 の後の 1 つの段で動く。  
-次の図は、この順と、各段から救済、除外、diagnostic へ分かれる先を示す。
-
-```mermaid
-flowchart TD
-    Fail["receiver 型が解決できない call"] --> Owner{"receiver 型が取れる?<br/>(静的型 / 囲む型 / bytecode の field 型)"}
-    Owner -- "取れる" --> Direct["receiver 型を owner に bytecode 救済"]
-    Direct -- "救済できない" --> OwnerScope{"receiver 型は scope 内?"}
-    OwnerScope -- "scope 外" --> Ext["external-target 除外"]
-    OwnerScope -- "scope 内" --> D["diagnostic に残す"]
-    Owner -- "取れない" --> R1["規則 1: chain の前進解決"]
-    R1 -- "導出できない" --> M123["手段 1〜3: generic の前進導出<br/>(local 変数 / generic 型引数 / lambda parameter)"]
-    R1 -- "型を導出できた" --> Forward{"導いた owner は scope 内?"}
-    M123 -- "型を導出できた" --> Forward
-    Forward -- "scope 外" --> Ext
-    Forward -- "scope 内" --> ForwardRescue["導いた owner で bytecode 救済"]
-    ForwardRescue -- "救済できない" --> R23
-    M123 -- "導出できない" --> R23["規則 2 / 規則 3: 起点遡及と lambda parameter の external 判定"]
-    R23 -- "起点か宣言型が scope 外" --> Ext
-    R23 -- "external と判定できない" --> D
-
-    Direct -- "救済できた" --> Rescue["bytecode 救済の edge"]
-    ForwardRescue -- "救済できた" --> Rescue
-```
 
 ### framework 由来の暗黙の呼び出しの解決
 
@@ -575,7 +496,8 @@ lambda の本体は独立した node にしない。
 
 静的に追う範囲は、次の 2 つに限る。
 
-- 使う位置から見える local 変数を経由するもの。宣言は、「呼び出し元の型が分からないとき」の規則 1 と同じく探す。
+- 使う位置から見える local 変数を経由するもの。
+  - 宣言は、使う位置から外へスコープを辿り、囲む member の境界までで最初に見えるものを採る。兄弟の block の宣言と、使う位置より後ろの宣言は採らない。
   - lambda か method reference を直接 initializer に持ち、再代入がない場合だけにする。
   - 再代入は、宣言のスコープの中で、宣言より後ろにある同じ名前への代入で判定する。
 - workspace のメソッドの functional interface の parameter への、引数渡し 1 段
