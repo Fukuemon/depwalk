@@ -1519,8 +1519,9 @@ final class JavacSourceIndexer {
         }
 
         /**
-         * 型名で呼ぶ形は書かれた型名の型を、{@code import static} は宣言元のメンバーを取り込める import の型を
-         * 全て返す。どちらでもない形は空にする。
+         * 型名で呼ぶ形は書かれた型名の型を、{@code import static} は宣言元のメンバーを取り込める import の型を返す。
+         * 名前を指定した import が当てはまるときはその型だけを、無いときは {@code *} の import の型を返す。
+         * どちらでもない形は空にする。
          */
         private List<TypeElement> writtenTypesOfStaticCall(
                 TreePath site, ExecutableElement method, TypeElement declaringType) {
@@ -1531,13 +1532,10 @@ final class JavacSourceIndexer {
                 if (invocation.getMethodSelect() instanceof MemberSelectTree select) {
                     qualifier = new TreePath(new TreePath(site, select), select.getExpression());
                 } else if (!isMemberOfEnclosingType(site, declaringType) && !hasEnclosingWithoutAnyClassFile(site)) {
-                    return staticImportedTypes(method.getSimpleName().toString()).stream()
-                            .filter(type -> type.equals(declaringType)
-                                    || declaringType.getKind() != ElementKind.INTERFACE
-                                            && types.isSubtype(
-                                                    types.erasure(type.asType()),
-                                                    types.erasure(declaringType.asType())))
-                            .toList();
+                    String name = method.getSimpleName().toString();
+                    List<TypeElement> named = typesInheritingStatic(staticImportTypes(name), declaringType);
+                    // 名前を指定した import は、* で取り込む同じ名前のメソッドを隠す。
+                    return named.isEmpty() ? typesInheritingStatic(staticImportTypes("*"), declaringType) : named;
                 }
             }
             return qualifier != null
@@ -1545,6 +1543,16 @@ final class JavacSourceIndexer {
                             && trees.getElement(qualifier) instanceof TypeElement type
                     ? List.of(type)
                     : List.of();
+        }
+
+        /** 宣言元と、宣言元の static メソッドを継承する型だけを残す。 */
+        private List<TypeElement> typesInheritingStatic(List<TypeElement> candidates, TypeElement declaringType) {
+            return candidates.stream()
+                    .filter(type -> type.equals(declaringType)
+                            || declaringType.getKind() != ElementKind.INTERFACE
+                                    && types.isSubtype(
+                                            types.erasure(type.asType()), types.erasure(declaringType.asType())))
+                    .toList();
         }
 
         /** 囲んでいるクラスのどれかが、宣言元の static メソッドをメンバーに持つかを判定する。 */
@@ -1654,12 +1662,18 @@ final class JavacSourceIndexer {
 
         /** 名前を指定した static import と {@code *} の static import が指す型。 */
         private List<TypeElement> staticImportedTypes(String memberName) {
+            List<TypeElement> result = new ArrayList<>(staticImportTypes(memberName));
+            result.addAll(staticImportTypes("*"));
+            return result;
+        }
+
+        /** 識別子が {@code identifier}（メンバー名か {@code *}）の static import が指す型。 */
+        private List<TypeElement> staticImportTypes(String identifier) {
             List<TypeElement> result = new ArrayList<>();
             for (ImportTree imported : cu.getImports()) {
                 if (imported.isStatic()
                         && imported.getQualifiedIdentifier() instanceof MemberSelectTree select
-                        && (select.getIdentifier().contentEquals(memberName)
-                                || select.getIdentifier().contentEquals("*"))) {
+                        && select.getIdentifier().contentEquals(identifier)) {
                     TypeElement type = elements.getTypeElement(select.getExpression().toString());
                     if (type != null) {
                         result.add(type);

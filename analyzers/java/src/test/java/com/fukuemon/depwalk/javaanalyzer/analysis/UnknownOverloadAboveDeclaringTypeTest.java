@@ -159,6 +159,29 @@ class UnknownOverloadAboveDeclaringTypeTest {
     }
 
     @Test
+    @DisplayName("名前を指定した import static が当てはまるときは、* の import の型を調べない")
+    void namedStaticImportHidesOnDemandImport(@TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, "o -> mid(\"x\")", List.of("a/M.class", "a/J.class"),
+                "import static a.A.mid; import static a.D.*;");
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(hasEdgeTo(ran, "java:a.A#mid(java.lang.Object)"), () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).isEmpty(), () -> ran.records().toString()));
+    }
+
+    @Test
+    @DisplayName("名前を指定した import static が子の型を指すときは、その型を調べる")
+    void namedStaticImportOfSubclassIsStillSuspected(@TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, "o -> mid(\"x\")", List.of("a/M.class", "a/J.class"),
+                "import static a.D.mid; import static a.A.*;");
+
+        assertAll(
+                () -> assertTrue(!hasEdgeTo(ran, "java:a.A#mid(java.lang.Object)"), () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).contains(GUARD), () -> ran.records().toString()));
+    }
+
+    @Test
     @DisplayName("文が先に不採用になっていても、疑わしい呼び出しは後段に渡さない")
     void outerCallInRejectedStatementIsAlsoStopped(@TempDir Path temp) throws Exception {
         AnalysisTestSupport.Ran ran =
@@ -256,6 +279,19 @@ class UnknownOverloadAboveDeclaringTypeTest {
     private static AnalysisTestSupport.Ran analyze(
             Path temp, String expression, List<String> deleted, List<String> moved, String generated)
             throws Exception {
+        return analyze(temp, expression, deleted, moved, generated,
+                "import static a.A.smake; import static a.A.st; import static a.D.mid;");
+    }
+
+    private static AnalysisTestSupport.Ran analyze(
+            Path temp, String expression, List<String> deleted, String staticImports) throws Exception {
+        return analyze(temp, expression, deleted, List.of(),
+                "public Object w(String o) { return o; } public Object v() { return null; }", staticImports);
+    }
+
+    private static AnalysisTestSupport.Ran analyze(
+            Path temp, String expression, List<String> deleted, List<String> moved, String generated,
+            String staticImports) throws Exception {
         String parameter = expression.contains("::") ? "String" : "Opt";
         String parent = "package a; public class B extends C { /*generated*/ }";
         Map<String, String> sources = new HashMap<>(Map.of(
@@ -272,9 +308,7 @@ class UnknownOverloadAboveDeclaringTypeTest {
                 "a/T.java", """
                         package a;
                         import java.util.function.Function;
-                        import static a.A.smake;
-                        import static a.A.st;
-                        import static a.D.mid;
+                        %3$s
                         public class T {
                             static Object apply(Function<Object, Object> f) {
                                 return f;
@@ -283,7 +317,7 @@ class UnknownOverloadAboveDeclaringTypeTest {
                                 return g != null ? g : %2$s;
                             }
                         }
-                        """.formatted(parameter, expression)));
+                        """.formatted(parameter, expression, staticImports)));
         sources.put("a/B.java", parent.replace("/*generated*/", generated));
         sources.put("a/S.java", "package a; public class S { public static Object st(Object o) { return o; } }");
         sources.put("a/M.java", "package a; public class M extends A { public static Object mid(String o) { return o; } }");
