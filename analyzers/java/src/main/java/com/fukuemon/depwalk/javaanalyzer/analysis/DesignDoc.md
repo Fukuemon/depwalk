@@ -181,8 +181,9 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - 内側のクラス自身の `.class` は、プロジェクトの出力で判定する。継承したメンバー、無修飾の呼び出し、constructor の規則もプロジェクトの出力で判定する。
     - 宣言元より上の superclass と interface のどれかに `.class` が無いメソッドの呼び出しと method reference は採用せず、文の全体で javac の結果を使わない。
       - 宣言元の型自身に `.class` が無いとき、仮引数の無いメソッド、field の参照は対象にしない。匿名クラスは外側の名前のある型で判定し、可変長引数のメソッドは引数を渡さない呼び出しを含めて対象にする。
-      - 宣言元の superclass がすべて `.class` を持つときは、型名で呼ぶ static の呼び出しと型名の static の method reference を対象にしない。囲むクラスとその supertype のすべてに `.class` がある `import static` の呼び出しも対象にしない。
-      - 上の型の `.class` が依存の jar にあるときは、`.class` があるとみなす。
+      - 書かれた型名の型とその superclass のすべてに `.class` があるときは、型名で呼ぶ static の呼び出しと型名の static の method reference を対象にしない。
+      - `import static` の呼び出しも、対象にする import の型とその superclass のすべて、および囲むクラスとその supertype のすべてに `.class` があるときは対象にしない。対象にする import の型は、同じ名前を取り込める import（`*` の import を含む）の型のうち宣言元かその子の型のすべてで、当てはまる型が無いときは対象にする。
+      - 上の型や、書かれた型名の型とその superclass の `.class` が依存の jar にあるときは、`.class` があると数える。
     - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
     - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
     - field を使う式が当たったときは、呼び出しと同じく、文の全体を不採用にする。
@@ -218,16 +219,17 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - 宣言元の型自身に `.class` が無いときは対象にしない。匿名クラスは、外側の名前のある型で判定する。コンパイルしていないプロジェクトで、引数のある呼び出しがすべて解決できなくなるため。
       - 仮引数の無いメソッドは対象にしない。上の型に同じ形が生成されても override するため、選ぶ先は変わらない。可変長引数のメソッドは仮引数があるので、引数を渡さない呼び出しを含めて対象にする。
       - field の参照は対象にしない。宣言元の field が上の型の field を隠すため。
-      - 宣言元の superclass がすべてプロジェクトの出力か依存の jar に `.class` を持つときは、次の static の呼び出しと method reference を対象にしない。interface の static メソッドは継承されないため、呼び出し先が変わらない。
-        - 型名で呼ぶ static の呼び出し（`A.of("x")`、`E.valueOf("ONE")`）と型名の static の method reference（`A::of`）
-        - `import static` した呼び出し。
-          - ただし、囲むクラス（匿名クラスとローカルクラスを含む外側の全てのクラス）とその supertype のどれかに `.class` が無いときは対象にする。同じ名前のメソッドがそのメンバーに生成されると、`import static` より先に選ばれるため。
-      - 次の static の呼び出しは、対象にする。
-        - 宣言元の superclass のどれかに `.class` が無い場合（依存の jar にある場合を除く）。superclass の static メソッドは継承されるため。
+      - 書かれた型名の型（`import static` では import に書いた型）とその superclass のすべてに `.class` があるときは、次の static の呼び出しと method reference を対象にしない。依存の jar にあるときはあると数え、interface の static メソッドは継承されないため、上の interface の `.class` だけが欠けるときは線が出る。
+        - 型名で呼ぶ static の呼び出し（`D.of("x")` の `D`、`E.valueOf("ONE")` の `E`）と型名の static の method reference（`D::of` の `D`）
+        - `import static` した呼び出し。同じ名前を取り込める import の型（`*` の import を含む）のうち、宣言元かその子の型のすべてを調べ、当てはまる型が無いときは対象にする。
+          - 囲むクラス（匿名クラスとローカルクラスを含む外側の全てのクラス）とその supertype のどれかに `.class` が無いときも対象にする。同じ名前のメソッドがそのメンバーに生成されると、`import static` より先に選ばれるため。
+      - 次の static の呼び出しと method reference は、対象にする。
+        - 書かれた型名の型（`import static` では、同じ名前を取り込める import の型のうち宣言元かその子の型）かその superclass のどれかに `.class` が無い場合（依存の jar にある場合を除く）。superclass や、書かれた型から宣言元までの間のクラスに static のメソッドが生成されると、そちらが選ばれ、呼び出し先が変わるため。
+          - 例は、`class A implements I` が `of(Object)` を持ち、`class M extends A` に `of(String)` が生成され、`class D extends M` で `D.of("x")` を呼ぶ形。`M` と `I` の `.class` が欠けると診断になり、`I` だけが欠けるときは線が出る。
         - 式を通す `x.of("x")` と、クラスの中からの無修飾の `of("x")`
   - ほかの不採用の条件には広げず、対象外の不採用の呼び出しは後段の JavaParser の解決とバイトコード救済に進む。
   - 宣言元より上の型の `.class` だけが無い、一部だけビルドしたプロジェクトでは、生成されるメソッドが実際には無くても、正しい線が診断になる。
-    - 上の型が interface だけの場合は、instance メソッドの呼び出しと、式を通すか無修飾の static の呼び出しが当たる。上の superclass に `.class` が無い場合は、static メソッドの呼び出しも当たる。
+    - 上の型が interface だけの場合は、instance メソッドの呼び出しと、式を通すか無修飾の static の呼び出しが当たる。書かれた型名の型（`import static` では import に書いた型）かその superclass に `.class` が無い場合は、static メソッドの呼び出しと method reference も当たる。
     - interface `I` を実装する `record R(int x) implements I` の `r.equals("x")` は、`I` の `.class` が無いと診断になる。`I` に `equals(String)` が生成されると選ぶ先が変わるため。
   - strict モードでは、診断が 1 件でも残ると解析が失敗してグラフを出さないため、失敗する解析が増える。`.class` がそろっていても、ローカルクラスに生成される field が後段を止める対象に当たると診断になり、解析が失敗してグラフを出さない。
 - **制約**: 後段を止める対象に当たらない不採用の呼び出しは、JavaParser の解決とバイトコード救済に進む。
@@ -258,6 +260,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - `import static` した field は、生成される field に隠され得るかの規則でも、ローカルクラスの `.class` にだけある field の対象でも対象外で、誤った線が残る。
       - 例は、`import static a.Const.log;` した `log` を内側のクラスかローカルクラスで `log.go("x")` と使い、そのクラスに生成される `log` がある形。
     - `import static a.A.of;` した `of("x")` を、`S` を継承するクラス `U` で呼び、`S` に static の `of` が生成される形では、`S` の `.class` だけが欠けると、`A.of` への誤った線が出る。
+    - 書かれた型から宣言元までの途中のクラスの `.class` だけが欠け、宣言元より上の型の `.class` がそろう形では、生成されるメソッドがあっても宣言元のメソッドへの誤った線が出る。
+      - 例は、`class A implements I` が `of(Object)` を持ち、`class M extends A` に `of(String)` が生成され、`class D extends M` で `D.of("x")` を呼ぶ形。`M` の `.class` だけが欠けると、`D.of("x")` は `A.of` への線になる。
     - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。

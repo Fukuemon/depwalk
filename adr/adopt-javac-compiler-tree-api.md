@@ -98,12 +98,13 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
       - 宣言元の型自身に `.class` が無いとき。匿名クラスは、外側の名前のある型で判定する。コンパイルしていないプロジェクトで、引数のある呼び出しがすべて解決できなくなるため。
       - 仮引数の無いメソッド。上の型に同じ形が生成されても override するため、選ぶ先は変わらない。可変長引数のメソッドは仮引数があるので、引数を渡さない呼び出しを含めて対象にする。
       - field の参照。宣言元の field が上の型の field を隠すため。
-      - 宣言元の superclass がすべてプロジェクトの出力か依存の jar に `.class` を持つときの、次の static の呼び出しと method reference。interface の static メソッドは継承されないため、呼び出し先が変わらない。
-        - 型名で呼ぶ static の呼び出し（`A.of("x")`、`E.valueOf("ONE")`）と型名の static の method reference（`A::of`）
-        - `import static` した呼び出し。
-          - ただし、囲むクラス（匿名クラスとローカルクラスを含む外側の全てのクラス）とその supertype のどれかに `.class` が無いときは対象にする。同じ名前のメソッドがそのメンバーに生成されると、`import static` より先に選ばれるため。
-    - 次の static の呼び出しは、対象にする。
-      - 宣言元の superclass のどれかに `.class` が無い場合（依存の jar にある場合を除く）。superclass の static メソッドは継承されるため。
+      - 書かれた型名の型（`import static` では import に書いた型）とその superclass のすべてに `.class` があるときの、次の static の呼び出しと method reference。依存の jar にあるときはあると数え、interface の static メソッドは継承されないため、上の interface の `.class` だけが欠けるときは線が出る。
+        - 型名で呼ぶ static の呼び出し（`D.of("x")` の `D`、`E.valueOf("ONE")` の `E`）と型名の static の method reference（`D::of` の `D`）
+        - `import static` した呼び出し。同じ名前を取り込める import の型（`*` の import を含む）のうち、宣言元かその子の型のすべてを調べ、当てはまる型が無いときは対象にする。
+          - 囲むクラス（匿名クラスとローカルクラスを含む外側の全てのクラス）とその supertype のどれかに `.class` が無いときも対象にする。同じ名前のメソッドがそのメンバーに生成されると、`import static` より先に選ばれるため。
+    - 次の static の呼び出しと method reference は、対象にする。
+      - 書かれた型名の型（`import static` では、同じ名前を取り込める import の型のうち宣言元かその子の型）かその superclass のどれかに `.class` が無い場合（依存の jar にある場合を除く）。superclass や、書かれた型から宣言元までの間のクラスに static のメソッドが生成されると、そちらが選ばれ、呼び出し先が変わるため。
+        - 例は、`class A implements I` が `of(Object)` を持ち、`class M extends A` に `of(String)` が生成され、`class D extends M` で `D.of("x")` を呼ぶ形。`M` と `I` の `.class` が欠けると診断になり、`I` だけが欠けるときは線が出る。
       - 式を通す `x.of("x")` と、クラスの中からの無修飾の `of("x")`
   - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
   - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
@@ -153,7 +154,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - 後段を止めて診断に残す呼び出しは、strict モードでは診断が 1 件でも残ると解析が失敗してグラフを出さないため、失敗する解析が増える。
   - `.class` がそろっていても、ローカルクラスに生成される field が後段を止める対象に当たると診断になり、strict モードでは解析が失敗してグラフを出さない。
   - 宣言元より上の型の `.class` だけが無い、一部だけビルドしたプロジェクトでは、生成されるメソッドが実際には無くても、正しい線が診断になる。strict モードでは解析が失敗してグラフを出さないため、失敗する解析が増える。
-    - 上の型が interface だけの場合は、instance メソッドの呼び出しと、式を通すか無修飾の static の呼び出しが当たる。上の superclass に `.class` が無い場合は、static メソッドの呼び出しも当たる。
+    - 上の型が interface だけの場合は、instance メソッドの呼び出しと、式を通すか無修飾の static の呼び出しが当たる。書かれた型名の型（`import static` では import に書いた型）かその superclass に `.class` が無い場合は、static メソッドの呼び出しと method reference も当たる。
     - interface `I` を実装する `record R(int x) implements I` の `r.equals("x")` は、`I` の `.class` が無いと診断になる。`I` に `equals(String)` が生成されると選ぶ先が変わるため。
   - `B` が `log` を宣言し、`class L extends B` に private の field `log` が生成され、外側のクラスにも同じ型の `log` がある形では、正しい線が診断になる。
     - `class M extends L` が `log` を使うと、呼び出し先は外側の `log` の型のメソッドだが、`.class` がそろっていても後段を止めて診断に残す。
@@ -178,4 +179,6 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
     - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
   - `import static` した field は、生成される field に隠され得るかの規則でも、ローカルクラスの `.class` にだけある field の対象でも対象外で、誤った線が残る。
     - 例は、`import static a.Const.log;` した `log` を内側のクラスかローカルクラスで `log.go("x")` と使い、そのクラスに生成される `log` がある形。
+  - 書かれた型から宣言元までの途中のクラスの `.class` だけが欠け、宣言元より上の型の `.class` がそろう形では、生成されるメソッドがあっても宣言元のメソッドへの誤った線が出る。
+    - 例は、`class A implements I` が `of(Object)` を持ち、`class M extends A` に `of(String)` が生成され、`class D extends M` で `D.of("x")` を呼ぶ形。`M` の `.class` だけが欠けると、`D.of("x")` は `A.of` への線になる。
   - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
