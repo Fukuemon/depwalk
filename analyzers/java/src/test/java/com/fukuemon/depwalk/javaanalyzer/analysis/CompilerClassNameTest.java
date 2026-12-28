@@ -213,8 +213,8 @@ class CompilerClassNameTest {
     }
 
     @Test
-    @DisplayName("名前付きのクラスの救済は、project-bytecode の node と calleeOrigin の edge のまま変えない")
-    void rescueInNamedClassKeepsItsOutput(
+    @DisplayName("名前付きのクラスの救済でソースに宣言があるとき、ソースの宣言の node への edge になる")
+    void rescueInNamedClassBindsToSourceDeclaration(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {
         AnalysisTestSupport.Ran ran = runWithMissingType(workspace, build, classes, """
                 package com.example;
@@ -225,8 +225,8 @@ class CompilerClassNameTest {
                 """);
 
         String callee = "java:com.example.Caller#helper(java.lang.Object)";
-        assertEquals(Map.of("calleeOrigin", "project-bytecode-member"), edgeTo(ran, callee).get("metadata"));
-        assertEquals("project-bytecode", AnalysisTestSupport.metadataOf(node(ran, callee)).get("declarationOrigin"));
+        assertEquals(Map.of("dispatch", "virtual"), edgeTo(ran, callee).get("metadata"));
+        assertEquals(null, AnalysisTestSupport.metadataOf(node(ran, callee)).get("declarationOrigin"));
     }
 
     @Test

@@ -664,7 +664,7 @@ public final class CallGraphBuilder {
             UnresolvedCallClassifier.Classification classification, PendingDiagnostic pending) {
         switch (classification) {
             case UnresolvedCallClassifier.Rescued rescued ->
-                    emitBytecodeOnlyCall(callNode, kind, ctx, rescued.rescue());
+                    emitRescuedCall(callNode, kind, ctx, rescued.rescue());
             case UnresolvedCallClassifier.External _ -> commitExcludedExternal(callNode, kind, ctx);
             case UnresolvedCallClassifier.Unresolved _ -> reportAndCommitUnresolved(
                     callNode, kind, ctx, pending.reason(), pending.target(), pending.metadata().get());
@@ -723,9 +723,9 @@ public final class CallGraphBuilder {
         }
 
         @Override
-        public void emitBytecodeOnlyCall(
+        public void emitRescuedCall(
                 Node callNode, CallSiteId.CallKind kind, WalkContext ctx, BytecodeRescue.Rescue rescue) {
-            CallGraphBuilder.this.emitBytecodeOnlyCall(callNode, kind, ctx, rescue);
+            CallGraphBuilder.this.emitRescuedCall(callNode, kind, ctx, rescue);
         }
 
         @Override
@@ -911,7 +911,41 @@ public final class CallGraphBuilder {
                 symbolKind);
     }
 
-    /** 救済で採用した bytecode-only member を node と edge として出力し、emitted を記録する。 */
+    /**
+     * 救済で採用した member を出力し、emitted を記録する。ソースに宣言があれば、宣言の node と通常の
+     * edge にし、実装の候補の edge も足す。無ければ bytecode だけにある member の形にする。
+     */
+    private void emitRescuedCall(
+            Node callNode, CallSiteId.CallKind kind, WalkContext ctx, BytecodeRescue.Rescue rescue) {
+        SourceMethodIndex.DeclaredMember declared = sourceMethodIndex
+                .findDeclaredMember(rescue.declaringType(), rescue.methodNameToken(), rescue.parameterTypes())
+                .orElse(null);
+        if (declared == null) {
+            emitBytecodeOnlyCall(callNode, kind, ctx, rescue);
+            return;
+        }
+        Map<String, Object> metadata = kind == CallSiteId.CallKind.METHOD_REFERENCE
+                ? CallEdgeMetadata.forMethodReference(declared.dispatch(), ctx.viaLambda())
+                : CallEdgeMetadata.forCall(declared.dispatch(), ctx.viaLambda());
+        SourceLocation callSite = emitResolvedEdge(callNode, kind, ctx, declared.symbol(), metadata);
+        if (declared.dispatch() == null) {
+            return;
+        }
+        dispatchCandidates.emit(
+                rescue.declaringType(),
+                rescue.methodNameToken(),
+                rescue.parameterTypes(),
+                declared.dispatch(),
+                // 救済は owner の classfile が宣言する member だけを採るので、receiver の型は宣言型と同じになる。
+                null,
+                List.of(),
+                callNode,
+                ctx,
+                callSite,
+                declared.symbol().methodId());
+    }
+
+    /** bytecode だけにある member を node と edge として出力し、emitted を記録する。 */
     private void emitBytecodeOnlyCall(
             Node callNode, CallSiteId.CallKind kind, WalkContext ctx, BytecodeRescue.Rescue rescue) {
         String signature = MethodIds.signature(

@@ -73,9 +73,9 @@ final class BytecodeRescue {
     }
 
     /**
-     * 救済で採用した bytecode-only member。emit は呼び出し側 ({@code emitBytecodeOnlyCall}) が行う。
+     * 救済で採用した bytecode の member。ソースに宣言があるかは、出力する側が判定する。
      *
-     * @param owner symbol の source anchor にする所有型の所在
+     * @param owner ソースに宣言が無いときに、symbol の source anchor にする所有型の所在
      */
     record Rescue(
             WorkspaceSourceDeclarationIndex.TypeLocation owner,

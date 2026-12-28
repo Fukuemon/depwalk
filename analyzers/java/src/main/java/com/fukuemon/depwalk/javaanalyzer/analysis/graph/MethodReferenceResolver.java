@@ -70,8 +70,8 @@ final class MethodReferenceResolver {
                 Node callNode, CallSiteId.CallKind kind, CallGraphBuilder.WalkContext ctx,
                 SootUpTypeHierarchyIndex.MethodCandidate candidate, String nameToken, String symbolKind);
 
-        /** 救済で採用した bytecode-only member への edge を足す。 */
-        void emitBytecodeOnlyCall(
+        /** 救済で採用した member への edge を足し、emitted を記録する。 */
+        void emitRescuedCall(
                 Node callNode, CallSiteId.CallKind kind, CallGraphBuilder.WalkContext ctx,
                 BytecodeRescue.Rescue rescue);
 
@@ -231,7 +231,7 @@ final class MethodReferenceResolver {
             BytecodeRescue.Rescue rescue = bytecodeRescue.constructorReferenceRescue(
                     scopeDecl, () -> inferFunctionalInterfaceArity(mre), e instanceof StackOverflowError);
             if (rescue != null) {
-                recorder.emitBytecodeOnlyCall(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx, rescue);
+                recorder.emitRescuedCall(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx, rescue);
                 return;
             }
             recorder.reportAndCommitUnresolved(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
@@ -245,7 +245,7 @@ final class MethodReferenceResolver {
             BytecodeRescue.Rescue rescue =
                     bytecodeRescue.constructorReferenceRescue(scopeDecl, () -> inferFunctionalInterfaceArity(mre), false);
             if (rescue != null) {
-                recorder.emitBytecodeOnlyCall(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx, rescue);
+                recorder.emitRescuedCall(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx, rescue);
                 return;
             }
             recorder.reportAndCommitUnresolved(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,

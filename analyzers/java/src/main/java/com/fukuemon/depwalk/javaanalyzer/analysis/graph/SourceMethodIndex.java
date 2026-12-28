@@ -45,6 +45,7 @@ public final class SourceMethodIndex {
     private final Map<String, MethodSymbol> symbolsByMethodId = new LinkedHashMap<>();
     private final Map<JavacCallIndex.DeclarationLocation, MethodSymbol> symbolsByLocation = new LinkedHashMap<>();
     private final Map<String, List<String>> annotationFqnsByMethodId = new LinkedHashMap<>();
+    private final Map<String, String> dispatchByMethodId = new LinkedHashMap<>();
 
     /**
      * @param workspaceRoot source location を相対化する基準。絶対・正規化済みであること
@@ -113,6 +114,9 @@ public final class SourceMethodIndex {
                 if (!annotationFqns.isEmpty()) {
                     annotationFqnsByMethodId.putIfAbsent(methodId, annotationFqns);
                 }
+                // constraint: 匿名クラスのメソッドでは dispatch の判定が例外になることがあるので、
+                // symbol とアノテーションの登録を終えてから判定する。
+                dispatchByMethodId.putIfAbsent(methodId, AttributionSites.dispatchOf(resolved));
             } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
                 ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
                 // 解決できない宣言は、CallGraphBuilder が second pass で unresolved declaration として診断する。
@@ -200,6 +204,24 @@ public final class SourceMethodIndex {
             String declaringType, String methodName, List<String> parameterTypes) {
         String signature = MethodIds.signature(declaringType, methodName, parameterTypes);
         return withEntryPoints(symbolsByMethodId.get(MethodIds.methodId(signature)));
+    }
+
+    /**
+     * ソースに宣言されたメンバー。
+     *
+     * @param dispatch 呼び出しの edge に付ける dispatch の種別。constructor は {@code null}
+     */
+    record DeclaredMember(MethodSymbol symbol, String dispatch) {
+    }
+
+    /**
+     * 宣言型・名前 (constructor は {@code <init>})・erasure 引数型列が一致する、ソースに宣言された
+     * メンバーを返す。暗黙の constructor は含まない。
+     */
+    Optional<DeclaredMember> findDeclaredMember(
+            String declaringType, String name, List<String> parameterTypes) {
+        return findBySignature(declaringType, name, parameterTypes)
+                .map(symbol -> new DeclaredMember(symbol, dispatchByMethodId.get(symbol.methodId())));
     }
 
     private Optional<MethodSymbol> withEntryPoints(MethodSymbol symbol) {
