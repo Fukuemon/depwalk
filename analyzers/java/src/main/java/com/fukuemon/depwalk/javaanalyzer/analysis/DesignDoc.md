@@ -144,7 +144,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - 呼び出し、生成、method reference を採用できない。
     - 信用しない変数か、書けない field を使う。
     - 使用位置を囲むクラスの継承元が欠けるときに、そのクラスの中で無修飾の field か型を使う。
-      - ただし、継承元が欠けたクラス自身が宣言した field と static の入れ子の型は不採用にしない。自身の宣言は欠けた継承元の同じ名前の field と入れ子の型を隠すため。
+      - ただし、継承元が欠けたクラス自身が宣言した field と static の入れ子の型は不採用にしない。
+        - 自身が宣言した field は欠けた継承元の同じ名前の field を隠し、自身が宣言した入れ子の型は欠けた継承元の同じ名前の型を隠すため。型と field の組み合わせでは成り立たず、自身の入れ子の型は欠けた継承元の同じ名前の field を隠さない。
         - static の入れ子の型には、enum、record、interface のように暗黙に static になる型を含む。
         - static でない入れ子の型には、不採用にしない例外を適用せず、不採用のままにする。
       - 使用位置と、field か入れ子の型を宣言したクラスの間に、継承元が欠けた内側のクラスがあるときは不採用にする。
@@ -179,7 +180,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - 生成される field に隠され得る外側のクラスの無修飾の field を使う文は、文の全体で javac の結果を使わない。
     - 条件式の中の lambda のように JavaParser が解決できない書き方では、同じ文の正しい線も消えて診断になる。
     - 匿名クラスの本体が 1 つの文に入る形では、本体の中の呼び出しが原因でも、外側の正しい線が診断になる。
-  - 次の形では、生成されるメンバーを反映しない線や、後段の解決による誤った線が残る。
+  - 次の形では、生成されるメンバーを反映しない線や、誤った線が残る。
     - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
     - 宣言元より上の superclass と interface に `.class` が無い形は調べない。
     - 外側のクラスの無修飾の field が生成される field に隠され得る場合でも、引数に渡す次の形は後段を止めないため、誤った線が残る。
@@ -193,6 +194,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - JavaParser が解決できる書き方（`z.f("x")`、条件式の中でない lambda の `z.f(o.s())` など）では、JavaParser の解決が交差型の上限のクラスにあるソースのメソッドへの線を出す。条件式の外に書いた method reference（`return z::f;`、`Function<String, Object> h = z::f;`、`q.map(z::f)`）も、同じくソースのメソッドへの線を出す。
       - `.class` にだけある同じ名前の overload が annotation で生成されるメンバーのときは、ソースのメソッドへの線は誤りになる。消した後の古い `.class` のときは正しい線になり、解析からは区別できない。
       - JavaParser が解決できない書き方では、診断に残る。条件式の中に書いた lambda と method reference（`g != null ? g : o -> z.f(o.s())`、`g != null ? g : z::f`）が当たる。
+    - 継承元が欠けたクラスで、欠けた継承元に自身が宣言した入れ子の型と同じ名前の field があると、誤った線が出る。Java は式の先頭の名前を型より先に変数として解決するため。
+      - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
   - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
