@@ -21,6 +21,7 @@ import com.github.javaparser.resolution.declarations.ResolvedFieldDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedParameterDeclaration;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -160,9 +161,11 @@ final class CallableInvocationEdgeEmitter {
         }
 
         SourceLocation callSite = sourceLocations.sourceLocationOf(mce);
-        Map<String, Object> metadata = ctx.viaLambda()
-                ? Map.of("viaCallableInvocation", true, "viaLambda", true)
-                : Map.of("viaCallableInvocation", true);
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("viaCallableInvocation", true);
+        if (ctx.viaLambda()) {
+            metadata.put("viaLambda", true);
+        }
         LinkedHashSet<String> emitted = new LinkedHashSet<>();
         for (CallablePassIndex.CallableTarget callable : callables) {
             MethodSymbol calleeSymbol = methodSymbols.buildCandidateMethodSymbol(
