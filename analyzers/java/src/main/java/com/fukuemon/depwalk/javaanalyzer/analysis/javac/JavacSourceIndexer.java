@@ -8,9 +8,11 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex.SiteKey;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.RelativePaths;
 
+import com.sun.source.tree.ArrayAccessTree;
 import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.ConditionalExpressionTree;
 import com.sun.source.tree.ExpressionStatementTree;
 import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
@@ -20,6 +22,7 @@ import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.NewClassTree;
+import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.StatementTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
@@ -54,6 +57,7 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
+import javax.lang.model.element.Name;
 import javax.lang.model.element.NestingKind;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
@@ -128,6 +132,7 @@ final class JavacSourceIndexer {
 
             Set<SiteKey> indexedSites = new HashSet<>();
             Map<SiteKey, ResolvedCall> resolvedCalls = new LinkedHashMap<>();
+            Set<SiteKey> unknownTargetSites = new HashSet<>();
             Map<Path, List<ErrorSpan>> errorSpansByFile = new HashMap<>();
             Map<Path, List<Long>> unimplementedAbstractStartsByFile = new HashMap<>();
             DiagnosticListener<JavaFileObject> errorCollector = diagnostic -> {
@@ -241,11 +246,13 @@ final class JavacSourceIndexer {
                                 types,
                                 analysisPathsByReal,
                                 indexedSites,
-                                resolvedCalls).scan(cu, null);
+                                resolvedCalls,
+                                unknownTargetSites).scan(cu, null);
                     }
                 }
             }
-            return new JavacCallIndex(true, null, Set.copyOf(indexedSites), Map.copyOf(resolvedCalls));
+            return new JavacCallIndex(true, null, Set.copyOf(indexedSites), Map.copyOf(resolvedCalls),
+                    Set.copyOf(unknownTargetSites));
         } catch (IOException | RuntimeException e) {
             rethrowIfOutOfMemory(e);
             return unavailable("javac analysis failed (" + formatFailureClass(e) + ")");
@@ -829,6 +836,7 @@ final class JavacSourceIndexer {
         private final Types types;
         private final Set<SiteKey> indexedSites;
         private final Map<SiteKey, ResolvedCall> resolvedCalls;
+        private final Set<SiteKey> unknownTargetSites;
         private final Map<TypeElement, Boolean> brokenHierarchyCache = new HashMap<>();
         private final Map<TypeElement, Boolean> lacksClassFileCache = new HashMap<>();
         private final Set<Element> untrustedVariables = new HashSet<>();
@@ -853,7 +861,9 @@ final class JavacSourceIndexer {
                 Types types,
                 Map<Path, List<Path>> analysisPathsByReal,
                 Set<SiteKey> indexedSites,
-                Map<SiteKey, ResolvedCall> resolvedCalls) {
+                Map<SiteKey, ResolvedCall> resolvedCalls,
+                Set<SiteKey> unknownTargetSites) {
+            this.unknownTargetSites = unknownTargetSites;
             this.stubber = stubber;
             this.analysisPathsByReal = analysisPathsByReal;
             this.cu = cu;
@@ -994,6 +1004,11 @@ final class JavacSourceIndexer {
                 }
                 SiteKey key = siteKeyOf(start, effectiveEnd, kind);
                 indexedSites.add(key);
+                if (!explicitCtor && tree.getMethodSelect() instanceof MemberSelectTree select
+                        && receiverDependsOnHideableField(
+                                new TreePath(new TreePath(path, select), select.getExpression()))) {
+                    unknownTargetSites.add(key);
+                }
 
                 ResolvedCall resolved = null;
                 if (!statementTainted && trees.getElement(path) instanceof ExecutableElement exec && isWellTyped(exec)) {
@@ -1044,6 +1059,9 @@ final class JavacSourceIndexer {
             if (isValidNonStubRange(start, end)) {
                 SiteKey key = siteKeyOf(start, end, CallSiteId.CallKind.METHOD_REFERENCE);
                 indexedSites.add(key);
+                if (receiverDependsOnHideableField(new TreePath(path, tree.getQualifierExpression()))) {
+                    unknownTargetSites.add(key);
+                }
                 adopt(key, statementTainted ? null : resolveMemberReference(path, tree));
             }
             return null;
@@ -1446,6 +1464,9 @@ final class JavacSourceIndexer {
                     || hasUnresolvableFieldInEnclosing(usage, declaringType, fieldName)) {
                 return true;
             }
+            if (isHideableByGeneratedField(usage, implicit, declaringType)) {
+                return true;
+            }
             if (implicit.foundEnclosing()) {
                 return isInheritedWithoutClassFile(List.of(implicit.receiverType()), declaringType);
             }
@@ -1454,6 +1475,72 @@ final class JavacSourceIndexer {
                             || types.isSubtype(
                                             types.erasure(type.asType()), types.erasure(declaringType.asType()))
                                     && isInheritedWithoutClassFile(List.of(type), declaringType));
+        }
+
+        /**
+         * 外側のクラスの無修飾の field が、使用位置との間のクラスに生成される field に隠され得るかを判定する。
+         * 外側のクラスか field を宣言した型に {@code .class} が無いときは疑わない。コンパイルしていない
+         * プロジェクトで、内側のクラスから外側の field を使う呼び出しがすべて解決できなくなるためである。
+         */
+        private boolean isHideableByGeneratedField(
+                TreePath usage, ImplicitReceiver implicit, TypeElement declaringType) {
+            return implicit.foundEnclosing()
+                    && hasRequiredClassFile(implicit.receiverType())
+                    && hasRequiredClassFile(declaringType)
+                    && hasEnclosingWithoutClassFile(usage, implicit);
+        }
+
+        /** 匿名クラスは、囲んでいる名前のある型の {@code .class} で判定する。外部の型は常に満たす。 */
+        private boolean hasRequiredClassFile(TypeElement type) {
+            Element named = type;
+            while (named instanceof TypeElement te && te.getNestingKind() == NestingKind.ANONYMOUS) {
+                named = te.getEnclosingElement();
+                while (named != null && !(named instanceof TypeElement)) {
+                    named = named.getEnclosingElement();
+                }
+            }
+            return !(named instanceof TypeElement te) || !lacksClassFile(te);
+        }
+
+        /**
+         * 受け手の式の型が、生成される field に隠され得る field で決まるかを判定する。引数はたどらない。
+         * 長い連鎖で stack が足りなくなるので、再帰を使わずにたどる。
+         */
+        private boolean receiverDependsOnHideableField(TreePath receiver) {
+            Deque<TreePath> pending = new ArrayDeque<>();
+            pending.push(receiver);
+            while (!pending.isEmpty()) {
+                TreePath path = pending.pop();
+                Tree leaf = path.getLeaf();
+                if (leaf instanceof IdentifierTree && isHideableFieldUse(path)) {
+                    return true;
+                } else if (leaf instanceof MemberSelectTree select) {
+                    pending.push(new TreePath(path, select.getExpression()));
+                } else if (leaf instanceof ParenthesizedTree parenthesized) {
+                    pending.push(new TreePath(path, parenthesized.getExpression()));
+                } else if (leaf instanceof ArrayAccessTree access) {
+                    pending.push(new TreePath(path, access.getExpression()));
+                } else if (leaf instanceof MethodInvocationTree invocation
+                        && invocation.getMethodSelect() instanceof MemberSelectTree) {
+                    pending.push(new TreePath(path, invocation.getMethodSelect()));
+                } else if (leaf instanceof ConditionalExpressionTree conditional) {
+                    pending.push(new TreePath(path, conditional.getTrueExpression()));
+                    pending.push(new TreePath(path, conditional.getFalseExpression()));
+                }
+            }
+            return false;
+        }
+
+        private boolean isHideableFieldUse(TreePath identifier) {
+            Element el = trees.getElement(identifier);
+            Name name = ((IdentifierTree) identifier.getLeaf()).getName();
+            return el != null
+                    && (el.getKind() == ElementKind.FIELD || el.getKind() == ElementKind.ENUM_CONSTANT)
+                    && !name.contentEquals("this")
+                    && !name.contentEquals("super")
+                    && el.getEnclosingElement() instanceof TypeElement declaringType
+                    && isHideableByGeneratedField(
+                            identifier, walkToDeclaringClass(identifier, declaringType), declaringType);
         }
 
         /**

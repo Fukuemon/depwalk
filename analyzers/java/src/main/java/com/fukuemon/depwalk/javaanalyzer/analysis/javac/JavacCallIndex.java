@@ -128,13 +128,16 @@ public final class JavacCallIndex {
     private final String unavailableReason;
     private final Set<SiteKey> indexedSites;
     private final Map<SiteKey, ResolvedCall> resolvedCalls;
+    private final Set<SiteKey> unknownTargetSites;
     private final Set<SiteKey> mismatchedSites = new LinkedHashSet<>();
 
     JavacCallIndex(
             boolean available,
             String unavailableReason,
             Set<SiteKey> indexedSites,
-            Map<SiteKey, ResolvedCall> resolvedCalls) {
+            Map<SiteKey, ResolvedCall> resolvedCalls,
+            Set<SiteKey> unknownTargetSites) {
+        this.unknownTargetSites = unknownTargetSites;
         this.available = available;
         this.unavailableReason = unavailableReason;
         this.indexedSites = indexedSites;
@@ -143,7 +146,7 @@ public final class JavacCallIndex {
 
     /** javac が利用できない状態を表す索引を返す (フォールバック用)。 */
     public static JavacCallIndex unavailable(String reason) {
-        return new JavacCallIndex(false, reason, Set.of(), Map.of());
+        return new JavacCallIndex(false, reason, Set.of(), Map.of(), Set.of());
     }
 
     /**
@@ -151,7 +154,7 @@ public final class JavacCallIndex {
      * 位置不一致フォールバックの検証に使う。
      */
     public static JavacCallIndex forTesting(Set<SiteKey> indexedSites, Map<SiteKey, ResolvedCall> resolvedCalls) {
-        return new JavacCallIndex(true, null, Set.copyOf(indexedSites), Map.copyOf(resolvedCalls));
+        return new JavacCallIndex(true, null, Set.copyOf(indexedSites), Map.copyOf(resolvedCalls), Set.of());
     }
 
     /** システムの {@link ToolProvider#getSystemJavaCompiler()} を使って context の呼び出し索引を構築する。 */
@@ -200,7 +203,7 @@ public final class JavacCallIndex {
             return unavailable("system Java compiler (jdk.compiler) is not available in this runtime");
         }
         if (contextFiles.isEmpty()) {
-            return new JavacCallIndex(true, null, Set.of(), Map.of());
+            return new JavacCallIndex(true, null, Set.of(), Map.of(), Set.of());
         }
 
         return JavacSourceIndexer.index(
@@ -273,4 +276,12 @@ public final class JavacCallIndex {
             return path.toAbsolutePath().normalize();
         }
     }
+    /**
+     * 呼び出し先が、解析からは分からない生成されるメンバーになり得る呼び出しかを返す。
+     * この呼び出しは、ほかの解決の手段に渡すと誤った呼び出し先になり得る。
+     */
+    public boolean hasUnknownTarget(SiteKey key) {
+        return unknownTargetSites.contains(key);
+    }
+
 }
