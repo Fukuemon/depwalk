@@ -374,16 +374,25 @@ outcome ledger の 3 つの終端と帰属の意味論は、method call と同�
 親の型が scope の外なら `external-target` の除外になり、diagnostic が残らず、strict モードでも成功する。  
 親の型が scope の中なら、未解決の diagnostic になる。
 
-enum の定数の本体に型の違う同名の宣言がある `this.f()` と `f()` は、javac を使えるときは javac が選ぶ宣言に結び付く。  
-javac の結果を使わない呼び出しでは、JavaParser の解決と救済を使う。  
-このとき、enum の定数の本体に直接ある修飾のない `this` を受け手にする method の呼び出し（`this.f()`）は、JavaParser の解決が失敗しても救済せず、未解決の diagnostic にする。  
-括弧で囲んだ `this` も対象に含める。  
-JavaParser はこの `this` を enum 自身の型にするため、救済すると定数の本体の method への呼び出しが enum の同じ名前の method に向く。  
-定数の本体の中の匿名クラスやローカルクラスの `this` は対象外にする。  
+enum の定数の本体に型の違う同名の method や field の宣言がある呼び出しと method reference は、javac を使えるときは javac が選ぶ宣言に結び付く。  
+javac の結果を使わない呼び出しでは、JavaParser の解決と、失敗したときの救済および除外の分類を使う。
+
+JavaParser の解決が失敗したとき、enum の定数の本体に直接ある次の呼び出しと参照は未解決の diagnostic にする。  
+括弧で囲んだ `this` と `this.r` も対象に含め、修飾のある `E.this` と、定数の本体の中の匿名クラスやローカルクラスの `this` は対象外にする。
+
+- 修飾のない `this` を受け手にする method の呼び出し（`this.f()`）と method reference（`this::f`）は、救済せず未解決の diagnostic にする。
+  - JavaParser はこの `this` を enum 自身の型にするため、救済すると定数の本体の method への呼び出しや参照が enum の同じ名前の method に向く。
+- 定数の本体と enum の両方に同じ名前の field があるときの `this.r.m()` と `this.r::m` は、救済も `external-target` の除外もせず、未解決の diagnostic にする。
+  - JavaParser はこの `this.r` を enum の field の型にするため、そのまま分類すると enum の field の型への線になるか、external として除外される。
+  - 定数の本体にだけ field がある `this.r.m()` は、定数の本体の bytecode の field の型で補って救済でき、一意な member への線が出る。
+
 JavaParser の解決に成功したときは、定数の本体の `this` 自身を receiver とする `this.f()` と `this::f`、および暗黙の `this` で呼ぶ `f()` に限り、囲む enum を receiver の型にする。  
-このとき JavaParser の結果をそのまま使う。`this.field.f()` は field の型を使い、継承階層の外からの static import は宣言型を使う。  
-定数の本体が enum と同じ名前の method か field を引数の型や field の型を変えて宣言していると、`this` の有無にかかわらず enum の側に結び付くことがある。  
-この制約は、javac の結果を使わない呼び出しにだけ残る。
+このとき JavaParser の結果をそのまま使う。  
+`this.field.f()` は field の型を使い、継承階層の外からの static import は宣言型を使う。
+
+制約として、javac の結果を使わない呼び出しでは、定数の本体が enum と同じ名前の method か field を型を変えて宣言していても、enum の側に結び付くことがある。  
+JavaParser が enum の宣言や enum の field の型で解決に成功したときは、その結果がそのまま使われる。  
+解決に失敗した後の分類でも、`this` を付けない `r.m()` や、`var t = this; t.f()` のような `this` の型から決まる受け手には、この制約が残る。
 
 名前付きのクラスの救済では、`project-bytecode` の node と `calleeOrigin: "project-bytecode-member"` の edge を出力する。  
 ただし、JavaParser 内部の `StackOverflowError` を隔離した後の救済に限り、次の条件で救済を見送り未解決の diagnostic として残す。
