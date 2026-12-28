@@ -62,6 +62,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -828,23 +829,41 @@ final class JavacSourceIndexer {
         }
     }
 
-    /** 1 つの {@link CompilationUnitTree} を走査して全 call site の位置と解決結果を収集する。 */
-    /** 依存の jar にある {@code .class} を、entry の名前で引く。読めない jar には無いとみなす。 */
+    /** 依存の jar にある {@code .class} を、entry の名前で引く。最初の問い合わせで全ての jar を 1 回だけ読む。 */
     private static Predicate<String> dependencyJarClassFiles(List<Path> classpath) {
-        Map<String, Boolean> found = new HashMap<>();
-        return entry -> found.computeIfAbsent(entry, name -> classpath.stream()
-                .filter(Files::isRegularFile)
-                .anyMatch(jar -> jarContains(jar, name)));
+        return new Predicate<>() {
+            private Set<String> entries;
+
+            @Override
+            public boolean test(String entry) {
+                if (entries == null) {
+                    entries = classEntriesOfJars(classpath);
+                }
+                return entries.contains(entry);
+            }
+        };
     }
 
-    private static boolean jarContains(Path jar, String entry) {
-        try (JarFile file = new JarFile(jar.toFile())) {
-            return file.getEntry(entry) != null;
-        } catch (IOException e) {
-            return false;
+    /** 読めない jar には {@code .class} が無いとみなす。 */
+    private static Set<String> classEntriesOfJars(List<Path> classpath) {
+        Set<String> entries = new HashSet<>();
+        for (Path path : classpath) {
+            if (!Files.isRegularFile(path)) {
+                continue;
+            }
+            try (JarFile jar = new JarFile(path.toFile())) {
+                jar.stream()
+                        .map(ZipEntry::getName)
+                        .filter(name -> name.endsWith(".class"))
+                        .forEach(entries::add);
+            } catch (IOException e) {
+                continue;
+            }
         }
+        return entries;
     }
 
+    /** 1 つの {@link CompilationUnitTree} を走査して全 call site の位置と解決結果を収集する。 */
     private static final class CallSiteScanner extends TreePathScanner<Void, Void> {
 
         private final GeneratedMemberStubber stubber;

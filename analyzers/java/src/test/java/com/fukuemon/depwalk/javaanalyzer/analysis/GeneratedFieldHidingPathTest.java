@@ -80,6 +80,68 @@ class GeneratedFieldHidingPathTest {
     }
 
     @Test
+    @DisplayName("隠され得る field を入れた変数と同じ名前の別の変数は、止める対象にしない")
+    void otherVariableWithSameNameKeepsEdge(@TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(
+                temp, "{ var x = log; x.go(\"a\"); }\n{ var x = new Lg(); x.go(\"b\"); }", "a/T$In.class");
+
+        assertAll(
+                () -> assertTrue(outerEdges(ran).contains("java:a.Lg#go(java.lang.Object)"),
+                        () -> ran.records().toString()),
+                () -> assertEquals(List.of("generated-member-guard"), phases(ran), () -> ran.records().toString()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "(switch (k) { default -> { Object o = switch (k) { default -> { yield log; } }; yield new Lg(); } })"
+                + ".go(\"x\");",
+        "(switch (k) { default -> { java.util.function.Supplier<Object> s = () -> switch (k) { default -> { yield log; } };"
+                + " yield new Lg(); } }).go(\"x\");"
+    })
+    @DisplayName("内側の switch 式か lambda の中だけで field を yield する switch 式は、止める対象にしない")
+    void innerYieldIsNotSwitchResult(String body, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, body, "a/T$In.class");
+
+        assertTrue(!phases(ran).contains("generated-member-guard"), () -> ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("内側のクラスの親の親の .class が依存の jar にだけあるとき、疑わずに線になる")
+    void grandSuperclassInDependencyJarIsNotSuspected(@TempDir Path temp) throws Exception {
+        Map<String, String> sources = Map.of(
+                "a/Lg.java", "package a; public class Lg { Object go(Object o) { return o; } }",
+                "a/Grand.java", "package a; public class Grand {}",
+                "a/Base.java", "package a; public class Base extends Grand {}",
+                "a/T.java", """
+                        package a;
+                        public class T {
+                            Lg log = new Lg();
+                            class In extends Base {
+                                void run() {
+                                    log.go("x");
+                                }
+                            }
+                        }
+                        """);
+        Path workspace = temp.resolve("workspace");
+        Path classes = temp.resolve("classes");
+        AnalysisTestSupport.compileFixture(
+                workspace, classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), sources);
+        Path jar = temp.resolve("grand.jar");
+        writeJar(jar, classes, "a/Grand.class");
+        Files.delete(classes.resolve("a/Grand.class"));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(classes.toString(), jar.toString()));
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(outerEdges(ran).contains("java:a.Lg#go(java.lang.Object)"),
+                        () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).isEmpty(), () -> ran.records().toString()));
+    }
+
+    @Test
     @DisplayName("内側のクラスの親の .class が依存の jar にだけあるとき、疑わずに線になる")
     void superclassInDependencyJarIsNotSuspected(@TempDir Path temp) throws Exception {
         AnalysisTestSupport.Ran ran = analyzeInherited(temp, true);
