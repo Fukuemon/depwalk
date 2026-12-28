@@ -1441,7 +1441,7 @@ final class JavacSourceIndexer {
 
         /** 無修飾の field が、欠落した囲みクラス、書けない field、static import した型の書けない field に当たるかを判定する。 */
         private boolean isUntrustedUnqualifiedField(TreePath usage, TypeElement declaringType, String fieldName) {
-            ImplicitReceiver implicit = walkEnclosingTo(usage, declaringType, true);
+            ImplicitReceiver implicit = walkToDeclaringClass(usage, declaringType);
             if (implicit.brokenEnclosingHierarchy()
                     || hasUnresolvableFieldInEnclosing(usage, declaringType, fieldName)) {
                 return true;
@@ -1483,12 +1483,29 @@ final class JavacSourceIndexer {
          */
         private ImplicitReceiver walkEnclosingTo(
                 TreePath usagePath, TypeElement targetType, boolean fallbackToTarget) {
+            return walkEnclosingTo(usagePath, targetType, fallbackToTarget, false);
+        }
+
+        /**
+         * {@code declaringType} が自分で宣言した field か入れ子の型を、使用位置から探す。
+         * 宣言したクラス自身の継承元の欠落は調べない。自分の宣言は、欠けた継承元の同じ名前を隠すためである。
+         * メソッドは欠けた継承元の overload を選び得るので、この走査を使わない。
+         */
+        private ImplicitReceiver walkToDeclaringClass(TreePath usagePath, TypeElement declaringType) {
+            return walkEnclosingTo(usagePath, declaringType, true, true);
+        }
+
+        private ImplicitReceiver walkEnclosingTo(
+                TreePath usagePath, TypeElement targetType, boolean fallbackToTarget, boolean declaredInTarget) {
             TypeMirror targetErased = types.erasure(targetType.asType());
             TypeElement firstEnclosing = null;
             for (TreePath p = usagePath.getParentPath(); p != null; p = p.getParentPath()) {
                 if (p.getLeaf() instanceof ClassTree) {
                     Element el = trees.getElement(p);
                     if (el instanceof TypeElement te) {
+                        if (declaredInTarget && te.equals(targetType)) {
+                            return new ImplicitReceiver(te, true, false);
+                        }
                         if (hasErrorInHierarchy(te)) {
                             return new ImplicitReceiver(null, false, true);
                         }
@@ -1673,8 +1690,10 @@ final class JavacSourceIndexer {
                             && isUntrustedUnqualifiedField(current, declaringType, name);
                 }
                 if (el instanceof TypeElement targetType) {
-                    TypeElement ownerType = targetType.getEnclosingElement() instanceof TypeElement te ? te : targetType;
-                    return walkEnclosingTo(current, ownerType, true).brokenEnclosingHierarchy();
+                    ImplicitReceiver owner = targetType.getEnclosingElement() instanceof TypeElement ownerType
+                            ? walkToDeclaringClass(current, ownerType)
+                            : walkEnclosingTo(current, targetType, true);
+                    return owner.brokenEnclosingHierarchy();
                 }
                 return false;
             }
