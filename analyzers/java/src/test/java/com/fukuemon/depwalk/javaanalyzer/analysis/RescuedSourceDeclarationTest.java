@@ -100,6 +100,28 @@ class RescuedSourceDeclarationTest {
     }
 
     @Test
+    @DisplayName("interface のメソッドに結び付くとき、実装の候補の edge も出る")
+    void interfaceMethodGetsDispatchCandidates() throws Exception {
+        AnalysisTestSupport.Ran ran = run("""
+                package com.example;
+                public class Caller {
+                    interface Port { void send(Object value); }
+                    static class Adapter implements Port {
+                        public void send(Object value) {}
+                    }
+                    void run(Port port) { port.send(Missing.value()); }
+                }
+                """);
+
+        String declared = "java:com.example.Caller$Port#send(java.lang.Object)";
+        assertSourceNode(ran, declared, 3);
+        assertEquals(Map.of("dispatch", "interface"), edge(ran, declared).get("metadata"));
+        assertEquals(
+                Map.of("resolution", "unique", "provenance", List.of("sootup")),
+                edge(ran, "java:com.example.Caller$Adapter#send(java.lang.Object)").get("metadata"));
+    }
+
+    @Test
     @DisplayName("ソースに宣言が無いメソッドと暗黙の constructor は、project-bytecode のまま変わらない")
     void membersWithoutSourceDeclarationStayBytecodeOnly() throws Exception {
         String source = """

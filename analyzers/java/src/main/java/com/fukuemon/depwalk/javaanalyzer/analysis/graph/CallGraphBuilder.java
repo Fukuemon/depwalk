@@ -913,7 +913,7 @@ public final class CallGraphBuilder {
 
     /**
      * 救済で採用した member を出力し、emitted を記録する。ソースに宣言があれば、宣言の node と通常の
-     * edge にする。無ければ bytecode だけにある member の形にする。
+     * edge にし、実装の候補の edge も足す。無ければ bytecode だけにある member の形にする。
      */
     private void emitRescuedCall(
             Node callNode, CallSiteId.CallKind kind, WalkContext ctx, BytecodeRescue.Rescue rescue) {
@@ -927,7 +927,22 @@ public final class CallGraphBuilder {
         Map<String, Object> metadata = kind == CallSiteId.CallKind.METHOD_REFERENCE
                 ? CallEdgeMetadata.forMethodReference(declared.dispatch(), ctx.viaLambda())
                 : CallEdgeMetadata.forCall(declared.dispatch(), ctx.viaLambda());
-        emitResolvedEdge(callNode, kind, ctx, declared.symbol(), metadata);
+        SourceLocation callSite = emitResolvedEdge(callNode, kind, ctx, declared.symbol(), metadata);
+        if (declared.dispatch() == null) {
+            return;
+        }
+        dispatchCandidates.emit(
+                rescue.declaringType(),
+                rescue.methodNameToken(),
+                rescue.parameterTypes(),
+                declared.dispatch(),
+                // 救済は owner の classfile が宣言する member だけを採るので、receiver の型は宣言型と同じになる。
+                null,
+                List.of(),
+                callNode,
+                ctx,
+                callSite,
+                declared.symbol().methodId());
     }
 
     /** bytecode だけにある member を node と edge として出力し、emitted を記録する。 */
