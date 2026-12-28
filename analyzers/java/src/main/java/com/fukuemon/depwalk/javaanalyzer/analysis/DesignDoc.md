@@ -169,7 +169,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - field を使う式が当たったときは、呼び出しと同じく、文の全体を不採用にする。
 - **後段を止める呼び出し**: 生成されるメンバーを知れないために呼び出し先が分からない呼び出しは、後段へ渡さず `JAVA_UNRESOLVED_SYMBOL` の診断に残す。JavaParser の解決とバイトコード救済のどちらにも渡さない。
   - 後段の解決は生成されるメンバーを知らず、javac の索引が不採用にしても同じ誤った線を出し直すため。
-  - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進み、同じ変数を使わない呼び出しの線は変わらない。
+  - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進む。
   - 呼び出し先の解決とバイトコード救済を止めても、呼び出しが `publishEvent` のときは、イベントを受け取るメソッドへの線は出る。
   - 対象は、外側のクラスの無修飾の field が生成される field に隠され得る形で、次の呼び出しと method reference に限る。
     - その field を受け手にする呼び出しと method reference、およびその結果を受け手にする連鎖の呼び出し

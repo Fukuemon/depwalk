@@ -19,7 +19,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 例外として、interface を実装する匿名クラスの生成（`new Object() {}` を含む）は、javac より先に JavaParser の解決を使う。
   - javac が使えないとき、呼び出しの位置が合わないとき、javac が不採用にしたときは、原則として JavaParser の解決と、失敗したときのバイトコード救済および除外の分類に進む。欠落か ERROR がある文は文の全体で不採用とし、生成した member の bytecode の救済と external の分類は残す。
   - 例外として、生成されるメンバーを知れないために呼び出し先が分からない呼び出しは、JavaParser の解決とバイトコード救済の両方に渡さず、`JAVA_UNRESOLVED_SYMBOL` の診断に残す。
-    - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進み、同じ変数を使わない呼び出しの線は変わらない。
+    - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進む。
     - 後段の解決は生成されるメンバーを知らず、javac の索引が不採用にしても同じ誤った線を出し直すため。
     - 呼び出し先の解決とバイトコード救済を止めても、呼び出しが `publishEvent` のときは、イベントを受け取るメソッドへの線は出る。
     - ほかの不採用の条件には広げず、後段を止める対象は、内側のクラスかその supertype に `.class` が無いために外側のクラスの無修飾の field が生成される field に隠され得る呼び出しに限る。
@@ -57,7 +57,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
     - `import static` した field はこの規則の対象外とする。
     - この field の規則に限り、内側のクラスの supertype にプロジェクトの出力の `.class` が無くても、依存の jar に `.class` があれば「`.class` がある」と数え、隠され得ると判定しない。数えるのは jar のファイルだけで、jar の `.class` の中の field は調べない。
     - 内側のクラス自身の `.class` は、プロジェクトの出力で判定する。ほかの `.class` が無いソースの型の規則（継承したメンバー、無修飾の呼び出し、constructor など）は変わらない。
-    - この field が生成される field に隠され得るとき、次の呼び出しと method reference は後段の JavaParser の解決とバイトコード救済に渡さず診断に残す。止める単位は呼び出しで、同じ変数を使わない呼び出しの線は変わらない。ただし、呼び出しが `publishEvent` のときは、イベントを受け取るメソッドへの線は出る。
+    - この field が生成される field に隠され得るとき、次の呼び出しと method reference は後段の JavaParser の解決とバイトコード救済に渡さず診断に残す。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進む。ただし、呼び出しが `publishEvent` のときは、イベントを受け取るメソッドへの線は出る。
       - その field を受け手にする呼び出しと method reference、およびその結果を受け手にする連鎖の呼び出し
       - その field で型が決まった `var` の変数と、拡張 for の `var` の変数を受け手にする呼び出しと method reference。例は `var x = log; x.go("x")` と `for (var l : logs) l.go("x")` で、try-with-resources の `var` も含む。二段以上も含む（`var x = log; var y = x; y.go("x")`、`var z = x.child; z.go("x")`、`var xs = logs; for (var l : xs) l.go("x")`）。
       - その field を外側のインスタンスにする内側のクラスの生成（`log.new Q()`）と、その結果を使う呼び出し
