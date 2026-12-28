@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.completeness;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,7 +63,9 @@ public final class CallSiteOutcomeLedger {
                 Map<String, Object> diagnosticMetadata) {
             return new Outcome(OutcomeKind.DIAGNOSTIC, code, reason, target,
                     candidates == null ? null : List.copyOf(candidates),
-                    diagnosticMetadata == null ? null : Map.copyOf(diagnosticMetadata));
+                    diagnosticMetadata == null
+                            ? null
+                            : Collections.unmodifiableMap(new LinkedHashMap<>(diagnosticMetadata)));
         }
     }
 

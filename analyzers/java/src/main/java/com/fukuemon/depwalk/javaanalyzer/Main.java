@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -90,11 +91,14 @@ public final class Main {
                 writer.write(ErrorRecord.of(e.errorCode().code(), e.getMessage()));
                 return 1;
             } catch (DiscoveryFailure e) {
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                metadata.put("reason", e.category().reason());
+                metadata.put("phase", e.phase().label());
                 writer.write(ErrorRecord.of(
                         JavaErrorCode.JAVA_GRADLE_MODEL_ERROR.code(),
                         e.userMessage(),
                         null,
-                        Map.of("reason", e.category().reason(), "phase", e.phase().label())));
+                        metadata));
                 return 1;
             }
 

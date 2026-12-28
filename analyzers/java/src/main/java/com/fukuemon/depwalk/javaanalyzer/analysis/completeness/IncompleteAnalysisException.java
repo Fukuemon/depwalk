@@ -2,6 +2,8 @@ package com.fukuemon.depwalk.javaanalyzer.analysis.completeness;
 
 import com.fukuemon.depwalk.javaanalyzer.protocol.FailureDetail;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -28,7 +30,7 @@ public class IncompleteAnalysisException extends Exception {
             throw new IllegalStateException("JAVA_INCOMPLETE_ANALYSIS requires at least one failure detail");
         }
         this.details = List.copyOf(details);
-        this.metadata = Map.copyOf(metadata);
+        this.metadata = Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
     }
 
     /** 変更不可 copy。 */

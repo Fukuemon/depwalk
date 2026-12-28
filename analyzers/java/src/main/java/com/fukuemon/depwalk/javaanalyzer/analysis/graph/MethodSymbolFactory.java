@@ -17,6 +17,7 @@ import com.github.javaparser.resolution.declarations.ResolvedConstructorDeclarat
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -65,9 +66,7 @@ final class MethodSymbolFactory {
                 metadata = Map.of("entryPoint", entryPoints);
             }
         } else if (attribution.outcome() == AttributionResult.Outcome.LIFTED) {
-            metadata = Map.of(
-                    "declaringType", attribution.declaringTypeBinaryName(),
-                    "inherited", true);
+            metadata = inheritedMetadata(attribution.declaringTypeBinaryName());
         }
         return MethodSymbol.of(methodId, "java", "method", qualifiedName, signature, sourceLocation, metadata);
     }
@@ -95,9 +94,7 @@ final class MethodSymbolFactory {
             }
             sourceLocation = ast != null ? sourceLocations.sourceLocationOf(ast) : null;
         } else if (attribution.outcome() == AttributionResult.Outcome.LIFTED) {
-            metadata = Map.of(
-                    "declaringType", attribution.declaringTypeBinaryName(),
-                    "inherited", true);
+            metadata = inheritedMetadata(attribution.declaringTypeBinaryName());
         }
         return MethodSymbol.of(methodId, "java", "constructor", qualifiedName, signature, sourceLocation, metadata);
     }
@@ -194,9 +191,7 @@ final class MethodSymbolFactory {
                 metadata = Map.of("entryPoint", entryPoints);
             }
         } else if (attribution.outcome() == AttributionResult.Outcome.LIFTED) {
-            metadata = Map.of(
-                    "declaringType", attribution.declaringTypeBinaryName(),
-                    "inherited", true);
+            metadata = inheritedMetadata(attribution.declaringTypeBinaryName());
         }
         return MethodSymbol.of(methodId, "java", "method", qualifiedName, signature, sourceLocation, metadata);
     }
@@ -226,9 +221,7 @@ final class MethodSymbolFactory {
                     .map(loc -> SourceLocation.of(loc.path(), loc.beginLine()))
                     .orElse(null);
         } else if (attribution.outcome() == AttributionResult.Outcome.LIFTED) {
-            metadata = Map.of(
-                    "declaringType", attribution.declaringTypeBinaryName(),
-                    "inherited", true);
+            metadata = inheritedMetadata(attribution.declaringTypeBinaryName());
         }
         return MethodSymbol.of(methodId, "java", "constructor", qualifiedName, signature, sourceLocation, metadata);
     }
@@ -252,5 +245,12 @@ final class MethodSymbolFactory {
                     null,
                     null);
         });
+    }
+
+    private static Map<String, Object> inheritedMetadata(String declaringType) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("declaringType", declaringType);
+        metadata.put("inherited", true);
+        return metadata;
     }
 }

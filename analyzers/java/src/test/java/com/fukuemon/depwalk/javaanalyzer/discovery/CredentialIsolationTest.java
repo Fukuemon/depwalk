@@ -137,6 +137,8 @@ class CredentialIsolationTest {
             assertTrue(ran.stdout().contains("JAVA_GRADLE_MODEL_ERROR"), ran.stdout());
             assertTrue(ran.stdout().contains("--source-root"), ran.stdout());
             assertTrue(ran.stdout().contains("\"phase\""), ran.stdout());
+            // Map の比較は順を見ないので、出力の文字列でキーの並びを確かめる。
+            assertTrue(ran.stdout().contains("\"metadata\":{\"reason\":"), ran.stdout());
             assertNoMarkerInGeneratedArtifacts(workspace, marker);
         } finally {
             deleteRecursively(workspace);
