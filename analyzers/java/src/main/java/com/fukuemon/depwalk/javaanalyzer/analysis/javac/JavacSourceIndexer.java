@@ -903,6 +903,7 @@ final class JavacSourceIndexer {
         private final Set<Element> hideableVariables = new HashSet<>();
         private final Map<TypeElement, Boolean> brokenHierarchyCache = new HashMap<>();
         private final Map<TypeElement, Boolean> lacksClassFileCache = new HashMap<>();
+        private final Map<TypeElement, Boolean> missingSupertypeCache = new HashMap<>();
         private final Set<Element> untrustedVariables = new HashSet<>();
         private boolean inStatement;
         private boolean statementTainted;
@@ -1077,6 +1078,9 @@ final class JavacSourceIndexer {
                                 new TreePath(new TreePath(path, select), select.getExpression()))) {
                     unknownTargetSites.add(key);
                 }
+                if (mayHaveGeneratedOverloadAbove(trees.getElement(path))) {
+                    unknownTargetSites.add(key);
+                }
 
                 ResolvedCall resolved = null;
                 if (!statementTainted && trees.getElement(path) instanceof ExecutableElement exec && isWellTyped(exec)) {
@@ -1155,7 +1159,8 @@ final class JavacSourceIndexer {
             if (isValidNonStubRange(start, end)) {
                 SiteKey key = siteKeyOf(start, end, CallSiteId.CallKind.METHOD_REFERENCE);
                 indexedSites.add(key);
-                if (dependsOnHideableField(new TreePath(path, tree.getQualifierExpression()))) {
+                if (dependsOnHideableField(new TreePath(path, tree.getQualifierExpression()))
+                        || mayHaveGeneratedOverloadAbove(trees.getElement(path))) {
                     unknownTargetSites.add(key);
                 }
                 adopt(key, statementTainted ? null : resolveMemberReference(path, tree));
@@ -1337,7 +1342,8 @@ final class JavacSourceIndexer {
             }
             String methodName = exec.getSimpleName().toString();
             int argCount = tree.getArguments().size();
-            if (hasUnresolvableMemberInHierarchy(declaringType, methodName, argCount, false, true)) {
+            if (mayHaveGeneratedOverloadAbove(exec)
+                    || hasUnresolvableMemberInHierarchy(declaringType, methodName, argCount, false, true)) {
                 return null;
             }
             boolean isStatic = exec.getModifiers().contains(Modifier.STATIC);
@@ -1430,7 +1436,8 @@ final class JavacSourceIndexer {
             String methodName = exec.getSimpleName().toString();
             int paramCount = exec.getParameters().size();
             boolean isVarargs = exec.isVarArgs();
-            if (hasUnresolvableMemberInHierarchy(declaringType, methodName, paramCount, isVarargs, true)) {
+            if (mayHaveGeneratedOverloadAbove(exec)
+                    || hasUnresolvableMemberInHierarchy(declaringType, methodName, paramCount, isVarargs, true)) {
                 return null;
             }
             List<String> params = erasedParams(exec);
@@ -1472,6 +1479,20 @@ final class JavacSourceIndexer {
                     receiverConstraints,
                     false,
                     false);
+        }
+
+        /**
+         * 選んだメソッドより適した overload が、宣言元より上の型に生成され得るかを判定する。仮引数の無いメソッドは、
+         * 上の型に同じ形が生成されても override するので疑わない。宣言元に {@code .class} が無いときも疑わない。
+         * コンパイルしていないプロジェクトで、引数のある呼び出しがすべて解決できなくなるためである。
+         */
+        private boolean mayHaveGeneratedOverloadAbove(Element selected) {
+            return selected instanceof ExecutableElement method
+                    && method.getKind() == ElementKind.METHOD
+                    && !method.getParameters().isEmpty()
+                    && method.getEnclosingElement() instanceof TypeElement declaringType
+                    && hasRequiredClassFile(declaringType)
+                    && missingSupertypeCache.computeIfAbsent(declaringType, this::hasSupertypeWithoutAnyClassFile);
         }
 
         /**
