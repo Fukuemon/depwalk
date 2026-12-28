@@ -95,6 +95,27 @@ enum の定数の引数とアノテーションは、囲む enum の側に属し
 `signature` と `methodId` は、ふつうのメソッドと同じ規則で作る。  
 lambda は独立した node にしないため、専用の ID を持たない。
 
+#### constructor の引数
+
+constructor の `signature` と `methodId` の引数の規則は次のとおり。
+
+- constructor の `signature` と `methodId` の引数は、ソースに書いた引数の型で表す。
+  - record は成分の型で表す。
+  - 型の表記は「methodId と signature の正規化」の表の規則のとおり。
+- ソースに constructor が無いクラスは `<init>()` で表す。
+  - 匿名クラスと enum の定数の本体を含む。親の constructor に引数を渡す匿名クラスも `<init>()` になる。
+  - record は例外で、constructor を書かなくても成分の型で表す。
+- コンパイラが足す引数は含めない。
+  - コンパイラが足す引数は、外側のインスタンス、捕まえた変数、enum の定数の名前と順番。
+- 最上位のクラス、static な入れ子のクラス、内部クラスで、ソースに無く `.class` にだけある constructor を呼ぶときは、呼び出し先の引数に `.class` の引数を使う。
+  - 内部クラスでは、先頭の外側のインスタンスを除く。
+  - `.class` が無いときは呼び出しを解決できないので未解決の diagnostic になり、その constructor の `methodId` は出さない。
+
+constructor の引数をこの規則で決めるのは、`.class` の有無で、同じソースの constructor の `methodId` が変わらないようにするため。
+
+制約として、constructor の `signature` と `methodId` の引数は、クラスファイルの constructor の引数（descriptor）とは一致しないことがある。  
+クラスファイルの引数と比べる処理では使えない。
+
 ### 帰属型の決定規則
 
 帰属型（メソッドが属する型）は、「宣言型を優先し、宣言が scope の外のときだけ、レシーバの静的な型へ引き上げる」。  
