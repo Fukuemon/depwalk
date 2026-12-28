@@ -21,6 +21,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 例外として、生成されるメンバーを知れないために呼び出し先が分からない呼び出しは、JavaParser の解決とバイトコード救済の両方に渡さず、`JAVA_UNRESOLVED_SYMBOL` の診断に残す。
     - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進み、同じ変数を使わない呼び出しの線は変わらない。
     - 後段の解決は生成されるメンバーを知らず、javac の索引が不採用にしても同じ誤った線を出し直すため。
+    - 呼び出し先の解決とバイトコード救済を止めても、呼び出しが `publishEvent` のときは、イベントを受け取るメソッドへの線は出る。
     - ほかの不採用の条件には広げず、後段を止める対象は、内側のクラスかその supertype に `.class` が無いために外側のクラスの無修飾の field が生成される field に隠され得る呼び出しに限る。
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
 - **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
@@ -49,18 +50,19 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
       - 自身が宣言した field は欠けた継承元の同じ名前の field を隠し、自身が宣言した入れ子の型は欠けた継承元の同じ名前の型を隠すため。型と field の組み合わせでは成り立たず、自身の入れ子の型は欠けた継承元の同じ名前の field を隠さない。
 - **`.class` が無いソースの型**: `.class` が無い型は、annotation で生成されるはずのメンバーが分からないため、選んだメンバーより適したものがあるかを判定できない。ソースのある型だけを対象にし、外部 jar と JDK の型は対象外にする。
   - 継承したメソッドか field を選んだとき、受け手の型と、その supertype（class と interface）のうち宣言元の supertype でない型のどれかに `.class` が無い場合は採用しない。受け手が型変数か交差型のときは全ての上限の型を対象にし、生成した入れ子の型が途中にあってもその先の型を調べる。
+    - 無修飾の static メソッドの呼び出しと無修飾の field を static import で選んだときは、名前が合う static import（`*` を含む）の型のうち宣言元の下位型にも、この規則を使う。
   - 無修飾の呼び出しで、選んだクラスより内側の囲んでいるクラスか、その supertype に `.class` が無い場合は採用しない。static import で選んだときは、全ての囲んでいるクラスを調べる。
   - 外側のクラスの無修飾の field を使う式で、使用位置との間の内側のクラスかその supertype に `.class` が無い場合は採用せず、文の単位で不採用にする。
     - ソースのある型を対象にし、外側のクラスと field を宣言した型の両方に `.class` があるときだけこの規則を使う。コンパイルしていないプロジェクトで線が減らないようにするため。
+    - `import static` した field はこの規則の対象外とする。
     - この field の規則に限り、内側のクラスの supertype にプロジェクトの出力の `.class` が無くても、依存の jar に `.class` があれば「`.class` がある」と数え、隠され得ると判定しない。数えるのは jar のファイルだけで、jar の `.class` の中の field は調べない。
     - 内側のクラス自身の `.class` は、プロジェクトの出力で判定する。ほかの `.class` が無いソースの型の規則（継承したメンバー、無修飾の呼び出し、constructor など）は変わらない。
-    - この field が生成される field に隠され得るとき、次の呼び出しと method reference は後段の JavaParser の解決とバイトコード救済に渡さず診断に残す。止める単位は呼び出しで、同じ変数を使わない呼び出しの線は変わらない。
+    - この field が生成される field に隠され得るとき、次の呼び出しと method reference は後段の JavaParser の解決とバイトコード救済に渡さず診断に残す。止める単位は呼び出しで、同じ変数を使わない呼び出しの線は変わらない。ただし、呼び出しが `publishEvent` のときは、イベントを受け取るメソッドへの線は出る。
       - その field を受け手にする呼び出しと method reference、およびその結果を受け手にする連鎖の呼び出し
       - その field で型が決まった `var` の変数と、拡張 for の `var` の変数を受け手にする呼び出しと method reference。例は `var x = log; x.go("x")` と `for (var l : logs) l.go("x")` で、try-with-resources の `var` も含む。二段以上も含む（`var x = log; var y = x; y.go("x")`、`var z = x.child; z.go("x")`、`var xs = logs; for (var l : xs) l.go("x")`）。
       - その field を外側のインスタンスにする内側のクラスの生成（`log.new Q()`）と、その結果を使う呼び出し
       - その field が値になる switch 式（`->` の値と `yield` の値）と、代入の左辺がその field の式（`(log = null).go("x")`）を受け手にする呼び出しと method reference
   - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
-  - static import した型にも、同じ規則を使う。
   - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
   - field を使う式が当たったときは、呼び出しと同じく、文の全体を不採用にする。
 - **古い `.class` の記録を調べる範囲**: 受け手が型変数か交差型のときは、全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型の記録も調べる。static import した field を使う式は、import した型の書けない field も調べる。
@@ -123,3 +125,6 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
     - JavaParser が解決できない書き方では、診断に残る。条件式の中に書いた lambda と method reference（`g != null ? g : o -> z.f(o.s())`、`g != null ? g : z::f`）が当たる。
   - 継承元が欠けたクラスで、欠けた継承元に自身が宣言した入れ子の型と同じ名前の field があると、誤った線が出る。Java は式の先頭の名前を型より先に変数として解決するため。
     - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
+  - `import static` した field は、外側のクラスの無修飾の field が生成される field に隠され得るかの規則の対象外で、誤った線が残る。
+    - 例は、`import static a.Const.log;` した `log` を内側のクラスで `log.go("x")` と使い、内側のクラスに生成される `log` がある形。
+  - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
