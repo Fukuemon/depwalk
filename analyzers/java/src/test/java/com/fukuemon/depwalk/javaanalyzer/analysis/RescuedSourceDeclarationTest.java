@@ -73,6 +73,24 @@ class RescuedSourceDeclarationTest {
     }
 
     @Test
+    @DisplayName("同じ名前で引数の数が同じメソッドがあるとき、どの宣言にも線を出さず、未解決の診断になる")
+    void overloadWithSameArityIsNotRescued() throws Exception {
+        AnalysisTestSupport.Ran ran = run("""
+                package com.example;
+                public class Caller {
+                    void run() { helper(Missing.value()); }
+                    void helper(Object value) {}
+                    void helper(String value) {}
+                }
+                """);
+
+        assertEquals(List.of(), callees(ran));
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(diagnostic ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(diagnostic.get("code"))),
+                () -> ran.records().toString());
+    }
+
+    @Test
     @DisplayName("引数が配列、可変長、型変数、入れ子の型のとき、ソースの宣言に結び付く")
     void parameterTypeShapesBindToSourceDeclaration() throws Exception {
         AnalysisTestSupport.Ran ran = run("""
@@ -81,7 +99,7 @@ class RescuedSourceDeclarationTest {
                     static class Item {}
                     void run() {
                         array(Missing.value(), new int[0][0]);
-                        varargs(Missing.value(), "a", "b");
+                        varargs(Missing.value(), new String[0]);
                         generic(Missing.value(), 1);
                         nested(Missing.value(), new Item[0]);
                     }
@@ -92,8 +110,15 @@ class RescuedSourceDeclarationTest {
                 }
                 """);
 
-        assertSourceNode(ran, "java:com.example.Caller#array(java.lang.Object,int[][])", 10);
-        assertSourceNode(ran, "java:com.example.Caller#nested(java.lang.Object,com.example.Caller$Item[])", 13);
+        Map<String, Integer> expected = Map.of(
+                "java:com.example.Caller#array(java.lang.Object,int[][])", 10,
+                "java:com.example.Caller#varargs(java.lang.Object,java.lang.String[])", 11,
+                "java:com.example.Caller#generic(java.lang.Object,java.lang.Number)", 12,
+                "java:com.example.Caller#nested(java.lang.Object,com.example.Caller$Item[])", 13);
+        expected.forEach((callee, line) -> {
+            assertSourceNode(ran, callee, line);
+            assertEquals(Map.of("dispatch", "virtual"), edge(ran, callee).get("metadata"), callee);
+        });
         for (Map<String, Object> node : ran.byType("methodSymbol")) {
             assertEquals(null, AnalysisTestSupport.metadataOf(node).get("declarationOrigin"), node.toString());
         }
