@@ -126,6 +126,38 @@ class UnknownOverloadAboveDeclaringTypeTest {
                 () -> assertTrue(phases(ran).contains(GUARD), () -> ran.records().toString()));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            a/M.class | o -> D.mid("x")
+            a/M.class | D::mid
+            a/M.class | o -> mid("x")
+            a/D.class | o -> D.mid("x")
+            a/M.class | o -> D.smake("x").go("y")
+            """)
+    @DisplayName("書いた型から宣言元までの class が欠けるときは、static の呼び出しも疑う")
+    void staticCallThroughIncompleteSubclassIsStillSuspected(
+            String deleted, String expression, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, expression, List.of(deleted, "a/J.class"), List.of());
+
+        assertAll(
+                () -> assertTrue(!hasEdgeTo(ran, "java:a.A#mid(java.lang.Object)"), () -> ran.records().toString()),
+                () -> assertTrue(!hasEdgeTo(ran, "java:a.A#smake(java.lang.Object)"), () -> ran.records().toString()),
+                () -> assertTrue(!hasEdgeTo(ran, "java:a.F#go(java.lang.Object)"), () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).contains(GUARD), () -> ran.records().toString()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"o -> D.mid(\"x\")", "D::mid", "o -> mid(\"x\")"})
+    @DisplayName("子のクラスの名前で呼んでも、上の interface だけが欠けるときは疑わない")
+    void staticCallThroughCompleteSubclassKeepsEdge(String expression, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, expression, List.of("a/J.class"), List.of());
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(hasEdgeTo(ran, "java:a.M#mid(java.lang.String)"), () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).isEmpty(), () -> ran.records().toString()));
+    }
+
     @Test
     @DisplayName("文が先に不採用になっていても、疑わしい呼び出しは後段に渡さない")
     void outerCallInRejectedStatementIsAlsoStopped(@TempDir Path temp) throws Exception {
@@ -234,13 +266,15 @@ class UnknownOverloadAboveDeclaringTypeTest {
                         + "public Object w(Object o) { return o; } public Object z() { return null; } "
                         + "public Object v(Object... o) { return null; } public A self() { return this; } "
                         + "public static Object st(Object o) { return o; } public F make(Object o) { return null; } "
-                        + "public static F smake(Object o) { return null; } }",
+                        + "public static F smake(Object o) { return null; } "
+                        + "public static Object mid(Object o) { return o; } }",
                 "a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }",
                 "a/T.java", """
                         package a;
                         import java.util.function.Function;
                         import static a.A.smake;
                         import static a.A.st;
+                        import static a.D.mid;
                         public class T {
                             static Object apply(Function<Object, Object> f) {
                                 return f;
@@ -252,6 +286,8 @@ class UnknownOverloadAboveDeclaringTypeTest {
                         """.formatted(parameter, expression)));
         sources.put("a/B.java", parent.replace("/*generated*/", generated));
         sources.put("a/S.java", "package a; public class S { public static Object st(Object o) { return o; } }");
+        sources.put("a/M.java", "package a; public class M extends A { public static Object mid(String o) { return o; } }");
+        sources.put("a/D.java", "package a; public class D extends M { }");
         sources.put("a/K.java", "package a; public interface K { default Object st(Object o) { return o; } }");
         Path classes = temp.resolve("classes");
         AnalysisTestSupport.compileFixture(
@@ -267,6 +303,7 @@ class UnknownOverloadAboveDeclaringTypeTest {
         }
         sources.put("a/B.java", parent);
         sources.put("a/S.java", "package a; public class S { }");
+        sources.put("a/M.java", "package a; public class M extends A { }");
         sources.put("a/K.java", "package a; public interface K { }");
         Path workspace = temp.resolve("workspace");
         for (Map.Entry<String, String> source : sources.entrySet()) {

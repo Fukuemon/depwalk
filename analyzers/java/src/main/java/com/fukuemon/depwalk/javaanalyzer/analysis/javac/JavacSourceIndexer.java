@@ -1495,42 +1495,56 @@ final class JavacSourceIndexer {
                     && !method.getParameters().isEmpty()
                     && method.getEnclosingElement() instanceof TypeElement declaringType
                     && hasRequiredClassFile(declaringType)
-                    && !(isStaticCallUnaffectedByInterfaces(site, method, declaringType)
-                            && !hasSuperclassWithoutAnyClassFile(declaringType))
+                    && !isStaticCallUnaffectedByInterfaces(site, method, declaringType)
                     && missingSupertypeCache.computeIfAbsent(declaringType, this::hasSupertypeWithoutAnyClassFile);
         }
 
         /**
          * 型名か {@code import static} で呼ぶ static メソッドで、上の interface に生成されるメンバーによって
-         * 呼び出し先が変わらないかを判定する。interface の static メソッドは継承されないためである。
+         * 呼び出し先が変わらないかを判定する。interface の static メソッドは継承されないためである。書かれた型
+         * とその superclass のどれかに {@code .class} が無いときは当てはまらない。そこに生成される static
+         * メソッドが選ばれ得るためである。
          * {@code import static} は、囲むクラスのメンバーが同じ名前なら隠されるので、囲むクラスとその
-         * supertype のどれかに {@code .class} が無いときは当てはまらない。
+         * supertype のどれかに {@code .class} が無いときも当てはまらない。
          */
         private boolean isStaticCallUnaffectedByInterfaces(
                 TreePath site, ExecutableElement method, TypeElement declaringType) {
             if (!method.getModifiers().contains(Modifier.STATIC)) {
                 return false;
             }
-            if (site.getLeaf() instanceof MemberReferenceTree reference) {
-                return isTypeNameReceiver(new TreePath(site, reference.getQualifierExpression()));
-            }
-            if (!(site.getLeaf() instanceof MethodInvocationTree invocation)) {
-                return false;
-            }
-            if (invocation.getMethodSelect() instanceof MemberSelectTree select) {
-                return isTypeNameReceiver(new TreePath(new TreePath(site, select), select.getExpression()));
-            }
-            return !isMemberOfEnclosingType(site, declaringType) && !hasEnclosingWithoutAnyClassFile(site);
+            List<TypeElement> written = writtenTypesOfStaticCall(site, method, declaringType);
+            return !written.isEmpty()
+                    && written.stream()
+                            .noneMatch(type -> lacksAnyClassFile(type) || hasSuperclassWithoutAnyClassFile(type));
         }
 
-        private boolean hasEnclosingWithoutAnyClassFile(TreePath usage) {
-            for (TreePath p = usage.getParentPath(); p != null; p = p.getParentPath()) {
-                if (p.getLeaf() instanceof ClassTree && trees.getElement(p) instanceof TypeElement te
-                        && (lacksAnyClassFile(te) || hasSupertypeWithoutAnyClassFile(te))) {
-                    return true;
+        /**
+         * 型名で呼ぶ形は書かれた型名の型を、{@code import static} は宣言元のメンバーを取り込める import の型を
+         * 全て返す。どちらでもない形は空にする。
+         */
+        private List<TypeElement> writtenTypesOfStaticCall(
+                TreePath site, ExecutableElement method, TypeElement declaringType) {
+            TreePath qualifier = null;
+            if (site.getLeaf() instanceof MemberReferenceTree reference) {
+                qualifier = new TreePath(site, reference.getQualifierExpression());
+            } else if (site.getLeaf() instanceof MethodInvocationTree invocation) {
+                if (invocation.getMethodSelect() instanceof MemberSelectTree select) {
+                    qualifier = new TreePath(new TreePath(site, select), select.getExpression());
+                } else if (!isMemberOfEnclosingType(site, declaringType) && !hasEnclosingWithoutAnyClassFile(site)) {
+                    return staticImportedTypes(method.getSimpleName().toString()).stream()
+                            .filter(type -> type.equals(declaringType)
+                                    || declaringType.getKind() != ElementKind.INTERFACE
+                                            && types.isSubtype(
+                                                    types.erasure(type.asType()),
+                                                    types.erasure(declaringType.asType())))
+                            .toList();
                 }
             }
-            return false;
+            return qualifier != null
+                            && isTypeNameReceiver(qualifier)
+                            && trees.getElement(qualifier) instanceof TypeElement type
+                    ? List.of(type)
+                    : List.of();
         }
 
         /** 囲んでいるクラスのどれかが、宣言元の static メソッドをメンバーに持つかを判定する。 */
@@ -1542,6 +1556,16 @@ final class JavacSourceIndexer {
                                         && types.isSubtype(
                                                 types.erasure(te.asType()),
                                                 types.erasure(declaringType.asType())))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean hasEnclosingWithoutAnyClassFile(TreePath usage) {
+            for (TreePath p = usage.getParentPath(); p != null; p = p.getParentPath()) {
+                if (p.getLeaf() instanceof ClassTree && trees.getElement(p) instanceof TypeElement te
+                        && (lacksAnyClassFile(te) || hasSupertypeWithoutAnyClassFile(te))) {
                     return true;
                 }
             }
