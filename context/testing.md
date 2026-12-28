@@ -84,7 +84,7 @@ Gradle の model の取得（Tooling API、daemon、provider の配布）を、�
 ## Runtime Requirements
 
 - Go の unit テストと contract テストは、fake analyzer（任意の実行ファイル）で動くため、JVM を要らない。
-- 実際の Analyzer の jar を起動するのは、E2E と、Java の `MultiModuleFixtureEquivalenceTest` である。どちらも Analyzer の JDK と build 済みの fat jar を要る。JDK のバージョンは `mise.toml` にある。
+- 実際の Analyzer の jar を起動するのは、E2E と、Java の `MultiModuleFixtureEquivalenceTest` と `MissingJdkCompilerTest` である。いずれも Analyzer の JDK と build 済みの fat jar を要る。JDK のバージョンは `mise.toml` にある。
   - Java の側は、`./gradlew test` が先に fat jar を作る。
   - CI は、JVM の要らない Go の job と、JDK と Gradle の build を使う Java と E2E の job に分ける。
 - `./gradlew test` は、実際の Gradle を起動するテストのために、ネットワークを要る。
