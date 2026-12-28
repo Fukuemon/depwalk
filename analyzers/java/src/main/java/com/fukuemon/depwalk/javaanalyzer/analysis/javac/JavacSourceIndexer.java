@@ -1731,6 +1731,7 @@ final class JavacSourceIndexer {
         /**
          * field を使う式が、{@code .class} にだけある同じ名前の field に隠されるかを判定する。無修飾の名前は
          * 使用位置を囲むクラスから、修飾した名前は受け手の型から、javac が選んだ宣言元より下の型を調べる。
+         * {@code import static} した field は対象にしない。
          */
         private boolean isHiddenByClassOnlyField(TreePath use) {
             if (classOnlyFieldsByOwner.isEmpty()) {
@@ -1747,6 +1748,9 @@ final class JavacSourceIndexer {
                 TypeMirror receiver = trees.getTypeMirror(new TreePath(use, select.getExpression()));
                 return receiver != null && upperBoundTypes(receiver).stream()
                         .anyMatch(type -> hasClassOnlyFieldBelow(type, declaringType, name));
+            }
+            if (!walkToDeclaringClass(use, declaringType).foundEnclosing()) {
+                return false;
             }
             for (TreePath p = use.getParentPath(); p != null; p = p.getParentPath()) {
                 if (p.getLeaf() instanceof ClassTree && trees.getElement(p) instanceof TypeElement te) {

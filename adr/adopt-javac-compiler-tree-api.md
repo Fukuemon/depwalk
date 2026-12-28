@@ -40,7 +40,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
     - 引数の数ではなく constructor の数を比べるのは、ローカルクラスの constructor が捕捉した値の引数を `.class` に持ち、引数の数がソースとずれるため。
     - 明示の constructor を持たない型には、この記録をしない。
   - ローカルクラスとその member の型（スタブを差し込まない型）の `.class` にだけあり、ソースに宣言が無い field を記録する。synthetic の field は除き、interface は対象にしない。
-    - 記録した field に隠される field（継承した field、外側のクラスの field、static import した field）を使う文は、文の全体で javac の結果を使わない。
+    - 記録した field に隠される field（継承した field、外側のクラスの field）を使う文は、文の全体で javac の結果を使わない。
     - その隠される field を使う呼び出しと method reference は、後段の JavaParser の解決とバイトコード救済に渡さず診断に残す。診断の `resolutionPhase` は同じ `generated-member-guard` にする。
       - 後段の解決は生成される field を知らないため、javac の索引が不採用にしても、隠された field の型への同じ誤った線を出し直す。
     - 対象にする書き方は、`log`、`this.log`、`L.this.log`、`new L().log` のような受け手の型を通す参照、そのローカルクラスを継承する型や、内側の匿名クラスからの使用。
@@ -136,6 +136,6 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
     - JavaParser が解決できない書き方では、診断に残る。条件式の中に書いた lambda と method reference（`g != null ? g : o -> z.f(o.s())`、`g != null ? g : z::f`）が当たる。
   - 継承元が欠けたクラスで、欠けた継承元に自身が宣言した入れ子の型と同じ名前の field があると、誤った線が出る。Java は式の先頭の名前を型より先に変数として解決するため。
     - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
-  - 内側のクラスで外側のクラスの無修飾の field が生成される field に隠され得るかの規則では、`import static` した field が対象外で、誤った線が残る。ローカルクラスの `.class` にだけある field の対象では、static import した field も後段を止める。
-    - 例は、`import static a.Const.log;` した `log` を内側のクラスで `log.go("x")` と使い、内側のクラスに生成される `log` がある形。
+  - `import static` した field は、生成される field に隠され得るかの規則でも、ローカルクラスの `.class` にだけある field の対象でも対象外で、誤った線が残る。
+    - 例は、`import static a.Const.log;` した `log` を内側のクラスかローカルクラスで `log.go("x")` と使い、そのクラスに生成される `log` がある形。
   - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
