@@ -181,6 +181,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - 内側のクラス自身の `.class` は、プロジェクトの出力で判定する。継承したメンバー、無修飾の呼び出し、constructor の規則もプロジェクトの出力で判定する。
     - 宣言元より上の superclass と interface のどれかに `.class` が無いメソッドの呼び出しと method reference は採用せず、文の全体で javac の結果を使わない。
       - 宣言元の型自身に `.class` が無いとき、仮引数の無いメソッド、field の参照は対象にしない。匿名クラスは外側の名前のある型で判定し、可変長引数のメソッドは引数を渡さない呼び出しを含めて対象にする。
+      - 宣言元の superclass がすべて `.class` を持つときは、型名で呼ぶ static の呼び出しと型名の static の method reference を対象にしない。囲むクラスとその supertype のすべてに `.class` がある `import static` の呼び出しも対象にしない。
       - 上の型の `.class` が依存の jar にあるときは、`.class` があるとみなす。
     - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
     - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
@@ -208,15 +209,26 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - `.class` が無いローカルクラスには、この記録が無い。
         - そのクラスで使う継承した field は、後段を止めない。
         - 外側のクラスの field は、「内側のクラスかその supertype に `.class` が無いために、外側のクラスの無修飾の field が生成される field に隠され得る」という規則で止まる。
-    - 宣言元より上の superclass と interface のどれかに `.class` が無いために、選んだメソッドより適した overload が生成され得るメソッドの呼び出しと method reference
+    - 宣言元より上の superclass と interface のどれかに `.class` が無いために、選んだメソッドより適した overload が生成され得るメソッドの呼び出しと method reference。および、その呼び出しの戻り値を受け手にする呼び出しと method reference
+      - この規則で止める呼び出しの戻り値を受け手にする呼び出しと method reference も、後段を止めて診断に残す。
+        - 例は `a.make("x").go("y")`、`var r = a.make("x"); r.go("y")`、`a.make("x")::go`。
+        - 受け手のたどり方は、生成される field に隠され得る field の場合と同じにする。field の参照や `var` の変数などをたどり、引数はたどらない。
+        - 対象外にした呼び出しの戻り値を受け手にする呼び出しと method reference は、後段を止めない。
       - 上の型の `.class` が依存の jar にあるときは、`.class` があるとみなす。
       - 宣言元の型自身に `.class` が無いときは対象にしない。匿名クラスは、外側の名前のある型で判定する。コンパイルしていないプロジェクトで、引数のある呼び出しがすべて解決できなくなるため。
       - 仮引数の無いメソッドは対象にしない。上の型に同じ形が生成されても override するため、選ぶ先は変わらない。可変長引数のメソッドは仮引数があるので、引数を渡さない呼び出しを含めて対象にする。
       - field の参照は対象にしない。宣言元の field が上の型の field を隠すため。
+      - 宣言元の superclass がすべてプロジェクトの出力か依存の jar に `.class` を持つときは、次の static の呼び出しと method reference を対象にしない。interface の static メソッドは継承されないため、呼び出し先が変わらない。
+        - 型名で呼ぶ static の呼び出し（`A.of("x")`、`E.valueOf("ONE")`）と型名の static の method reference（`A::of`）
+        - `import static` した呼び出し。
+          - ただし、囲むクラス（匿名クラスとローカルクラスを含む外側の全てのクラス）とその supertype のどれかに `.class` が無いときは対象にする。同じ名前のメソッドがそのメンバーに生成されると、`import static` より先に選ばれるため。
+      - 次の static の呼び出しは、対象にする。
+        - 宣言元の superclass のどれかに `.class` が無い場合（依存の jar にある場合を除く）。superclass の static メソッドは継承されるため。
+        - 式を通す `x.of("x")` と、クラスの中からの無修飾の `of("x")`
   - ほかの不採用の条件には広げず、対象外の不採用の呼び出しは後段の JavaParser の解決とバイトコード救済に進む。
-  - 宣言元より上の型の `.class` だけが無い、一部だけビルドしたプロジェクトでは、生成されるメソッドが実際には無くても、正しい線が診断になる。上の型が interface だけの場合や、static メソッドの呼び出しも当たる。
-    - 例は、interface を実装する record の static な factory メソッド。
-    - interface `I` を実装する `record R(int x) implements I` の `r.equals("x")` も、`I` の `.class` が無いと診断になる。`I` に `equals(String)` が生成されると選ぶ先が変わるため。
+  - 宣言元より上の型の `.class` だけが無い、一部だけビルドしたプロジェクトでは、生成されるメソッドが実際には無くても、正しい線が診断になる。
+    - 上の型が interface だけの場合は、instance メソッドの呼び出しと、式を通すか無修飾の static の呼び出しが当たる。上の superclass に `.class` が無い場合は、static メソッドの呼び出しも当たる。
+    - interface `I` を実装する `record R(int x) implements I` の `r.equals("x")` は、`I` の `.class` が無いと診断になる。`I` に `equals(String)` が生成されると選ぶ先が変わるため。
   - strict モードでは、診断が 1 件でも残ると解析が失敗してグラフを出さないため、失敗する解析が増える。`.class` がそろっていても、ローカルクラスに生成される field が後段を止める対象に当たると診断になり、解析が失敗してグラフを出さない。
 - **制約**: 後段を止める対象に当たらない不採用の呼び出しは、JavaParser の解決とバイトコード救済に進む。
   - 後段の JavaParser かバイトコード救済が解決する呼び出しは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
@@ -227,8 +239,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - `class M extends L` が `log` を使うと、呼び出し先は外側の `log` の型のメソッドだが、`.class` がそろっていても後段を止めて診断に残す。
   - 次の形では、生成されるメンバーを反映しない線や、誤った線が残る。
     - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
-    - 宣言元より上の superclass と interface のどれかに `.class` が無いメソッドの呼び出しでも、その戻り値を受け手にする呼び出しは後段を止めないため、誤った線が残る。
-      - 生成される `B#make(String)` が正しい呼び出し先で `Lg2` を返すのに、ソースの `A#make(Object)` が `Lg` を返す場合が当たる。`a.make("x").go("y")` と `var r = a.make("x"); r.go("y")` では、呼び出し `make` は診断になるが、`go` は `Lg#go` への線が出る。
+    - 宣言元より上の superclass と interface のどれかに `.class` が無いメソッドの呼び出しでも、戻り値を引数に渡す形は後段を止めないため、誤った線が残る。
+      - 引数はたどらないため、`for (var r : List.of(a.make("x")))` のように引数に渡す形は止めない。
     - 宣言元より上の superclass か interface の `.class` が依存の jar にあり、その型に生成されたメソッドがあるときは、宣言元のメソッドへの誤った線が残る。
     - 外側のクラスの無修飾の field が生成される field に隠され得る場合でも、引数に渡す次の形は後段を止めないため、誤った線が残る。ローカルクラスの `.class` にだけある field に隠される field を引数に渡す形でも、同じく後段を止めないため誤った線が残る。
       - `h.take(log)` の overload の選択
@@ -245,6 +257,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
     - `import static` した field は、生成される field に隠され得るかの規則でも、ローカルクラスの `.class` にだけある field の対象でも対象外で、誤った線が残る。
       - 例は、`import static a.Const.log;` した `log` を内側のクラスかローカルクラスで `log.go("x")` と使い、そのクラスに生成される `log` がある形。
+    - `import static a.A.of;` した `of("x")` を、`S` を継承するクラス `U` で呼び、`S` に static の `of` が生成される形では、`S` の `.class` だけが欠けると、`A.of` への誤った線が出る。
     - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
