@@ -19,7 +19,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 例外として、interface を実装する匿名クラスの生成（`new Object() {}` を含む）は、javac より先に JavaParser の解決を使う。
   - javac が使えないとき、呼び出しの位置が合わないとき、javac が不採用にしたときは、原則として JavaParser の解決と、失敗したときのバイトコード救済および除外の分類に進む。欠落か ERROR がある文は文の全体で不採用とし、生成した member の bytecode の救済と external の分類は残す。
   - 例外として、生成されるメンバーを知れないために呼び出し先が分からない呼び出しは、JavaParser の解決とバイトコード救済の両方に渡さず、`JAVA_UNRESOLVED_SYMBOL` の診断に残す。
-    - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進む。
+    - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進み、同じ変数を使わない呼び出しの線は変わらない。
     - 後段の解決は生成されるメンバーを知らず、javac の索引が不採用にしても同じ誤った線を出し直すため。
     - ほかの不採用の条件には広げず、後段を止める対象は、内側のクラスかその supertype に `.class` が無いために外側のクラスの無修飾の field が生成される field に隠され得る呼び出しに限る。
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
@@ -50,7 +50,13 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 無修飾の呼び出しで、選んだクラスより内側の囲んでいるクラスか、その supertype に `.class` が無い場合は採用しない。static import で選んだときは、全ての囲んでいるクラスを調べる。
   - 外側のクラスの無修飾の field を使う式で、使用位置との間の内側のクラスかその supertype に `.class` が無い場合は採用せず、文の単位で不採用にする。
     - ソースのある型を対象にし、外側のクラスと field を宣言した型の両方に `.class` があるときだけこの規則を使う。コンパイルしていないプロジェクトで線が減らないようにするため。
-    - この field を受け手にする呼び出しと method reference（その結果を受け手にする連鎖の呼び出しを含む）は、後段の JavaParser の解決とバイトコード救済に渡さず診断に残す。
+    - この field の規則に限り、内側のクラスの supertype にプロジェクトの出力の `.class` が無くても、依存の jar に `.class` があれば「`.class` がある」と数え、隠され得ると判定しない。数えるのは jar のファイルだけで、jar の `.class` の中の field は調べない。
+    - 内側のクラス自身の `.class` は、プロジェクトの出力で判定する。ほかの `.class` が無いソースの型の規則（継承したメンバー、無修飾の呼び出し、constructor など）は変わらない。
+    - この field が生成される field に隠され得るとき、次の呼び出しと method reference は後段の JavaParser の解決とバイトコード救済に渡さず診断に残す。止める単位は呼び出しで、同じ変数を使わない呼び出しの線は変わらない。
+      - その field を受け手にする呼び出しと method reference、およびその結果を受け手にする連鎖の呼び出し
+      - その field で型が決まった `var` の変数と、拡張 for の `var` の変数を受け手にする呼び出しと method reference。例は `var x = log; x.go("x")` と `for (var l : logs) l.go("x")` で、try-with-resources の `var` も含む。二段以上も含む（`var x = log; var y = x; y.go("x")`、`var z = x.child; z.go("x")`、`var xs = logs; for (var l : xs) l.go("x")`）。
+      - その field を外側のインスタンスにする内側のクラスの生成（`log.new Q()`）と、その結果を使う呼び出し
+      - その field が値になる switch 式（`->` の値と `yield` の値）と、代入の左辺がその field の式（`(log = null).go("x")`）を受け手にする呼び出しと method reference
   - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
   - static import した型にも、同じ規則を使う。
   - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
@@ -94,15 +100,20 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - JavaParser と javac の 2 つの構文木の間で呼び出し位置の正規化を揃え続ける必要がある。
   - 位置の不一致件数を `callSites=` 行に記録して回帰を検知する。
 - 欠落か ERROR がある文では、javac が正しく解決できた呼び出しも JavaParser の解決と救済へ進み、解決できなければ診断が増える。
+  - 生成される field に隠され得る外側のクラスの無修飾の field を使う文も、文の全体で javac の結果を使わない。条件式の中の lambda のように JavaParser が解決できない書き方では、同じ文の正しい線も消えて診断になる。
+  - 匿名クラスの本体が 1 つの文に入る形では、本体の中の呼び出しが原因でも、外側の正しい線が診断になる。
 - `.class` が無いソースの型を通る継承メンバーと、`.class` が無く明示の constructor を持つ型の constructor は、javac で解決しない。コンパイルしていないプロジェクトでは、JavaParser が解決できないこれらの呼び出しが診断に残り、strict の終了コードは 1 になる。
 - 後段を止めて診断に残す呼び出しは、strict モードでは診断が 1 件でも残ると解析が失敗してグラフを出さないため、失敗する解析が増える。
 - 後段を止めない不採用の呼び出し（文の単位の不採用と、ほかの `.class` が無いソースの型の不採用）は、JavaParser かバイトコード救済が解決すると線が出る。lambda の中でない単純な呼び出しなどでは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
 - 次の形では、生成されるメンバーを反映しない線や、後段の解決による誤った線が残る。
   - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
   - 宣言元より上の superclass と interface に `.class` が無い形は調べない。
-  - 外側のクラスの無修飾の field が生成される field に隠され得る場合でも、次の形は後段を止めないため誤った線が残る。
-    - field を変数に入れてから呼ぶ形（`var x = log; x.go()`）。
-    - field を引数に渡す呼び出しの overload の選択（`h.take(log)`）。
+  - 外側のクラスの無修飾の field が生成される field に隠され得る場合でも、引数に渡す次の形は後段を止めないため、誤った線が残る。
+    - `h.take(log)` の overload の選択
+    - `Objects.requireNonNull(log).go("x")` のように、引数で型が決まる generic メソッドの結果
+    - `logs.forEach(l -> l.go("x"))` の lambda の引数
+  - 外側のクラスの無修飾の field（`log`）を継承しているとき、外側のクラスか、`log` を宣言した親クラスのどちらかに `.class` が無ければ、生成される field に隠され得ると判定しない。その形では、生成される field があると、継承した `log` の型への線が残る。
+  - 内側のクラスの親が依存の jar にあり、その親に生成された `log` があるときは、外側のクラスの無修飾の field への誤った線が残る。
   - ローカルクラスの `.class` にだけある field が継承した field か外側のクラスの field を隠す形は、`.class` がそろっていても、後段か索引が隠れる前の field の型への線を出す。
   - 古い `.class` がある交差型の受け手の呼び出し `z.f(...)` は、javac の索引が不採用にするが、後段は止めない。
     - JavaParser が解決できる書き方（`z.f("x")`、条件式の中でない lambda の `z.f(o.s())` など）では、JavaParser の解決が交差型の上限のクラスにあるソースのメソッドへの線を出す。条件式の外に書いた method reference（`return z::f;`、`Function<String, Object> h = z::f;`、`q.map(z::f)`）も、同じくソースのメソッドへの線を出す。
