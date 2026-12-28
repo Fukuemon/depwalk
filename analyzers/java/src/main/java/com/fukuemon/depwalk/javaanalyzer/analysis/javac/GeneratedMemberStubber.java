@@ -42,7 +42,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.stream.Collectors;
 import javax.tools.ForwardingJavaFileManager;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -1056,19 +1055,29 @@ final class GeneratedMemberStubber {
         }
     }
 
-    /** {@code .class} が宣言する field の名前を返す。synthetic は含めず、{@code .class} が無いか読めない場合は空。 */
-    Set<String> readClassFieldNames(String binaryName) {
+    /** {@code genericDescriptor} が {@code null} なら、型が generic で descriptor からは型を言い切れない。 */
+    record ClassField(String genericDescriptor, boolean isPrivate) {
+    }
+
+    /** {@code .class} が宣言する field を名前で引く。synthetic は含めず、{@code .class} が無いか読めない場合は空。 */
+    Map<String, ClassField> readClassFields(String binaryName) {
         Path classFile = findProjectClassFile(binaryName.replace('.', '/'));
         if (classFile == null) {
-            return Set.of();
+            return Map.of();
         }
         try {
-            return ClassFile.of().parse(classFile).fields().stream()
-                    .filter(field -> !field.flags().has(AccessFlag.SYNTHETIC))
-                    .map(field -> field.fieldName().stringValue())
-                    .collect(Collectors.toSet());
+            Map<String, ClassField> fields = new HashMap<>();
+            for (var field : ClassFile.of().parse(classFile).fields()) {
+                if (!field.flags().has(AccessFlag.SYNTHETIC)) {
+                    fields.put(field.fieldName().stringValue(), new ClassField(
+                            field.findAttribute(Attributes.signature()).isPresent()
+                                    ? null : field.fieldType().stringValue(),
+                            field.flags().has(AccessFlag.PRIVATE)));
+                }
+            }
+            return fields;
         } catch (IOException | RuntimeException e) {
-            return Set.of();
+            return Map.of();
         }
     }
 
