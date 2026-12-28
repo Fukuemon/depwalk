@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -48,6 +49,80 @@ class UnknownOverloadAboveDeclaringTypeTest {
                 () -> assertTrue(!hasEdgeTo(ran, DECLARED_W), () -> ran.records().toString()),
                 () -> assertTrue(!hasEdgeTo(ran, "java:a.A#st(java.lang.Object)"), () -> ran.records().toString()),
                 () -> assertTrue(!hasEdgeTo(ran, "java:a.A#v(java.lang.Object[])"), () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).contains(GUARD), () -> ran.records().toString()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "o -> a.make(\"x\").go(\"y\")",
+        "o -> a.make(\"x\").next.go(\"y\")",
+        "o -> { var r = a.make(\"x\"); return r.go(\"y\"); }",
+        "o -> apply(a.make(\"x\")::go)",
+        "o -> A.smake(\"x\").go(\"y\")",
+        "o -> smake(\"x\").go(\"y\")"
+    })
+    @DisplayName("疑わしい呼び出しの戻り値を受け手にする呼び出しも、診断に残る")
+    void callOnSuspectedReturnValueLeavesDiagnostic(String expression, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, expression, List.of("a/B.class"), List.of());
+
+        assertAll(
+                () -> assertEquals(1, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(!hasEdgeTo(ran, "java:a.F#go(java.lang.Object)"), () -> ran.records().toString()),
+                () -> assertEquals(2, phases(ran).stream().filter(GUARD::equals).count(),
+                        () -> ran.records().toString()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "o -> A.st(\"x\")",
+        "A::st",
+        "o -> st(\"x\")",
+        "o -> A.smake(\"x\").go(\"y\")",
+        "o -> smake(\"x\").go(\"y\")"
+    })
+    @DisplayName("上の interface だけが欠けるとき、型名と import static で呼ぶ static は疑わない")
+    void staticCallByTypeNameKeepsEdgeWhenOnlyInterfaceIsMissing(String expression, @TempDir Path temp)
+            throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, expression, List.of("a/J.class"), List.of());
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(phases(ran).isEmpty(), () -> ran.records().toString()),
+                () -> assertTrue(ran.byType("callEdge").stream()
+                                .anyMatch(e -> String.valueOf(e.get("calleeMethodId")).startsWith("java:a.A#s")),
+                        () -> ran.records().toString()));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            a/B.class | A::st
+            a/B.class | o -> st("x")
+            a/C.class | o -> A.st("x")
+            a/J.class | o -> a.st("x")
+            a/J.class | o -> new A() { Object r() { return st("x"); } }.r()
+            """)
+    @DisplayName("superclass が欠けるときと、式やクラスの中から呼ぶ static は疑う")
+    void otherStaticCallsAreStillSuspected(String deleted, String expression, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, expression, List.of(deleted), List.of());
+
+        assertAll(
+                () -> assertTrue(!hasEdgeTo(ran, "java:a.A#st(java.lang.Object)"), () -> ran.records().toString()),
+                () -> assertTrue(phases(ran).contains(GUARD), () -> ran.records().toString()));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            a/S.class | o -> new S() { Object r() { return st("x"); } }.r()
+            a/K.class | o -> new K() { Object r() { return st("x"); } }.r()
+            a/S.class | o -> new S() { Object r() { return new Object() { Object q() { return st("x"); } }.q(); } }.r()
+            """)
+    @DisplayName("囲むクラスか継承元が欠けるときは、import static の呼び出しも疑う")
+    void staticImportUnderIncompleteEnclosingTypeIsStillSuspected(
+            String deleted, String expression, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(temp, expression, List.of(deleted, "a/J.class"), List.of());
+
+        assertAll(
+                () -> assertTrue(!hasEdgeTo(ran, "java:a.A#st(java.lang.Object)"), () -> ran.records().toString()),
                 () -> assertTrue(phases(ran).contains(GUARD), () -> ran.records().toString()));
     }
 
@@ -154,22 +229,30 @@ class UnknownOverloadAboveDeclaringTypeTest {
         Map<String, String> sources = new HashMap<>(Map.of(
                 "a/J.java", "package a; public interface J {}",
                 "a/C.java", "package a; public class C implements J {}",
-                "a/F.java", "package a; public class F { public Object go(Object o) { return o; } }",
+                "a/F.java", "package a; public class F { public F next; public Object go(Object o) { return o; } }",
                 "a/A.java", "package a; public class A extends B { public F field; "
                         + "public Object w(Object o) { return o; } public Object z() { return null; } "
                         + "public Object v(Object... o) { return null; } public A self() { return this; } "
-                        + "public static Object st(Object o) { return o; } }",
+                        + "public static Object st(Object o) { return o; } public F make(Object o) { return null; } "
+                        + "public static F smake(Object o) { return null; } }",
                 "a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }",
                 "a/T.java", """
                         package a;
                         import java.util.function.Function;
+                        import static a.A.smake;
+                        import static a.A.st;
                         public class T {
+                            static Object apply(Function<Object, Object> f) {
+                                return f;
+                            }
                             Function<%1$s, Object> run(Function<%1$s, Object> g, A a) {
                                 return g != null ? g : %2$s;
                             }
                         }
                         """.formatted(parameter, expression)));
         sources.put("a/B.java", parent.replace("/*generated*/", generated));
+        sources.put("a/S.java", "package a; public class S { public static Object st(Object o) { return o; } }");
+        sources.put("a/K.java", "package a; public interface K { default Object st(Object o) { return o; } }");
         Path classes = temp.resolve("classes");
         AnalysisTestSupport.compileFixture(
                 temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), sources);
@@ -183,6 +266,8 @@ class UnknownOverloadAboveDeclaringTypeTest {
             classpath.add(jar.toString());
         }
         sources.put("a/B.java", parent);
+        sources.put("a/S.java", "package a; public class S { }");
+        sources.put("a/K.java", "package a; public interface K { }");
         Path workspace = temp.resolve("workspace");
         for (Map.Entry<String, String> source : sources.entrySet()) {
             AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());

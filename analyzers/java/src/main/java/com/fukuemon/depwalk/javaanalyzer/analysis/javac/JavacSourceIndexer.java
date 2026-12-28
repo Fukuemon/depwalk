@@ -1079,7 +1079,7 @@ final class JavacSourceIndexer {
                                 new TreePath(new TreePath(path, select), select.getExpression()))) {
                     unknownTargetSites.add(key);
                 }
-                if (mayHaveGeneratedOverloadAbove(trees.getElement(path))) {
+                if (mayHaveGeneratedOverloadAbove(path)) {
                     unknownTargetSites.add(key);
                 }
 
@@ -1161,7 +1161,7 @@ final class JavacSourceIndexer {
                 SiteKey key = siteKeyOf(start, end, CallSiteId.CallKind.METHOD_REFERENCE);
                 indexedSites.add(key);
                 if (dependsOnHideableField(new TreePath(path, tree.getQualifierExpression()))
-                        || mayHaveGeneratedOverloadAbove(trees.getElement(path))) {
+                        || mayHaveGeneratedOverloadAbove(path)) {
                     unknownTargetSites.add(key);
                 }
                 adopt(key, statementTainted ? null : resolveMemberReference(path, tree));
@@ -1183,7 +1183,7 @@ final class JavacSourceIndexer {
             }
             return constructorReference
                     ? buildConstructorCall(exec, exec.getParameters().size(), exec.isVarArgs())
-                    : buildMethodReferenceCall(qualifierMirror, exec);
+                    : buildMethodReferenceCall(path, qualifierMirror, exec);
         }
 
         /** {@code var} 変数・拡張 for の {@code var}・型省略 lambda 引数など、ソース上で型が推論されているか。 */
@@ -1343,7 +1343,7 @@ final class JavacSourceIndexer {
             }
             String methodName = exec.getSimpleName().toString();
             int argCount = tree.getArguments().size();
-            if (mayHaveGeneratedOverloadAbove(exec)
+            if (mayHaveGeneratedOverloadAbove(callPath)
                     || hasUnresolvableMemberInHierarchy(declaringType, methodName, argCount, false, true)) {
                 return null;
             }
@@ -1430,14 +1430,15 @@ final class JavacSourceIndexer {
                     false);
         }
 
-        private ResolvedCall buildMethodReferenceCall(TypeMirror qualifierMirror, ExecutableElement exec) {
+        private ResolvedCall buildMethodReferenceCall(
+                TreePath path, TypeMirror qualifierMirror, ExecutableElement exec) {
             if (!(exec.getEnclosingElement() instanceof TypeElement declaringType)) {
                 return null;
             }
             String methodName = exec.getSimpleName().toString();
             int paramCount = exec.getParameters().size();
             boolean isVarargs = exec.isVarArgs();
-            if (mayHaveGeneratedOverloadAbove(exec)
+            if (mayHaveGeneratedOverloadAbove(path)
                     || hasUnresolvableMemberInHierarchy(declaringType, methodName, paramCount, isVarargs, true)) {
                 return null;
             }
@@ -1483,17 +1484,86 @@ final class JavacSourceIndexer {
         }
 
         /**
-         * 選んだメソッドより適した overload が、宣言元より上の型に生成され得るかを判定する。仮引数の無いメソッドは、
-         * 上の型に同じ形が生成されても override するので疑わない。宣言元に {@code .class} が無いときも疑わない。
-         * コンパイルしていないプロジェクトで、引数のある呼び出しがすべて解決できなくなるためである。
+         * 呼び出しか method reference が選んだメソッドより適した overload が、宣言元より上の型に生成され得るかを
+         * 判定する。仮引数の無いメソッドは、上の型に同じ形が生成されても override するので疑わない。宣言元に
+         * {@code .class} が無いときも疑わない。コンパイルしていないプロジェクトで、引数のある呼び出しが
+         * すべて解決できなくなるためである。
          */
-        private boolean mayHaveGeneratedOverloadAbove(Element selected) {
-            return selected instanceof ExecutableElement method
+        private boolean mayHaveGeneratedOverloadAbove(TreePath site) {
+            return trees.getElement(site) instanceof ExecutableElement method
                     && method.getKind() == ElementKind.METHOD
                     && !method.getParameters().isEmpty()
                     && method.getEnclosingElement() instanceof TypeElement declaringType
                     && hasRequiredClassFile(declaringType)
+                    && !(isStaticCallUnaffectedByInterfaces(site, method, declaringType)
+                            && !hasSuperclassWithoutAnyClassFile(declaringType))
                     && missingSupertypeCache.computeIfAbsent(declaringType, this::hasSupertypeWithoutAnyClassFile);
+        }
+
+        /**
+         * 型名か {@code import static} で呼ぶ static メソッドで、上の interface に生成されるメンバーによって
+         * 呼び出し先が変わらないかを判定する。interface の static メソッドは継承されないためである。
+         * {@code import static} は、囲むクラスのメンバーが同じ名前なら隠されるので、囲むクラスとその
+         * supertype のどれかに {@code .class} が無いときは当てはまらない。
+         */
+        private boolean isStaticCallUnaffectedByInterfaces(
+                TreePath site, ExecutableElement method, TypeElement declaringType) {
+            if (!method.getModifiers().contains(Modifier.STATIC)) {
+                return false;
+            }
+            if (site.getLeaf() instanceof MemberReferenceTree reference) {
+                return isTypeNameReceiver(new TreePath(site, reference.getQualifierExpression()));
+            }
+            if (!(site.getLeaf() instanceof MethodInvocationTree invocation)) {
+                return false;
+            }
+            if (invocation.getMethodSelect() instanceof MemberSelectTree select) {
+                return isTypeNameReceiver(new TreePath(new TreePath(site, select), select.getExpression()));
+            }
+            return !isMemberOfEnclosingType(site, declaringType) && !hasEnclosingWithoutAnyClassFile(site);
+        }
+
+        private boolean hasEnclosingWithoutAnyClassFile(TreePath usage) {
+            for (TreePath p = usage.getParentPath(); p != null; p = p.getParentPath()) {
+                if (p.getLeaf() instanceof ClassTree && trees.getElement(p) instanceof TypeElement te
+                        && (lacksAnyClassFile(te) || hasSupertypeWithoutAnyClassFile(te))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** 囲んでいるクラスのどれかが、宣言元の static メソッドをメンバーに持つかを判定する。 */
+        private boolean isMemberOfEnclosingType(TreePath usage, TypeElement declaringType) {
+            for (TreePath p = usage.getParentPath(); p != null; p = p.getParentPath()) {
+                if (p.getLeaf() instanceof ClassTree && trees.getElement(p) instanceof TypeElement te
+                        && (te.equals(declaringType)
+                                || declaringType.getKind() != ElementKind.INTERFACE
+                                        && types.isSubtype(
+                                                types.erasure(te.asType()),
+                                                types.erasure(declaringType.asType())))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean hasSuperclassWithoutAnyClassFile(TypeElement start) {
+            TypeMirror superclass = start.getSuperclass();
+            while (superclass instanceof DeclaredType dt && dt.asElement() instanceof TypeElement type) {
+                if (lacksAnyClassFile(type)) {
+                    return true;
+                }
+                superclass = type.getSuperclass();
+            }
+            return false;
+        }
+
+        /** プロジェクトの出力にも依存の jar にも {@code .class} が無いかを判定する。 */
+        private boolean lacksAnyClassFile(TypeElement type) {
+            return lacksClassFile(type)
+                    && !dependencyJarClassFiles.test(
+                            elements.getBinaryName(type).toString().replace('.', '/') + ".class");
         }
 
         /**
@@ -1634,10 +1704,7 @@ final class JavacSourceIndexer {
                 if (!seen.add(type)) {
                     continue;
                 }
-                if (type != start
-                        && lacksClassFile(type)
-                        && !dependencyJarClassFiles.test(
-                                elements.getBinaryName(type).toString().replace('.', '/') + ".class")) {
+                if (type != start && lacksAnyClassFile(type)) {
                     return true;
                 }
                 for (TypeMirror supertype : types.directSupertypes(type.asType())) {
@@ -1662,8 +1729,8 @@ final class JavacSourceIndexer {
         }
 
         /**
-         * 式の型が、生成される field に隠され得る field で決まるかを判定する。引数はたどらない。
-         * そのような field で型が決まった変数も当てはまる。
+         * 式の型が、生成される field に隠され得る field か、上の型に生成される overload があり得る呼び出しで
+         * 決まるかを判定する。引数はたどらない。そのような式で型が決まった変数も当てはまる。
          * 長い連鎖で stack が足りなくなるので、再帰を使わずにたどる。
          */
         private boolean dependsOnHideableField(TreePath expression) {
@@ -1685,6 +1752,8 @@ final class JavacSourceIndexer {
                     pending.push(new TreePath(path, parenthesized.getExpression()));
                 } else if (leaf instanceof ArrayAccessTree access) {
                     pending.push(new TreePath(path, access.getExpression()));
+                } else if (leaf instanceof MethodInvocationTree && mayHaveGeneratedOverloadAbove(path)) {
+                    return true;
                 } else if (leaf instanceof MethodInvocationTree invocation
                         && invocation.getMethodSelect() instanceof MemberSelectTree) {
                     pending.push(new TreePath(path, invocation.getMethodSelect()));
