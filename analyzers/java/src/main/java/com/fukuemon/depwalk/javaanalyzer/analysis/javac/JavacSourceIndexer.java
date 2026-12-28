@@ -9,15 +9,19 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.RelativePaths;
 
 import com.sun.source.tree.ArrayAccessTree;
+import com.sun.source.tree.AssignmentTree;
 import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.ConditionalExpressionTree;
 import com.sun.source.tree.ConstantCaseLabelTree;
+import com.sun.source.tree.EnhancedForLoopTree;
+import com.sun.source.tree.CaseTree;
 import com.sun.source.tree.ExpressionStatementTree;
 import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.ImportTree;
+import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
@@ -25,8 +29,10 @@ import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.StatementTree;
+import com.sun.source.tree.SwitchExpressionTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
+import com.sun.source.tree.YieldTree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.SourcePositions;
 import com.sun.source.util.TreePath;
@@ -54,6 +60,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.jar.JarFile;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -134,6 +142,7 @@ final class JavacSourceIndexer {
             Set<SiteKey> indexedSites = new HashSet<>();
             Map<SiteKey, ResolvedCall> resolvedCalls = new LinkedHashMap<>();
             Set<SiteKey> unknownTargetSites = new HashSet<>();
+            Predicate<String> dependencyJarClassFiles = dependencyJarClassFiles(context.classpath());
             Map<Path, List<ErrorSpan>> errorSpansByFile = new HashMap<>();
             Map<Path, List<Long>> unimplementedAbstractStartsByFile = new HashMap<>();
             DiagnosticListener<JavaFileObject> errorCollector = diagnostic -> {
@@ -248,7 +257,8 @@ final class JavacSourceIndexer {
                                 analysisPathsByReal,
                                 indexedSites,
                                 resolvedCalls,
-                                unknownTargetSites).scan(cu, null);
+                                unknownTargetSites,
+                                dependencyJarClassFiles).scan(cu, null);
                     }
                 }
             }
@@ -819,6 +829,22 @@ final class JavacSourceIndexer {
     }
 
     /** 1 つの {@link CompilationUnitTree} を走査して全 call site の位置と解決結果を収集する。 */
+    /** 依存の jar にある {@code .class} を、entry の名前で引く。読めない jar には無いとみなす。 */
+    private static Predicate<String> dependencyJarClassFiles(List<Path> classpath) {
+        Map<String, Boolean> found = new HashMap<>();
+        return entry -> found.computeIfAbsent(entry, name -> classpath.stream()
+                .filter(Files::isRegularFile)
+                .anyMatch(jar -> jarContains(jar, name)));
+    }
+
+    private static boolean jarContains(Path jar, String entry) {
+        try (JarFile file = new JarFile(jar.toFile())) {
+            return file.getEntry(entry) != null;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private static final class CallSiteScanner extends TreePathScanner<Void, Void> {
 
         private final GeneratedMemberStubber stubber;
@@ -838,6 +864,8 @@ final class JavacSourceIndexer {
         private final Set<SiteKey> indexedSites;
         private final Map<SiteKey, ResolvedCall> resolvedCalls;
         private final Set<SiteKey> unknownTargetSites;
+        private final Predicate<String> dependencyJarClassFiles;
+        private final Set<Element> hideableVariables = new HashSet<>();
         private final Map<TypeElement, Boolean> brokenHierarchyCache = new HashMap<>();
         private final Map<TypeElement, Boolean> lacksClassFileCache = new HashMap<>();
         private final Set<Element> untrustedVariables = new HashSet<>();
@@ -863,8 +891,10 @@ final class JavacSourceIndexer {
                 Map<Path, List<Path>> analysisPathsByReal,
                 Set<SiteKey> indexedSites,
                 Map<SiteKey, ResolvedCall> resolvedCalls,
-                Set<SiteKey> unknownTargetSites) {
+                Set<SiteKey> unknownTargetSites,
+                Predicate<String> dependencyJarClassFiles) {
             this.unknownTargetSites = unknownTargetSites;
+            this.dependencyJarClassFiles = dependencyJarClassFiles;
             this.stubber = stubber;
             this.analysisPathsByReal = analysisPathsByReal;
             this.cu = cu;
@@ -1006,8 +1036,8 @@ final class JavacSourceIndexer {
                 SiteKey key = siteKeyOf(start, effectiveEnd, kind);
                 indexedSites.add(key);
                 if (!explicitCtor && tree.getMethodSelect() instanceof MemberSelectTree select
-                        && receiverDependsOnHideableField(
-                                new TreePath(new TreePath(path, select), select.getExpression()))) {
+                        && dependsOnHideableField(
+                                new TreePath(new TreePath(path, select), select.getExpression()), true)) {
                     unknownTargetSites.add(key);
                 }
 
@@ -1037,6 +1067,10 @@ final class JavacSourceIndexer {
                 SiteKey key = enumConst ? null : siteKeyOf(start, end, CallSiteId.CallKind.OBJECT_CREATION);
                 if (key != null) {
                     indexedSites.add(key);
+                    if (tree.getEnclosingExpression() != null
+                            && dependsOnHideableField(new TreePath(path, tree.getEnclosingExpression()), true)) {
+                        unknownTargetSites.add(key);
+                    }
                 }
                 ResolvedCall resolved = null;
                 if (!statementTainted) {
@@ -1051,6 +1085,30 @@ final class JavacSourceIndexer {
         }
 
         @Override
+        public Void visitVariable(VariableTree tree, Void unused) {
+            if (isInferredVariableType(tree) && tree.getInitializer() != null) {
+                trackHideableVariable(getCurrentPath(), tree.getInitializer());
+            }
+            return super.visitVariable(tree, unused);
+        }
+
+        @Override
+        public Void visitEnhancedForLoop(EnhancedForLoopTree tree, Void unused) {
+            if (isInferredVariableType(tree.getVariable())) {
+                trackHideableVariable(new TreePath(getCurrentPath(), tree.getVariable()), tree.getExpression());
+            }
+            return super.visitEnhancedForLoop(tree, unused);
+        }
+
+        /** 型を推論した変数は、隠され得る field で型が決まるなら、受け手にする呼び出しも対象にする。 */
+        private void trackHideableVariable(TreePath variable, ExpressionTree source) {
+            Element el = trees.getElement(variable);
+            if (el != null && dependsOnHideableField(new TreePath(variable, source), false)) {
+                hideableVariables.add(el);
+            }
+        }
+
+        @Override
         public Void visitMemberReference(MemberReferenceTree tree, Void unused) {
             TreePath path = getCurrentPath();
             super.visitMemberReference(tree, unused);
@@ -1060,7 +1118,7 @@ final class JavacSourceIndexer {
             if (isValidNonStubRange(start, end)) {
                 SiteKey key = siteKeyOf(start, end, CallSiteId.CallKind.METHOD_REFERENCE);
                 indexedSites.add(key);
-                if (receiverDependsOnHideableField(new TreePath(path, tree.getQualifierExpression()))) {
+                if (dependsOnHideableField(new TreePath(path, tree.getQualifierExpression()), true)) {
                     unknownTargetSites.add(key);
                 }
                 adopt(key, statementTainted ? null : resolveMemberReference(path, tree));
@@ -1488,7 +1546,48 @@ final class JavacSourceIndexer {
             return implicit.foundEnclosing()
                     && hasRequiredClassFile(implicit.receiverType())
                     && hasRequiredClassFile(declaringType)
-                    && hasEnclosingWithoutClassFile(usage, implicit);
+                    && hasEnclosingThatMayHideField(usage, implicit);
+        }
+
+        /**
+         * 使用位置と {@code implicit} の間に、field を生成され得るクラスがあるかを判定する。囲んでいるクラスの
+         * supertype は、依存の jar に {@code .class} があれば、生成されるメンバーは無いとみなす。
+         */
+        private boolean hasEnclosingThatMayHideField(TreePath usage, ImplicitReceiver implicit) {
+            for (TreePath p = usage.getParentPath(); p != null; p = p.getParentPath()) {
+                if (p.getLeaf() instanceof ClassTree && trees.getElement(p) instanceof TypeElement te) {
+                    if (te.equals(implicit.receiverType())) {
+                        return false;
+                    }
+                    if (lacksClassFile(te) || hasSupertypeWithoutAnyClassFile(te)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean hasSupertypeWithoutAnyClassFile(TypeElement start) {
+            Deque<TypeElement> pending = new ArrayDeque<>(List.of(start));
+            Set<TypeElement> seen = new HashSet<>();
+            while (!pending.isEmpty()) {
+                TypeElement type = pending.pop();
+                if (!seen.add(type)) {
+                    continue;
+                }
+                if (type != start
+                        && lacksClassFile(type)
+                        && !dependencyJarClassFiles.test(
+                                elements.getBinaryName(type).toString().replace('.', '/') + ".class")) {
+                    return true;
+                }
+                for (TypeMirror supertype : types.directSupertypes(type.asType())) {
+                    if (supertype instanceof DeclaredType dt && dt.asElement() instanceof TypeElement next) {
+                        pending.push(next);
+                    }
+                }
+            }
+            return false;
         }
 
         /** 匿名クラスは、囲んでいる名前のある型の {@code .class} で判定する。外部の型は常に満たす。 */
@@ -1504,17 +1603,21 @@ final class JavacSourceIndexer {
         }
 
         /**
-         * 受け手の式の型が、生成される field に隠され得る field で決まるかを判定する。引数はたどらない。
+         * 式の型が、生成される field に隠され得る field で決まるかを判定する。引数はたどらない。
+         * {@code followVariables} が真なら、そのような field で型が決まった変数も当てはまる。
          * 長い連鎖で stack が足りなくなるので、再帰を使わずにたどる。
          */
-        private boolean receiverDependsOnHideableField(TreePath receiver) {
+        private boolean dependsOnHideableField(TreePath expression, boolean followVariables) {
             Deque<TreePath> pending = new ArrayDeque<>();
-            pending.push(receiver);
+            pending.push(expression);
             while (!pending.isEmpty()) {
                 TreePath path = pending.pop();
                 Tree leaf = path.getLeaf();
-                if (leaf instanceof IdentifierTree && isHideableFieldUse(path)) {
-                    return true;
+                if (leaf instanceof IdentifierTree) {
+                    if (isHideableFieldUse(path)
+                            || followVariables && hideableVariables.contains(trees.getElement(path))) {
+                        return true;
+                    }
                 } else if (leaf instanceof MemberSelectTree select) {
                     pending.push(new TreePath(path, select.getExpression()));
                 } else if (leaf instanceof ParenthesizedTree parenthesized) {
@@ -1524,12 +1627,51 @@ final class JavacSourceIndexer {
                 } else if (leaf instanceof MethodInvocationTree invocation
                         && invocation.getMethodSelect() instanceof MemberSelectTree) {
                     pending.push(new TreePath(path, invocation.getMethodSelect()));
+                } else if (leaf instanceof NewClassTree creation && creation.getEnclosingExpression() != null) {
+                    pending.push(new TreePath(path, creation.getEnclosingExpression()));
                 } else if (leaf instanceof ConditionalExpressionTree conditional) {
                     pending.push(new TreePath(path, conditional.getTrueExpression()));
                     pending.push(new TreePath(path, conditional.getFalseExpression()));
+                } else if (leaf instanceof AssignmentTree assignment) {
+                    pending.push(new TreePath(path, assignment.getVariable()));
+                } else if (leaf instanceof SwitchExpressionTree switchExpression) {
+                    for (CaseTree caseTree : switchExpression.getCases()) {
+                        pushSwitchResults(new TreePath(path, caseTree), pending);
+                    }
                 }
             }
             return false;
+        }
+
+        /** switch 式の case が値にする式を積む。入れ子の switch 式、lambda、クラスの中の yield は含めない。 */
+        private void pushSwitchResults(TreePath casePath, Deque<TreePath> pending) {
+            CaseTree caseTree = (CaseTree) casePath.getLeaf();
+            if (caseTree.getBody() instanceof ExpressionTree body) {
+                pending.push(new TreePath(casePath, body));
+                return;
+            }
+            new TreePathScanner<Void, Void>() {
+                @Override
+                public Void visitYield(YieldTree tree, Void unused) {
+                    pending.push(new TreePath(getCurrentPath(), tree.getValue()));
+                    return null;
+                }
+
+                @Override
+                public Void visitSwitchExpression(SwitchExpressionTree tree, Void unused) {
+                    return null;
+                }
+
+                @Override
+                public Void visitLambdaExpression(LambdaExpressionTree tree, Void unused) {
+                    return null;
+                }
+
+                @Override
+                public Void visitClass(ClassTree tree, Void unused) {
+                    return null;
+                }
+            }.scan(casePath, null);
         }
 
         private boolean isHideableFieldUse(TreePath identifier) {

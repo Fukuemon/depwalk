@@ -473,7 +473,8 @@ public final class CallGraphBuilder {
     private void processObjectCreation(ObjectCreationExpr oce, WalkContext ctx) {
         observeJavacSite(oce, CallSiteId.CallKind.OBJECT_CREATION);
         boolean javaParserFirst = isAnonymousObjectSubclass(oce);
-        if (!javaParserFirst && tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
+        if ((!javaParserFirst || hasUnknownJavacTarget(oce, CallSiteId.CallKind.OBJECT_CREATION))
+                && tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
             return;
         }
         PreparedConstructorCall prepared;
@@ -859,6 +860,14 @@ public final class CallGraphBuilder {
     }
 
     /** JavaParser の解決と救済に渡すと誤った呼び出し先になり得る呼び出しを、診断に残す。 */
+    private boolean hasUnknownJavacTarget(Node callNode, CallSiteId.CallKind kind) {
+        if (!javacCallIndex.isAvailable()) {
+            return false;
+        }
+        JavacCallIndex.SiteKey key = siteKeyOf(callNode, kind);
+        return key != null && javacCallIndex.hasUnknownTarget(key);
+    }
+
     private void reportUnknownTarget(Node callNode, CallSiteId.CallKind kind, WalkContext ctx) {
         String reason;
         String target;
@@ -867,6 +876,10 @@ public final class CallGraphBuilder {
             reason = "unresolved-method-reference";
             target = reference.getIdentifier();
             scope = reference.getScope();
+        } else if (callNode instanceof ObjectCreationExpr creation) {
+            reason = "unresolved-constructor-call";
+            target = creation.getTypeAsString();
+            scope = creation.getScope().orElse(null);
         } else {
             MethodCallExpr call = (MethodCallExpr) callNode;
             reason = "unresolved-method-call";
