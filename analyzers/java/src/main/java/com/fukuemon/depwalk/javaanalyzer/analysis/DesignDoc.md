@@ -129,6 +129,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - `.class` の側は synthetic の constructor を数えない。ソースの側は javac がソースから作る constructor（record の canonical constructor など）も数える。
     - 引数の数ではなく constructor の数を比べるのは、ローカルクラスの constructor が捕捉した値の引数を `.class` に持ち、引数の数がソースとずれるため。
     - 明示の constructor を持たない型には、この記録をしない。
+  - ローカルクラスとその member の型（スタブを差し込まない型）の `.class` にだけあり、ソースに宣言が無い field を記録する。synthetic の field は除き、interface は対象にしない。
+    - `.class` が無いローカルクラスには記録が無いため、記録の対象にならない。
   - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
   - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるときは、`.class` 側をスタブにしない。interface や annotation 型を含め、`analyze()` 後の erasure 型を `.class` と比較する。宣言の位置は、型ごとに 1 回の走査で得る。古い `.class` や単純名一致の別型置換を見つけたら、対象型・名前・引数数を記録して javac 索引で不採用にする。
   - `TYPE_USE` アノテーションが付いた引数型は基底型を取り出して比較する。
@@ -155,6 +157,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - checked 例外の未処理は不採用の根拠から外す。抽象メソッドの未実装は該当クラスと下位型上の未実装抽象メソッド名と同じ呼び出し・method reference を不採用にする。
 - **呼び出し先の不採用**: 次の呼び出しと field を使う式は採用せず、文の単位の規則に従う。
   - 古い `.class` か書けないメンバーの記録に当たる呼び出し。受け手が型変数か交差型のときは全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型も調べる。static import した field を使う式は、import した型の書けない field も調べる。
+  - ローカルクラスとその member の型の `.class` にだけある field の記録に隠される field（継承した field、外側のクラスの field、static import した field）を使う式。その field を使う文は、文の全体で javac の結果を使わない。
   - `.class` が無いソースの型を通る呼び出しと field の参照。`.class` が無い型は、annotation で生成されるはずのメンバーが分からないため、選んだメンバーより適したものがあるかを判定できない。
     - 対象はソースのある型だけにし、外部 jar と JDK の型は対象外にする。
     - 継承したメソッドか field を選んだとき、受け手の型と、その supertype（class と interface）のうち宣言元の supertype でない型のどれかに `.class` が無い場合は採用しない。受け手が型変数か交差型のときは全ての上限の型を対象にし、生成した入れ子の型が途中にあってもその先の型を調べる。
@@ -168,38 +171,44 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
     - field を使う式が当たったときは、呼び出しと同じく、文の全体を不採用にする。
 - **後段を止める呼び出し**: 生成されるメンバーを知れないために呼び出し先が分からない呼び出しは、後段へ渡さず `JAVA_UNRESOLVED_SYMBOL` の診断に残す。JavaParser の解決とバイトコード救済のどちらにも渡さない。
-  - 後段の解決は生成されるメンバーを知らず、javac の索引が不採用にしても同じ誤った線を出し直すため。
+  - 後段の解決は生成されるメンバーを知らず、javac の索引が不採用にしても、隠された field の型への同じ誤った線を出し直すため。
   - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進む。
   - 呼び出し先の解決とバイトコード救済を止めても、呼び出しが `publishEvent` のときは、イベントを受け取るメソッドへの線は出る。
-  - 対象は、外側のクラスの無修飾の field が生成される field に隠され得る形で、次の呼び出しと method reference に限る。
-    - その field を受け手にする呼び出しと method reference、およびその結果を受け手にする連鎖の呼び出し
-    - その field で型が決まった `var` の変数と、拡張 for の `var` の変数を受け手にする呼び出しと method reference。例は `var x = log; x.go("x")` と `for (var l : logs) l.go("x")` で、try-with-resources の `var` も含む。二段以上も含む（`var x = log; var y = x; y.go("x")`、`var z = x.child; z.go("x")`、`var xs = logs; for (var l : xs) l.go("x")`）。
-    - その field を外側のインスタンスにする内側のクラスの生成（`log.new Q()`）と、その結果を使う呼び出し
-    - その field が値になる switch 式（`->` の値と `yield` の値）と、代入の左辺がその field の式（`(log = null).go("x")`）を受け手にする呼び出しと method reference
+  - 対象は次に限る。
+    - 内側のクラスかその supertype に `.class` が無いために、外側のクラスの無修飾の field が生成される field に隠され得る呼び出しと method reference
+      - その field を受け手にする呼び出しと method reference、およびその結果を受け手にする連鎖の呼び出し
+      - その field で型が決まった `var` の変数と、拡張 for の `var` の変数を受け手にする呼び出しと method reference。例は `var x = log; x.go("x")` と `for (var l : logs) l.go("x")` で、try-with-resources の `var` も含む。二段以上も含む（`var x = log; var y = x; y.go("x")`、`var z = x.child; z.go("x")`、`var xs = logs; for (var l : xs) l.go("x")`）。
+      - その field を外側のインスタンスにする内側のクラスの生成（`log.new Q()`）と、その結果を使う呼び出し
+      - その field が値になる switch 式（`->` の値と `yield` の値）と、代入の左辺がその field の式（`(log = null).go("x")`）を受け手にする呼び出しと method reference
+    - ローカルクラスとその member の型の `.class` にだけある生成 field に隠される field を使う呼び出しと method reference。対象にする隠される field は、継承した field、外側のクラスの field、static import した field。
+      - 対象にする書き方は、`log`、`this.log`、`L.this.log`、`new L().log` のような受け手の型を通す参照、そのローカルクラスを継承する型や、内側の匿名クラスからの使用。
+      - 受け手のたどり方（配列の要素、条件式、switch 式、代入、`var` の変数、内側のクラスの生成）は、外側のクラスの無修飾の field を対象にする場合と同じにする。
+      - 対象にしない形は、`super.log` と `((B) this).log` のように親の型を指定する形と、使う型がソースで同じ名前の field を宣言している形。どちらも線が出る。
+      - `.class` が無いローカルクラスには記録が無いため、後段を止める対象にならない。
   - ほかの不採用の条件には広げず、対象外の不採用の呼び出しは後段の JavaParser の解決とバイトコード救済に進む。
-  - strict モードでは、診断が 1 件でも残ると解析が失敗してグラフを出さないため、失敗する解析が増える。
+  - strict モードでは、診断が 1 件でも残ると解析が失敗してグラフを出さないため、失敗する解析が増える。`.class` がそろっていても、ローカルクラスに生成される field が後段を止める対象に当たると診断になり、解析が失敗してグラフを出さない。
 - **制約**: 後段を止める対象に当たらない不採用の呼び出しは、JavaParser の解決とバイトコード救済に進む。
   - 後段の JavaParser かバイトコード救済が解決する呼び出しは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
-  - 生成される field に隠され得る外側のクラスの無修飾の field を使う文は、文の全体で javac の結果を使わない。
+  - 生成される field に隠され得る外側のクラスの無修飾の field や、ローカルクラスに生成される field に隠される field を使う文は、文の全体で javac の結果を使わない。
     - 条件式の中の lambda のように JavaParser が解決できない書き方では、同じ文の正しい線も消えて診断になる。
     - 匿名クラスの本体が 1 つの文に入る形では、本体の中の呼び出しが原因でも、外側の正しい線が診断になる。
   - 次の形では、生成されるメンバーを反映しない線や、誤った線が残る。
     - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
     - 宣言元より上の superclass と interface に `.class` が無い形は調べない。
-    - 外側のクラスの無修飾の field が生成される field に隠され得る場合でも、引数に渡す次の形は後段を止めないため、誤った線が残る。
+    - 外側のクラスの無修飾の field が生成される field に隠され得る場合でも、引数に渡す次の形は後段を止めないため、誤った線が残る。ローカルクラスの `.class` にだけある field に隠される field を引数に渡す形でも、同じく後段を止めないため誤った線が残る。
       - `h.take(log)` の overload の選択
       - `Objects.requireNonNull(log).go("x")` のように、引数で型が決まる generic メソッドの結果
       - `logs.forEach(l -> l.go("x"))` の lambda の引数
     - 外側のクラスの無修飾の field（`log`）を継承しているとき、外側のクラスか、`log` を宣言した親クラスのどちらかに `.class` が無ければ、生成される field に隠され得ると判定しない。その形では、生成される field があると、継承した `log` の型への線が残る。
     - 内側のクラスの親が依存の jar にあり、その親に生成された `log` があるときは、外側のクラスの無修飾の field への誤った線が残る。
-    - ローカルクラスの `.class` にだけある field が継承した field か外側のクラスの field を隠す形は、`.class` がそろっていても、後段か索引が隠れる前の field の型への線を出す。
+    - ローカルクラスの `.class` にだけある field が、囲むメソッドのローカル変数か引数を隠す形では、そのローカル変数の型への誤った線が残る。
     - 古い `.class` がある交差型の受け手の呼び出し `z.f(...)` は、javac の索引が不採用にするが、後段は止めない。
       - JavaParser が解決できる書き方（`z.f("x")`、条件式の中でない lambda の `z.f(o.s())` など）では、JavaParser の解決が交差型の上限のクラスにあるソースのメソッドへの線を出す。条件式の外に書いた method reference（`return z::f;`、`Function<String, Object> h = z::f;`、`q.map(z::f)`）も、同じくソースのメソッドへの線を出す。
       - `.class` にだけある同じ名前の overload が annotation で生成されるメンバーのときは、ソースのメソッドへの線は誤りになる。消した後の古い `.class` のときは正しい線になり、解析からは区別できない。
       - JavaParser が解決できない書き方では、診断に残る。条件式の中に書いた lambda と method reference（`g != null ? g : o -> z.f(o.s())`、`g != null ? g : z::f`）が当たる。
     - 継承元が欠けたクラスで、欠けた継承元に自身が宣言した入れ子の型と同じ名前の field があると、誤った線が出る。Java は式の先頭の名前を型より先に変数として解決するため。
       - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
-    - `import static` した field は、外側のクラスの無修飾の field が生成される field に隠され得るかの規則の対象外で、誤った線が残る。
+    - 内側のクラスで外側のクラスの無修飾の field が生成される field に隠され得るかの規則では、`import static` した field が対象外で、誤った線が残る。ローカルクラスの `.class` にだけある field の対象では、static import した field も後段を止める。
       - 例は、`import static a.Const.log;` した `log` を内側のクラスで `log.go("x")` と使い、内側のクラスに生成される `log` がある形。
     - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
