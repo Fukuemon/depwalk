@@ -17,7 +17,11 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - **併用と解決の順序**: JavaParser による AST 走査と型の解決を継続しつつ、呼び出し先は javac の呼び出し先索引を先に引く。
   - 対象は method call、`new`、`this(...)` と `super(...)`、method reference、constructor reference とする。JavaParser と javac の結果が違うときは、javac の結果を使う。
   - 例外として、interface を実装する匿名クラスの生成（`new Object() {}` を含む）は、javac より先に JavaParser の解決を使う。
-  - javac が使えないとき、呼び出しの位置が合わないとき、javac が不採用にしたときは、JavaParser の解決と、失敗したときのバイトコード救済と除外の分類に進む。欠落か ERROR がある文は文の全体で不採用とし、生成した member の bytecode の救済と external の分類は残す。
+  - javac が使えないとき、呼び出しの位置が合わないとき、javac が不採用にしたときは、原則として JavaParser の解決と、失敗したときのバイトコード救済および除外の分類に進む。欠落か ERROR がある文は文の全体で不採用とし、生成した member の bytecode の救済と external の分類は残す。
+  - 例外として、生成されるメンバーを知れないために呼び出し先が分からない呼び出しは、JavaParser の解決とバイトコード救済の両方に渡さず、`JAVA_UNRESOLVED_SYMBOL` の診断に残す。
+    - 診断の metadata の `resolutionPhase` は `generated-member-guard` にする。止める単位は呼び出しで、同じ文のほかの呼び出しは後段に進む。
+    - 後段の解決は生成されるメンバーを知らず、javac の索引が不採用にしても同じ誤った線を出し直すため。
+    - ほかの不採用の条件には広げず、後段を止める対象は、内側のクラスかその supertype に `.class` が無いために外側のクラスの無修飾の field が生成される field に隠され得る呼び出しに限る。
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
 - **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
   - `ArchitectureTest`（ArchUnit）で隔離を機械的にチェックする。
@@ -44,6 +48,9 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - **`.class` が無いソースの型**: `.class` が無い型は、annotation で生成されるはずのメンバーが分からないため、選んだメンバーより適したものがあるかを判定できない。ソースのある型だけを対象にし、外部 jar と JDK の型は対象外にする。
   - 継承したメソッドか field を選んだとき、受け手の型と、その supertype（class と interface）のうち宣言元の supertype でない型のどれかに `.class` が無い場合は採用しない。受け手が型変数か交差型のときは全ての上限の型を対象にし、生成した入れ子の型が途中にあってもその先の型を調べる。
   - 無修飾の呼び出しで、選んだクラスより内側の囲んでいるクラスか、その supertype に `.class` が無い場合は採用しない。static import で選んだときは、全ての囲んでいるクラスを調べる。
+  - 外側のクラスの無修飾の field を使う式で、使用位置との間の内側のクラスかその supertype に `.class` が無い場合は採用せず、文の単位で不採用にする。
+    - ソースのある型を対象にし、外側のクラスと field を宣言した型の両方に `.class` があるときだけこの規則を使う。コンパイルしていないプロジェクトで線が減らないようにするため。
+    - この field を受け手にする呼び出しと method reference（その結果を受け手にする連鎖の呼び出しを含む）は、後段の JavaParser の解決とバイトコード救済に渡さず診断に残す。
   - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
   - static import した型にも、同じ規則を使う。
   - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
@@ -88,9 +95,13 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 位置の不一致件数を `callSites=` 行に記録して回帰を検知する。
 - 欠落か ERROR がある文では、javac が正しく解決できた呼び出しも JavaParser の解決と救済へ進み、解決できなければ診断が増える。
 - `.class` が無いソースの型を通る継承メンバーと、`.class` が無く明示の constructor を持つ型の constructor は、javac で解決しない。コンパイルしていないプロジェクトでは、JavaParser が解決できないこれらの呼び出しが診断に残り、strict の終了コードは 1 になる。
-- 文の単位の不採用と `.class` が無いソースの型の不採用で javac の索引から外れた呼び出しも、JavaParser かバイトコード救済が解決すると線が出る。lambda の中でない単純な呼び出しなどでは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
+- 後段を止めて診断に残す呼び出しは、strict モードでは診断が 1 件でも残ると解析が失敗してグラフを出さないため、失敗する解析が増える。
+- 後段を止めない不採用の呼び出し（文の単位の不採用と、ほかの `.class` が無いソースの型の不採用）は、JavaParser かバイトコード救済が解決すると線が出る。lambda の中でない単純な呼び出しなどでは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
 - 次の形では、生成されるメンバーを反映しない線や、後段の解決による誤った線が残る。
   - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
   - 宣言元より上の superclass と interface に `.class` が無い形は調べない。
-  - 無修飾の field は、継承した field だけを調べる。内側のクラスに `.class` が無く、生成される field が外側のクラスの field を隠す形は調べない。
+  - 外側のクラスの無修飾の field が生成される field に隠され得る場合でも、次の形は後段を止めないため誤った線が残る。
+    - field を変数に入れてから呼ぶ形（`var x = log; x.go()`）。
+    - field を引数に渡す呼び出しの overload の選択（`h.take(log)`）。
+  - ローカルクラスの `.class` にだけある field が継承した field を隠す形は、後段か索引が継承した field の型への線を出す。
   - 古い `.class` がある交差型の受け手の `z.f(...)` は、javac の索引で不採用にして後段へ進んでも、バイトコード救済が誤った線を出す。
