@@ -153,7 +153,7 @@ class ChainTypePropagationTest {
                 () -> "invalid downstream call must still surface unresolved diagnostics with javac: "
                         + ran.byType("diagnostic"));
 
-        // javac が使えず型伝播救済層へフォールバックするときも、誤った要素型への edge を作らず診断を残す。
+        // javac が使えず JavaParser の解決と救済へ進むときも、誤った要素型への edge を作らず診断を残す。
         AnalysisTestSupport.Ran fallback = AnalysisTestSupport.runWithJavacIndexBuilder(
                 workspace,
                 metadata,
