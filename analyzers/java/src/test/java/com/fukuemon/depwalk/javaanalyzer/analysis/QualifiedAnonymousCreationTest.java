@@ -1043,8 +1043,11 @@ class QualifiedAnonymousCreationTest {
             assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
                             "java:example.Outer#run()".equals(e.get("callerMethodId"))
                                     && callee.equals(e.get("calleeMethodId"))
-                                    && "project-bytecode-member".equals(metadataOf(e).get("calleeOrigin"))),
-                    () -> "expected bytecode constructor rescue edge to " + callee + ": " + ran.byType("callEdge"));
+                                    // record の暗黙の constructor だけがソースに宣言を持たない。
+                                    && (callee.contains("Rec#")
+                                            ? "project-bytecode-member".equals(metadataOf(e).get("calleeOrigin"))
+                                            : metadataOf(e).isEmpty())),
+                    () -> "expected constructor rescue edge to " + callee + ": " + ran.byType("callEdge"));
         }
 
         // javac 利用時はソース宣言の通常コンストラクタ edge として解決される。
@@ -1108,14 +1111,12 @@ class QualifiedAnonymousCreationTest {
         // 対照群: 競合が無い場合は super(...) と this(...) が実際に constructorRescueWithOwner に到達して救済される
         assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
                         "java:example.SuperUnique#<init>()".equals(e.get("callerMethodId"))
-                                && "java:example.FacUnique#<init>(java.lang.Object)".equals(e.get("calleeMethodId"))
-                                && "project-bytecode-member".equals(metadataOf(e).get("calleeOrigin"))),
+                                && "java:example.FacUnique#<init>(java.lang.Object)".equals(e.get("calleeMethodId"))),
                 () -> "control case must prove super(...) reaches constructorRescueWithOwner: "
                         + ran.byType("callEdge"));
         assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
                         "java:example.ThisUnique#<init>()".equals(e.get("callerMethodId"))
-                                && "java:example.ThisUnique#<init>(java.lang.Object)".equals(e.get("calleeMethodId"))
-                                && "project-bytecode-member".equals(metadataOf(e).get("calleeOrigin"))),
+                                && "java:example.ThisUnique#<init>(java.lang.Object)".equals(e.get("calleeMethodId"))),
                 () -> "control case must prove this(...) reaches constructorRescueWithOwner: "
                         + ran.byType("callEdge"));
 

@@ -209,16 +209,18 @@ public final class SourceMethodIndex {
     /**
      * ソースに宣言されたメンバー。
      *
-     * @param dispatch 呼び出しの edge に付ける dispatch の種別
+     * @param dispatch 呼び出しの edge に付ける dispatch の種別。constructor は {@code null}
      */
     record DeclaredMember(MethodSymbol symbol, String dispatch) {
     }
 
-    /** 宣言型・名前・erasure 引数型列が一致する、ソースに宣言されたメソッドを返す。 */
+    /**
+     * 宣言型・名前 (constructor は {@code <init>})・erasure 引数型列が一致する、ソースに宣言された
+     * メンバーを返す。暗黙の constructor は含まない。
+     */
     Optional<DeclaredMember> findDeclaredMember(
             String declaringType, String name, List<String> parameterTypes) {
         return findBySignature(declaringType, name, parameterTypes)
-                .filter(symbol -> dispatchByMethodId.containsKey(symbol.methodId()))
                 .map(symbol -> new DeclaredMember(symbol, dispatchByMethodId.get(symbol.methodId())));
     }
 

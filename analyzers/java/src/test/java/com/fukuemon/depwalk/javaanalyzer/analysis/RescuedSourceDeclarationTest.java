@@ -147,6 +147,60 @@ class RescuedSourceDeclarationTest {
         }
     }
 
+    @Test
+    @DisplayName("new、this()、super() が明示の constructor に救済されるとき、ソースの宣言の node になる")
+    void constructorCallsBindToSourceDeclaration() throws Exception {
+        AnalysisTestSupport.Ran ran = run("""
+                package com.example;
+                public class Caller {
+                    static class Base {
+                        Base(Object value) {}
+                    }
+                    static class Child extends Base {
+                        Child() { this(Missing.value()); }
+                        Child(Object a) { this(Missing.value(), 1); }
+                        Child(Object a, int b) { super(Missing.value()); }
+                    }
+                    void run() { new Target(Missing.value()); }
+                    static class Target {
+                        Target(Object value) {}
+                    }
+                }
+                """);
+
+        Map<String, Integer> expected = Map.of(
+                "java:com.example.Caller$Child#<init>(java.lang.Object)", 8,
+                "java:com.example.Caller$Child#<init>(java.lang.Object,int)", 9,
+                "java:com.example.Caller$Base#<init>(java.lang.Object)", 4,
+                "java:com.example.Caller$Target#<init>(java.lang.Object)", 13);
+        expected.forEach((callee, line) -> {
+            assertSourceNode(ran, callee, line);
+            assertEquals(null, edge(ran, callee).get("metadata"), callee);
+        });
+    }
+
+    @Test
+    @DisplayName("Foo::new の参照先がソースに明示した constructor のとき、ソースの宣言の node になる")
+    void constructorReferenceBindsToSourceDeclaration() throws Exception {
+        AnalysisTestSupport.Ran ran = run("""
+                package com.example;
+                import java.util.function.Function;
+                public class Caller {
+                    void run() {
+                        Object made = take(Target::new, Missing.value());
+                    }
+                    Object take(Function<Object, Target> factory, Object value) { return null; }
+                    static class Target {
+                        Target(Object value) {}
+                    }
+                }
+                """);
+
+        String callee = "java:com.example.Caller$Target#<init>(java.lang.Object)";
+        assertSourceNode(ran, callee, 9);
+        assertEquals(Map.of("viaMethodReference", true), edge(ran, callee).get("metadata"));
+    }
+
     private AnalysisTestSupport.Ran run(String source) throws Exception {
         Path library = build.resolve("library");
         AnalysisTestSupport.compileFixture(
