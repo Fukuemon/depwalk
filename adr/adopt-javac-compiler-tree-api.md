@@ -48,10 +48,14 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
     - `.class` にだけある生成 field の型と、隠される field の型が同じと言い切れるときは、後段を止めず javac の結果を使う。型が同じなら、隠される field を使ったとしても呼び出し先は同じになるため。
       - 同じと言い切れるのは、primitive、generic でないクラスと interface の型、それらの配列で、型が一致するときに限る。
       - どちらかの型が generic のとき（生成 field に `Signature` 属性がある、型引数を持つ、型変数である、raw 型である）は、型が同じに見えても javac の結果を使わず後段を止める。
-    - 親クラスの private の生成 field は継承されないため、子クラスの型から field を使うときには数えない。
+    - 親クラスの private の生成 field は継承されないため、子クラスの型から親をたどるときは次の規則で扱う。
+      - 使う型から親をたどって親クラスの private の生成 field に当たった道は、そこで打ち切り、その親より上は調べない。
+      - 打ち切った後に別の道（interface）で使う field を宣言した型に着けば、隠さないとみなし、後段を止めない。
+        - 例は、interface `J` が `log` を宣言し、`class L implements J` に private の `log` が生成され、`class M extends L implements J` が `log` を使う形。この形では `J.log` への線が出る。
+      - 別の道で宣言元に着かず、使う型が宣言元の子である場合は、後段を止める。private の field が宣言元の field の継承を遮るため。
+        - 例は、`B` が `log` を宣言し、`class L extends B` に private の `log` が生成され、`class M extends L` が `log` を使う形。
+      - 使う型が宣言元の子でなく、生成 field も見つからなければ、囲むクラスを引き続き調べる。
       - その field を持つクラス自身と、そのクラスを囲むクラスとしてたどるときは数える。例は、そのクラスの内側の匿名クラスからの使用。
-      - 例外として、private の生成 field を持つ親クラスが、使う field を宣言した型の子である場合は止める。
-        - `B` が `log` を宣言し、`class L extends B` に private の `log` が生成され、`class M extends L` が `log` を使う形が当たる。`L` の private の `log` が `B.log` の継承を遮るため、`M` の `log` は `B.log` ではない。
     - 対象にする書き方は、`log`、`this.log`、`L.this.log`、`new L().log` のような受け手の型を通す参照、そのローカルクラスを継承する型や、内側の匿名クラスからの使用。
       - 受け手のたどり方（配列の要素、条件式、switch 式、代入、`var` の変数、内側のクラスの生成）は、内側のクラスに `.class` が無い場合の無修飾の field の対象と同じにする。
     - 対象にしない形は、`super.log` と `((B) this).log` のように親の型を指定する形と、使う型がソースで同じ名前の field を宣言している形。どちらも線が出る。
@@ -140,6 +144,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 宣言元より上の型の `.class` だけが無い、一部だけビルドしたプロジェクトでは、生成されるメソッドが実際には無くても、正しい線が診断になる。上の型が interface だけの場合や、static メソッドの呼び出しも当たる。strict モードでは解析が失敗してグラフを出さないため、失敗する解析が増える。
     - 例は、interface を実装する record の static な factory メソッド。
     - interface `I` を実装する `record R(int x) implements I` の `r.equals("x")` も、`I` の `.class` が無いと診断になる。`I` に `equals(String)` が生成されると選ぶ先が変わるため。
+  - `B` が `log` を宣言し、`class L extends B` に private の field `log` が生成され、外側のクラスにも同じ型の `log` がある形では、正しい線が診断になる。
+    - `class M extends L` が `log` を使うと、呼び出し先は外側の `log` の型のメソッドだが、`.class` がそろっていても後段を止めて診断に残す。
 - 後段を止めない不採用の呼び出し（文の単位の不採用と、ほかの `.class` が無いソースの型の不採用）は、JavaParser かバイトコード救済が解決すると線が出る。lambda の中でない単純な呼び出しなどでは、生成される overload が分からなくても、継承元のメソッドへの線を出す。
 - 次の形では、生成されるメンバーを反映しない線や、誤った線が残る。
   - 呼び出し先のクラス自身に `.class` が無いと、生成される overload があっても、ソースのメソッドへの線を出す。
