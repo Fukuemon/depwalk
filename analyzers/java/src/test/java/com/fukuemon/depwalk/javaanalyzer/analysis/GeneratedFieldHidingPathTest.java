@@ -24,6 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class GeneratedFieldHidingPathTest {
 
     private static final String VARIABLE = "var x = log; x.go(\"x\");";
+    private static final String SECOND_VARIABLE = "var x = log; var y = x; y.go(\"x\");";
+    private static final String FIELD_VARIABLE = "var x = log; var z = x.child; z.go(\"x\");";
+    private static final String LOOP_OVER_VARIABLE = "var xs = logs; for (var l : xs) l.go(\"x\");";
     private static final String LOOP_VARIABLE = "for (var l : logs) l.go(\"x\");";
     private static final String VARIABLE_REFERENCE = "var x = log; java.util.function.Function<String, Object> f = x::go;";
     private static final String INNER_CREATION = "log.new Q();";
@@ -36,7 +39,7 @@ class GeneratedFieldHidingPathTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-        VARIABLE, LOOP_VARIABLE, VARIABLE_REFERENCE, INNER_CREATION,
+        VARIABLE, SECOND_VARIABLE, FIELD_VARIABLE, LOOP_OVER_VARIABLE, LOOP_VARIABLE, VARIABLE_REFERENCE, INNER_CREATION,
         ANONYMOUS_INNER_CREATION, SWITCH_ARROW, SWITCH_YIELD, SWITCH_OLD, ASSIGNMENT
     })
     @DisplayName("内側のクラスの .class が無いとき、外側の field の型で決まる線を出さず、診断に残る")
@@ -50,7 +53,7 @@ class GeneratedFieldHidingPathTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-        VARIABLE, LOOP_VARIABLE, VARIABLE_REFERENCE, INNER_CREATION,
+        VARIABLE, SECOND_VARIABLE, FIELD_VARIABLE, LOOP_OVER_VARIABLE, LOOP_VARIABLE, VARIABLE_REFERENCE, INNER_CREATION,
         ANONYMOUS_INNER_CREATION, SWITCH_ARROW, SWITCH_YIELD, SWITCH_OLD, ASSIGNMENT
     })
     @DisplayName(".class がそろうとき、生成される field の型への線になる")
@@ -158,8 +161,8 @@ class GeneratedFieldHidingPathTest {
                 """.formatted(body);
         Path classes = temp.resolve("classes");
         Map<String, String> sources = new java.util.HashMap<>(Map.of(
-                "a/Lg.java", "package a; public class Lg { Object go(Object o) { return o; } class Q {} }",
-                "a/Lg2.java", "package a; public class Lg2 { Object go(Object o) { return o; } class Q {} }",
+                "a/Lg.java", "package a; public class Lg { Lg child; Object go(Object o) { return o; } class Q {} }",
+                "a/Lg2.java", "package a; public class Lg2 { Lg2 child; Object go(Object o) { return o; } class Q {} }",
                 "a/Opt.java", "package a; public class Opt { public String s() { return \"\"; } }",
                 "a/T.java", target.replace("/*generated*/", "Lg2 log; List<Lg2> logs;")));
         AnalysisTestSupport.compileFixture(

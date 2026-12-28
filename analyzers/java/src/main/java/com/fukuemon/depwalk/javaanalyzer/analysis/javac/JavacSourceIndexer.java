@@ -1037,7 +1037,7 @@ final class JavacSourceIndexer {
                 indexedSites.add(key);
                 if (!explicitCtor && tree.getMethodSelect() instanceof MemberSelectTree select
                         && dependsOnHideableField(
-                                new TreePath(new TreePath(path, select), select.getExpression()), true)) {
+                                new TreePath(new TreePath(path, select), select.getExpression()))) {
                     unknownTargetSites.add(key);
                 }
 
@@ -1068,7 +1068,7 @@ final class JavacSourceIndexer {
                 if (key != null) {
                     indexedSites.add(key);
                     if (tree.getEnclosingExpression() != null
-                            && dependsOnHideableField(new TreePath(path, tree.getEnclosingExpression()), true)) {
+                            && dependsOnHideableField(new TreePath(path, tree.getEnclosingExpression()))) {
                         unknownTargetSites.add(key);
                     }
                 }
@@ -1103,7 +1103,7 @@ final class JavacSourceIndexer {
         /** 型を推論した変数は、隠され得る field で型が決まるなら、受け手にする呼び出しも対象にする。 */
         private void trackHideableVariable(TreePath variable, ExpressionTree source) {
             Element el = trees.getElement(variable);
-            if (el != null && dependsOnHideableField(new TreePath(variable, source), false)) {
+            if (el != null && dependsOnHideableField(new TreePath(variable, source))) {
                 hideableVariables.add(el);
             }
         }
@@ -1118,7 +1118,7 @@ final class JavacSourceIndexer {
             if (isValidNonStubRange(start, end)) {
                 SiteKey key = siteKeyOf(start, end, CallSiteId.CallKind.METHOD_REFERENCE);
                 indexedSites.add(key);
-                if (dependsOnHideableField(new TreePath(path, tree.getQualifierExpression()), true)) {
+                if (dependsOnHideableField(new TreePath(path, tree.getQualifierExpression()))) {
                     unknownTargetSites.add(key);
                 }
                 adopt(key, statementTainted ? null : resolveMemberReference(path, tree));
@@ -1604,18 +1604,17 @@ final class JavacSourceIndexer {
 
         /**
          * 式の型が、生成される field に隠され得る field で決まるかを判定する。引数はたどらない。
-         * {@code followVariables} が真なら、そのような field で型が決まった変数も当てはまる。
+         * そのような field で型が決まった変数も当てはまる。
          * 長い連鎖で stack が足りなくなるので、再帰を使わずにたどる。
          */
-        private boolean dependsOnHideableField(TreePath expression, boolean followVariables) {
+        private boolean dependsOnHideableField(TreePath expression) {
             Deque<TreePath> pending = new ArrayDeque<>();
             pending.push(expression);
             while (!pending.isEmpty()) {
                 TreePath path = pending.pop();
                 Tree leaf = path.getLeaf();
                 if (leaf instanceof IdentifierTree) {
-                    if (isHideableFieldUse(path)
-                            || followVariables && hideableVariables.contains(trees.getElement(path))) {
+                    if (isHideableFieldUse(path) || hideableVariables.contains(trees.getElement(path))) {
                         return true;
                     }
                 } else if (leaf instanceof MemberSelectTree select) {
