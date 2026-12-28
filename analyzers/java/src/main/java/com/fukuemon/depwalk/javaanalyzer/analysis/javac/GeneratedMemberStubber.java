@@ -1055,6 +1055,32 @@ final class GeneratedMemberStubber {
         }
     }
 
+    /** {@code genericDescriptor} が {@code null} なら、型が generic で descriptor からは型を言い切れない。 */
+    record ClassField(String genericDescriptor, boolean isPrivate) {
+    }
+
+    /** {@code .class} が宣言する field を名前で引く。synthetic は含めず、{@code .class} が無いか読めない場合は空。 */
+    Map<String, ClassField> readClassFields(String binaryName) {
+        Path classFile = findProjectClassFile(binaryName.replace('.', '/'));
+        if (classFile == null) {
+            return Map.of();
+        }
+        try {
+            Map<String, ClassField> fields = new HashMap<>();
+            for (var field : ClassFile.of().parse(classFile).fields()) {
+                if (!field.flags().has(AccessFlag.SYNTHETIC)) {
+                    fields.put(field.fieldName().stringValue(), new ClassField(
+                            field.findAttribute(Attributes.signature()).isPresent()
+                                    ? null : field.fieldType().stringValue(),
+                            field.flags().has(AccessFlag.PRIVATE)));
+                }
+            }
+            return fields;
+        } catch (IOException | RuntimeException e) {
+            return Map.of();
+        }
+    }
+
     boolean hasProjectClassFile(String internalName) {
         return findProjectClassFile(internalName) != null;
     }

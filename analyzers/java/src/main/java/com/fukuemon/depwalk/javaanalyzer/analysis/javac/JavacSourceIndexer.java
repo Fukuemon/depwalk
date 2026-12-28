@@ -225,8 +225,9 @@ final class JavacSourceIndexer {
                 }
                 // must-E: analyze() 後に全ソース型 (class/interface/enum/record/annotation) の非スタブ宣言と
                 // projectOutputs の .class を erasure binary name で突き合わせ、競合する古い .class 宣言を記録する。
-                recordPostAnalyzeStaleMembers(
-                        units, stubber, stubbedByPath, trees, positions, elements, types, unresolvableMembersByOwner);
+                Map<String, Map<String, GeneratedMemberStubber.ClassField>> classOnlyFieldsByOwner = new HashMap<>();
+                recordPostAnalyzeStaleMembers(units, stubber, stubbedByPath, trees, positions, elements, types,
+                        unresolvableMembersByOwner, classOnlyFieldsByOwner);
                 // must-F: does.not.override.abstract が付いたクラスを特定し、未実装のまま残る全抽象メソッド名を記録する。
                 recordUnimplementedAbstractMethods(
                         units, unimplementedAbstractStartsByFile, trees, positions, elements, unresolvableMembersByOwner);
@@ -251,6 +252,7 @@ final class JavacSourceIndexer {
                                 sourceErrors,
                                 unresolvableMembersByOwner,
                                 unresolvableFieldsByOwner,
+                                classOnlyFieldsByOwner,
                                 trees,
                                 positions,
                                 elements,
@@ -325,7 +327,8 @@ final class JavacSourceIndexer {
             SourcePositions positions,
             Elements elements,
             Types types,
-            Map<String, List<GeneratedMemberStubber.UnresolvableMember>> out) {
+            Map<String, List<GeneratedMemberStubber.UnresolvableMember>> out,
+            Map<String, Map<String, GeneratedMemberStubber.ClassField>> classOnlyFields) {
         Set<TypeElement> checkedTypes = new HashSet<>();
         for (CompilationUnitTree cu : units) {
             new TreePathScanner<Void, Void>() {
@@ -335,7 +338,7 @@ final class JavacSourceIndexer {
                         Element el = trees.getElement(getCurrentPath());
                         if (el instanceof TypeElement te) {
                             checkTypeAgainstClassFile(te, getCurrentPath(), stubber, stubbedByPath, trees, positions,
-                                    elements, types, checkedTypes, out);
+                                    elements, types, checkedTypes, out, classOnlyFields);
                         }
                     }
                     return super.visitClass(ct, unused);
@@ -361,7 +364,8 @@ final class JavacSourceIndexer {
                     TypeElement te = elements.getTypeElement(topLevelName);
                     if (te != null) {
                         checkTypeAndNestedAgainstClassFile(
-                                te, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes, out);
+                                te, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes, out,
+                                classOnlyFields);
                     }
                 }
             }
@@ -377,13 +381,15 @@ final class JavacSourceIndexer {
             Elements elements,
             Types types,
             Set<TypeElement> checkedTypes,
-            Map<String, List<GeneratedMemberStubber.UnresolvableMember>> out) {
-        checkTypeAgainstClassFile(
-                te, null, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes, out);
+            Map<String, List<GeneratedMemberStubber.UnresolvableMember>> out,
+            Map<String, Map<String, GeneratedMemberStubber.ClassField>> classOnlyFields) {
+        checkTypeAgainstClassFile(te, null, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes,
+                out, classOnlyFields);
         for (Element enclosed : te.getEnclosedElements()) {
             if (enclosed instanceof TypeElement nested) {
                 checkTypeAndNestedAgainstClassFile(
-                        nested, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes, out);
+                        nested, stubber, stubbedByPath, trees, positions, elements, types, checkedTypes, out,
+                        classOnlyFields);
             }
         }
     }
@@ -398,7 +404,8 @@ final class JavacSourceIndexer {
             Elements elements,
             Types types,
             Set<TypeElement> checkedTypes,
-            Map<String, List<GeneratedMemberStubber.UnresolvableMember>> out) {
+            Map<String, List<GeneratedMemberStubber.UnresolvableMember>> out,
+            Map<String, Map<String, GeneratedMemberStubber.ClassField>> classOnlyFields) {
         if (!checkedTypes.add(te)) {
             return;
         }
@@ -418,6 +425,15 @@ final class JavacSourceIndexer {
         }
         String binaryName = elements.getBinaryName(te).toString();
         boolean stubbable = canInsertStubs(te);
+        if (!stubbable && !isInterface) {
+            Map<String, GeneratedMemberStubber.ClassField> generated =
+                    new HashMap<>(stubber.readClassFields(binaryName));
+            ElementFilter.fieldsIn(te.getEnclosedElements())
+                    .forEach(field -> generated.remove(field.getSimpleName().toString()));
+            if (!generated.isEmpty()) {
+                classOnlyFields.put(binaryName, generated);
+            }
+        }
         if (!stubbable) {
             // ローカルの型の constructor は、下で読む .class のメンバーに含まれない。捕捉した値の引数で引数の数が
             // ずれるので constructor の数だけを比べ、生成されたものがあれば全ての引数の数を不採用にする。
@@ -876,6 +892,7 @@ final class JavacSourceIndexer {
         private final List<ErrorSpan> sourceErrors;
         private final Map<String, List<GeneratedMemberStubber.UnresolvableMember>> unresolvableMembersByOwner;
         private final Map<String, Set<String>> unresolvableFieldsByOwner;
+        private final Map<String, Map<String, GeneratedMemberStubber.ClassField>> classOnlyFieldsByOwner;
         private final Trees trees;
         private final SourcePositions positions;
         private final Elements elements;
@@ -903,6 +920,7 @@ final class JavacSourceIndexer {
                 List<ErrorSpan> sourceErrors,
                 Map<String, List<GeneratedMemberStubber.UnresolvableMember>> unresolvableMembersByOwner,
                 Map<String, Set<String>> unresolvableFieldsByOwner,
+                Map<String, Map<String, GeneratedMemberStubber.ClassField>> classOnlyFieldsByOwner,
                 Trees trees,
                 SourcePositions positions,
                 Elements elements,
@@ -924,6 +942,7 @@ final class JavacSourceIndexer {
             this.sourceErrors = sourceErrors;
             this.unresolvableMembersByOwner = unresolvableMembersByOwner;
             this.unresolvableFieldsByOwner = unresolvableFieldsByOwner;
+            this.classOnlyFieldsByOwner = classOnlyFieldsByOwner;
             this.trees = trees;
             this.positions = positions;
             this.elements = elements;
@@ -1637,6 +1656,9 @@ final class JavacSourceIndexer {
                         return true;
                     }
                 } else if (leaf instanceof MemberSelectTree select) {
+                    if (isHiddenByClassOnlyField(path)) {
+                        return true;
+                    }
                     pending.push(new TreePath(path, select.getExpression()));
                 } else if (leaf instanceof ParenthesizedTree parenthesized) {
                     pending.push(new TreePath(path, parenthesized.getExpression()));
@@ -1693,6 +1715,9 @@ final class JavacSourceIndexer {
         }
 
         private boolean isHideableFieldUse(TreePath identifier) {
+            if (isHiddenByClassOnlyField(identifier)) {
+                return true;
+            }
             Element el = trees.getElement(identifier);
             Name name = ((IdentifierTree) identifier.getLeaf()).getName();
             return el != null
@@ -1702,6 +1727,128 @@ final class JavacSourceIndexer {
                     && el.getEnclosingElement() instanceof TypeElement declaringType
                     && isHideableByGeneratedField(
                             identifier, walkToDeclaringClass(identifier, declaringType), declaringType);
+        }
+
+        /**
+         * field を使う式が、{@code .class} にだけある同じ名前の field に隠されるかを判定する。無修飾の名前は
+         * 使用位置を囲むクラスから、修飾した名前は受け手の型から、javac が選んだ宣言元より下の型を調べる。
+         * {@code import static} した field は対象にしない。
+         */
+        private boolean isHiddenByClassOnlyField(TreePath use) {
+            if (classOnlyFieldsByOwner.isEmpty()) {
+                return false;
+            }
+            Element el = trees.getElement(use);
+            if (el == null
+                    || el.getKind() != ElementKind.FIELD && el.getKind() != ElementKind.ENUM_CONSTANT
+                    || !(el.getEnclosingElement() instanceof TypeElement declaringType)) {
+                return false;
+            }
+            String name = el.getSimpleName().toString();
+            String type = plainDescriptor(el.asType());
+            if (use.getLeaf() instanceof MemberSelectTree select) {
+                TypeMirror receiver = trees.getTypeMirror(new TreePath(use, select.getExpression()));
+                return receiver != null && upperBoundTypes(receiver).stream()
+                        .anyMatch(bound -> findClassOnlyField(bound, declaringType, name, type) == Lookup.HIDDEN);
+            }
+            if (!walkToDeclaringClass(use, declaringType).foundEnclosing()) {
+                return false;
+            }
+            for (TreePath p = use.getParentPath(); p != null; p = p.getParentPath()) {
+                if (p.getLeaf() instanceof ClassTree && trees.getElement(p) instanceof TypeElement te) {
+                    Lookup found = findClassOnlyField(te, declaringType, name, type);
+                    if (found != Lookup.NONE) {
+                        return found == Lookup.HIDDEN;
+                    }
+                    if (types.isSubtype(types.erasure(te.asType()), types.erasure(declaringType.asType()))) {
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /** {@code .class} にだけある field を探した結果。{@code SAME_TYPE} は、同じ型の field が先に見つかる。 */
+        private enum Lookup {
+            HIDDEN, SAME_TYPE, NONE
+        }
+
+        /**
+         * {@code start} から宣言元の手前までの型で、{@code .class} にだけある同じ名前の field を探す。javac と同じく、
+         * 上の型の private の field に当たった道はそこで打ち切る。打ち切った後に別の道でも宣言元に着かず、
+         * {@code start} が宣言元の下位型なら、宣言元の field は継承されないので隠される。
+         */
+        private Lookup findClassOnlyField(
+                TypeElement start, TypeElement declaringType, String fieldName, String hiddenType) {
+            Deque<TypeElement> pending = new ArrayDeque<>(List.of(start));
+            Set<TypeElement> seen = new HashSet<>();
+            Lookup result = Lookup.NONE;
+            boolean cutByPrivate = false;
+            boolean reachedDeclaring = false;
+            while (!pending.isEmpty()) {
+                TypeElement type = pending.pop();
+                reachedDeclaring |= type.equals(declaringType);
+                if (!seen.add(type)
+                        || types.isSubtype(
+                                types.erasure(declaringType.asType()), types.erasure(type.asType()))) {
+                    continue;
+                }
+                GeneratedMemberStubber.ClassField field = classOnlyFieldsByOwner
+                        .getOrDefault(elements.getBinaryName(type).toString(), Map.of())
+                        .get(fieldName);
+                if (field != null) {
+                    if (field.isPrivate() && !type.equals(start)) {
+                        cutByPrivate = true;
+                    } else if (hiddenType == null || !hiddenType.equals(field.genericDescriptor())) {
+                        return Lookup.HIDDEN;
+                    } else {
+                        result = Lookup.SAME_TYPE;
+                    }
+                    continue;
+                }
+                for (TypeMirror supertype : types.directSupertypes(type.asType())) {
+                    if (supertype instanceof DeclaredType dt && dt.asElement() instanceof TypeElement next) {
+                        pending.push(next);
+                    }
+                }
+            }
+            boolean inheritanceBlocked = result == Lookup.NONE
+                    && cutByPrivate
+                    && !reachedDeclaring
+                    && types.isSubtype(types.erasure(start.asType()), types.erasure(declaringType.asType()));
+            return inheritanceBlocked ? Lookup.HIDDEN : result;
+        }
+
+        /** 型引数も型変数も持たず raw でもない型の descriptor を返す。それ以外は {@code null}。 */
+        private String plainDescriptor(TypeMirror type) {
+            if (type.getKind().isPrimitive()) {
+                return switch (type.getKind()) {
+                    case BOOLEAN -> "Z";
+                    case BYTE -> "B";
+                    case CHAR -> "C";
+                    case SHORT -> "S";
+                    case INT -> "I";
+                    case LONG -> "J";
+                    case FLOAT -> "F";
+                    default -> "D";
+                };
+            }
+            if (type instanceof ArrayType array) {
+                String component = plainDescriptor(array.getComponentType());
+                return component == null ? null : "[" + component;
+            }
+            if (!(type instanceof DeclaredType declared) || !(declared.asElement() instanceof TypeElement element)) {
+                return null;
+            }
+            for (Element e = element; e instanceof TypeElement te; e = te.getEnclosingElement()) {
+                if (!te.getTypeParameters().isEmpty()) {
+                    return null;
+                }
+                if (te.getModifiers().contains(Modifier.STATIC)) {
+                    break;
+                }
+            }
+            return "L" + elements.getBinaryName(element).toString().replace('.', '/') + ";";
         }
 
         /**
@@ -1938,8 +2085,9 @@ final class JavacSourceIndexer {
                     return false;
                 }
                 if (kind == ElementKind.FIELD || kind == ElementKind.ENUM_CONSTANT) {
-                    return el.getEnclosingElement() instanceof TypeElement declaringType
-                            && isUntrustedUnqualifiedField(current, declaringType, name);
+                    return isHiddenByClassOnlyField(current)
+                            || el.getEnclosingElement() instanceof TypeElement declaringType
+                                    && isUntrustedUnqualifiedField(current, declaringType, name);
                 }
                 if (el instanceof TypeElement targetType) {
                     ImplicitReceiver owner = targetType.getEnclosingElement() instanceof TypeElement ownerType
@@ -1954,6 +2102,7 @@ final class JavacSourceIndexer {
                 if (el != null && (el.getKind() == ElementKind.FIELD || el.getKind() == ElementKind.ENUM_CONSTANT)) {
                     TypeMirror recvMirror = trees.getTypeMirror(new TreePath(current, ms.getExpression()));
                     return hasUnresolvableFieldInMirror(recvMirror, ms.getIdentifier().toString())
+                            || isHiddenByClassOnlyField(current)
                             || recvMirror != null
                                     && el.getEnclosingElement() instanceof TypeElement declaringType
                                     && isInheritedWithoutClassFile(upperBoundTypes(recvMirror), declaringType);
