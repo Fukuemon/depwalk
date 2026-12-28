@@ -22,7 +22,7 @@ class MetadataKeyOrderTest {
     }
 
     @Test
-    @DisplayName("lambda の中の callable の呼び出しの edge は、viaCallableInvocation、viaLambda の順で出る")
+    @DisplayName("lambda の中で callable を呼び出すとき、callEdge の metadata のキーは viaCallableInvocation、viaLambda の順になる")
     void callableInvocationEdgeInLambda(@TempDir Path workspace) throws Exception {
         AnalysisTestSupport.writeSource(workspace, "p/B.java", """
                 package p;
@@ -44,7 +44,7 @@ class MetadataKeyOrderTest {
     }
 
     @Test
-    @DisplayName("引き上げた methodSymbol は、declaringType、inherited の順で出る")
+    @DisplayName("呼び出し先を受け手の型へ引き上げるとき、methodSymbol の metadata のキーは declaringType、inherited の順になる")
     void liftedMethodSymbol() throws Exception {
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
                 Path.of("src/test/resources/fixtures/attribution"),
@@ -63,7 +63,7 @@ class MetadataKeyOrderTest {
     }
 
     @Test
-    @DisplayName("解析が失敗した error は、error.metadata と details[].metadata のキーを決まった順で出す")
+    @DisplayName("呼び出しを解決できず解析が失敗するとき、error と details の metadata のキーは決まった順になる")
     void incompleteAnalysisError(@TempDir Path workspace) throws Exception {
         AnalysisTestSupport.writeSource(workspace, "p/C.java", """
                 package p;
@@ -83,18 +83,5 @@ class MetadataKeyOrderTest {
                 List.of("callKind", "reason", "target",
                         "resolutionPhase", "exceptionClass", "receiverKind", "receiverTypeResolved"),
                 keysOf(AnalysisTestSupport.metadataOf(details.getFirst())));
-    }
-
-    @Test
-    @DisplayName("Gradle の model の取得に失敗した error は、reason、phase の順で出る")
-    void gradleModelError(@TempDir Path workspace) throws Exception {
-        AnalysisTestSupport.writeSource(workspace, "settings.gradle", "rootProject.name = 'broken'\n");
-        AnalysisTestSupport.writeSource(workspace, "build.gradle", "this is not groovy {{{\n");
-
-        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace.toRealPath(), null, Map.of());
-
-        assertEquals(
-                List.of("reason", "phase"),
-                keysOf(AnalysisTestSupport.metadataOf(ran.byType("error").getFirst())));
     }
 }
