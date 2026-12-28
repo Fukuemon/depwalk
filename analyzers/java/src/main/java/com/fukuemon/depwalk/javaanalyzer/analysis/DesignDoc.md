@@ -224,6 +224,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - 外側のクラスの無修飾の field（`log`）を継承しているとき、外側のクラスか、`log` を宣言した親クラスのどちらかに `.class` が無ければ、生成される field に隠され得ると判定しない。その形では、生成される field があると、継承した `log` の型への線が残る。
     - 内側のクラスの親が依存の jar にあり、その親に生成された `log` があるときは、外側のクラスの無修飾の field への誤った線が残る。
     - ローカルクラスの `.class` にだけある field が、囲むメソッドのローカル変数か引数を隠す形では、そのローカル変数の型への誤った線が残る。
+    - 親クラスの private の生成 field で道を打ち切った後、別の道の途中の interface が同じ名前の field を宣言し直している形では、宣言元の field の型への誤った線が出る。
+      - 例は、`interface J { Lg log = ...; }`、`interface J3 extends J { Lg2 log = ...; }`、private の `log` が生成される `class L implements J`。`class M extends L implements J3` の中で `log.go("x")` を呼ぶと、`J3.log` の `Lg2#go` ではなく `Lg#go` への線になる。
     - 古い `.class` がある交差型の受け手の呼び出し `z.f(...)` は、javac の索引が不採用にするが、後段は止めない。
       - JavaParser が解決できる書き方（`z.f("x")`、条件式の中でない lambda の `z.f(o.s())` など）では、JavaParser の解決が交差型の上限のクラスにあるソースのメソッドへの線を出す。条件式の外に書いた method reference（`return z::f;`、`Function<String, Object> h = z::f;`、`q.map(z::f)`）も、同じくソースのメソッドへの線を出す。
       - `.class` にだけある同じ名前の overload が annotation で生成されるメンバーのときは、ソースのメソッドへの線は誤りになる。消した後の古い `.class` のときは正しい線になり、解析からは区別できない。
