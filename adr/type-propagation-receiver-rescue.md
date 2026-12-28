@@ -12,7 +12,7 @@ javac の結果を使えず JavaParser の解決にも失敗した呼び出し�
 bytecode の member への救済は、classfile と確定した AST に型の根拠がある場合に限る。
 
 - bytecode の member への救済は、型の根拠がある受け手にだけ行い、宣言上の名前が一意であることだけを根拠にする救済はしない。
-  - 受け手の型が取れる場合（静的な型、暗黙の this での囲む型、囲む型の bytecode の field の型で補える単純名と `this.field`）にだけ救済を試みる。
+  - 受け手の型が取れる場合（静的な型、暗黙の this での囲む型、method の呼び出しに限り囲む型の bytecode の field の型で補える単純名と `this.field`）にだけ救済を試みる。method reference では field の型で補わない。
 - method reference の候補は SAM の引数の数で選び、関数型インタフェースの型の宣言から引数の数を推論できなければ救済せず diagnostic に残す。
 - 型を推測する規則の層は持たない。呼び出しの連鎖の型は javac の索引と JavaParser の解決で決める。
   - ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加し、JavaParser と併用する](adopt-javac-compiler-tree-api.md)

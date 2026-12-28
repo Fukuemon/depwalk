@@ -364,17 +364,22 @@ JavaParser の解決にも失敗した call site では、bytecode の救済と 
 outcome ledger の 3 つの終端と帰属の意味論は、method call と同じものを当てる。
 
 匿名クラスと、本体を持つ enum の定数は、workspace のソースの宣言の索引に登録する。  
-そのため、その member を呼ぶ解決できない呼び出しは、scope の外の除外にしない。  
+そのため、受け手の型が匿名クラスか定数の本体の型になる呼び出し（その本体の中の、受け手を書かない呼び出しや `this` の呼び出しなど）は、解決できなくても scope の外の除外にしない。  
 匿名クラスと定数の本体の member は、bytecode の救済の先にしない。  
 ソースの宣言が 1 つに決まっても edge を出さず、未解決の diagnostic にする。  
 `project-bytecode` の node にもしない。
+
+制約として、javac の結果を使えないとき、匿名クラスの生成式を直接受け手にした呼び出しと `var` の変数に入れてから呼ぶ形では、受け手の型が匿名クラスではなく生成式に書いた親の型になる。  
+生成式を直接受け手にした呼び出しの例は `new Object() { void go() {} }.go()` である。  
+親の型が scope の外なら `external-target` の除外になり、diagnostic が残らず、strict モードでも成功する。  
+親の型が scope の中なら、未解決の diagnostic になる。
 
 enum の定数の本体に型の違う同名の宣言がある `this.f()` と `f()` は、javac を使えるときは javac が選ぶ宣言に結び付く。  
 javac の結果を使わない呼び出しでは、JavaParser の解決と救済を使う。  
 このとき、enum の定数の本体に直接ある修飾のない `this` を受け手にする method の呼び出し（`this.f()`）は、JavaParser の解決が失敗しても救済せず、未解決の diagnostic にする。  
 括弧で囲んだ `this` も対象に含める。  
 JavaParser はこの `this` を enum 自身の型にするため、救済すると定数の本体の method への呼び出しが enum の同じ名前の method に向く。  
-`E.this` と、定数の本体の中の匿名クラスやローカルクラスの `this` は対象外にする。  
+定数の本体の中の匿名クラスやローカルクラスの `this` は対象外にする。  
 JavaParser の解決に成功したときは、定数の本体の `this` 自身を receiver とする `this.f()` と `this::f`、および暗黙の `this` で呼ぶ `f()` に限り、囲む enum を receiver の型にする。  
 このとき JavaParser の結果をそのまま使う。`this.field.f()` は field の型を使い、継承階層の外からの static import は宣言型を使う。  
 定数の本体が enum と同じ名前の method か field を引数の型や field の型を変えて宣言していると、`this` の有無にかかわらず enum の側に結び付くことがある。  
@@ -399,7 +404,7 @@ javac の結果を使えず、JavaParser の解決にも失敗した呼び出し
 
 1. 受け手の型が取れれば、その型を owner にして、project の bytecode の一意な member へ救済する。
    - 受け手の型は、静的な型か、暗黙の this では囲む型である。
-   - 静的な型が取れないとき、単純名か `this.field` の受け手は、囲む型の bytecode の field の型で補う。
+   - method の呼び出しで静的な型が取れないときは、単純名か `this.field` の受け手を、囲む型の bytecode の field の型で補う。method reference では補わない。
    - 同じ名前の local の宣言（parameter とパターン変数を含む）が囲む member にある単純名は、field の型で補わない。
 2. 救済できず、受け手の型がソースの宣言の索引にないときは、`external-target` の除外にする。
    - method reference では参照先の型、`super(...)` と `this(...)` では owner の型を使う。
