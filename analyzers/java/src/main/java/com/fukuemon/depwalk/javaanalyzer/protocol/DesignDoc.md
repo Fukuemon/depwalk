@@ -195,6 +195,10 @@ Protocol の `symbolKind` の enum は変えない。
 | インスタンス初期化ブロックとフィールド初期化子 | 独立した node にせず、各 `constructor` に畳み込む（Java のコンパイラの意味論に合わせる） |
 | lambda の本体                                  | 独立した node にせず、lambda を字句として囲むメソッドに帰属させる                        |
 
+ソースに constructor が無いクラスでは、インスタンス初期化ブロックとフィールド初期化子を `<init>()` に畳み込む。  
+生成の呼び出し先が `<init>()` と別の constructor になるときは、呼び出し元から `<init>()` への `callEdge` も出す。  
+この `callEdge` を出す条件は、[解析エンジンの文書の「初期化子を置いた `<init>()` への線」](../analysis/DesignDoc.md#初期化子を置いた-init-への線) にある。
+
 lambda の本体の中の呼び出しは、囲むメソッドを caller とする `callEdge` として出力する。  
 遅れて実行される呼び出しであることは、`callEdge.metadata` に `viaLambda: true` を立てて標識する。  
 Core の graph の構築は `metadata` に依存しないため、この追加は契約の上で害がない。
