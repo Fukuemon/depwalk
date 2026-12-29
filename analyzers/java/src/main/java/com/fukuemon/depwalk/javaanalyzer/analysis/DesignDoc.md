@@ -277,7 +277,10 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
   - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
   - 外部の型を継承する匿名クラス（`new HashMap<>() {}` など）は、親型の constructor を `AttributionResolver` へ通し、親の constructor への線を出さない。匿名クラスの `<init>()` への線は、[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)の規則で足す。
-  - interface を実装する匿名クラスの生成（`new Object() {}` を含む）は、JavaParser の解決を先に使い、解決できないときは javac の結果を使う。javac の索引はこの生成を `java.lang.Object` の constructor に解決して scope の外として除外するので、初期化子から線が出ない匿名クラスには constructor への線が出なくなる。
+  - interface を実装する匿名クラスの生成は、JavaParser の解決を先に使い、解決できないときは javac の結果を使う。
+    - javac の索引はこの生成を `java.lang.Object` の constructor に解決して scope の外として除外するため、そのままでは匿名クラスの constructor への線が出ない。
+    - `new Object() {}` は JavaParser でも `java.lang.Object` の constructor に解決され、scope の外の除外になる。匿名クラスの `<init>()` への線は、[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)の規則でだけ出る。
+    - 呼び出しの無い空の匿名クラスでは、interface を実装する `new Face() {}` には匿名クラスの constructor への線が出る。`new Object() {}` と、プロジェクトのクラスを継承する `new Base() {}` では匿名クラスの `<init>()` への線は出ず、`new Base() {}` では `Base` の constructor への線が出る。
   - enum の定数の本体に宣言が無い member を呼ぶときは、帰属型を決める受け手の型を enum にし、実装の候補を絞る受け手の制約は定数の本体のままにする。
     - member の宣言が、enum が継承する型（scope の外の interface を含む）にあるときも同じである。
     - 定数の本体の `this` はほかの定数にならないので、ほかの定数の override は実行されない。そのため候補に含めない。
