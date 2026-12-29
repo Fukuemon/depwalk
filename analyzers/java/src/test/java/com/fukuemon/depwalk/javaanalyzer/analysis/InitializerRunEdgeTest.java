@@ -91,6 +91,69 @@ class InitializerRunEdgeTest {
     }
 
     @Test
+    @DisplayName("2 つの source root に同じ名前のクラスがあるとき、匿名クラスの線は同じ file の初期化子にだけつながる")
+    void linksAnonymousClassOnlyWithinSameFile() throws Exception {
+        Path workspace = temp.resolve("workspace");
+        AnalysisTestSupport.writeSource(workspace, "main/p/T.java", """
+                package p;
+                public class T {
+                  void first() { new Object() {}; }
+                  void nestedFirst() { new Object() { Object o = new Object() {}; }; }
+                }
+                """);
+        AnalysisTestSupport.writeSource(workspace, "test/p/T.java", """
+                package p;
+                public class T {
+                  void second() { new Object() { { hit(); } }; }
+                  void nestedSecond() { new Object() { Object o = new Object() { { hit(); } }; }; }
+                  static void hit() {}
+                }
+                """);
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, List.of("main", "test"), AnalysisTestSupport.classpathMetadata());
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertEdges(ran,
+                "p.T#second() -> p.T$1#<init>()",
+                "p.T$1#<init>() -> p.T#hit()",
+                "p.T#nestedSecond() -> p.T$2#<init>()",
+                "p.T$2#<init>() -> p.T$2$1#<init>()",
+                "p.T$2$1#<init>() -> p.T#hit()");
+    }
+
+    @Test
+    @DisplayName("同じ行に生成式が 2 つあるとき、式ごとに <init>() への線が 1 本出て、経由の標識は該当する式の線にだけ付く")
+    void linksEachExpressionOnSameLine() throws Exception {
+        String source = """
+                package p;
+                class T {
+                  static int hit() { return 1; }
+                  int x = hit();
+                  void f() { Runnable r = () -> new T(1); new T(2); }
+                  void g() { new T(2); Runnable r = () -> new T(1); }
+                  void h() { java.util.function.IntFunction<T> r = T::new; new T(2); }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("p/T.java", source),
+                Map.of("p/T.java", source.replace("int x = hit();", "int x = hit();\n  T(int i) {}")));
+
+        List<String> toInitializer = ran.byType("callEdge").stream()
+                .filter(e -> edgeText(e).endsWith("-> p.T#<init>()"))
+                .map(e -> edgeText(e) + " " + AnalysisTestSupport.metadataOf(e))
+                .sorted()
+                .toList();
+        assertEquals(List.of(
+                "p.T#f() -> p.T#<init>() {viaLambda=true}",
+                "p.T#f() -> p.T#<init>() {}",
+                "p.T#g() -> p.T#<init>() {viaLambda=true}",
+                "p.T#g() -> p.T#<init>() {}",
+                "p.T#h() -> p.T#<init>() {viaMethodReference=true}",
+                "p.T#h() -> p.T#<init>() {}"), toInitializer, () -> ran.records().toString());
+    }
+
+    @Test
     @DisplayName("enum の定数の引数の匿名クラスは、enum の <clinit>() の node を足して線をつなぐ")
     void linksAnonymousClassInEnumConstantArgument() throws Exception {
         AnalysisTestSupport.Ran ran = analyze(Map.of("a/Util.java", UTIL, "a/E.java", """
@@ -190,13 +253,25 @@ class InitializerRunEdgeTest {
         AnalysisTestSupport.compileFixture(
                 temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), compiled);
         Map<String, Object> metadata = AnalysisTestSupport.classesDirMetadata(classes);
+        AnalysisTestSupport.Ran strict = AnalysisTestSupport.run(workspace, metadata);
         metadata.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran lenient = AnalysisTestSupport.run(workspace, metadata);
 
-        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
-
-        assertEdges(ran,
-                "a.Use#run() -> a.Svc#<init>(int)",
-                "a.Svc#<init>(int) -> a.Util#helper()");
+        assertAll(
+                () -> assertEquals(1, strict.exitCode(), () -> strict.records().toString()),
+                () -> assertEquals(List.of("this unresolved-constructor-call"), strict.byType("error").stream()
+                        .flatMap(error -> AnalysisTestSupport.<List<Map<String, Object>>>field(error, "details").stream())
+                        .map(detail -> AnalysisTestSupport.metadataOf(detail).get("target") + " "
+                                + AnalysisTestSupport.metadataOf(detail).get("reason"))
+                        .toList()),
+                () -> assertEquals(0, lenient.exitCode(), () -> lenient.records().toString()),
+                () -> assertTrue(lenient.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && "this".equals(AnalysisTestSupport.metadataOf(d).get("receiverKind"))),
+                        () -> lenient.records().toString()),
+                () -> assertEdges(lenient,
+                        "a.Use#run() -> a.Svc#<init>(int)",
+                        "a.Svc#<init>(int) -> a.Util#helper()"));
     }
 
     @Test
