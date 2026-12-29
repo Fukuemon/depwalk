@@ -507,7 +507,7 @@ public final class CallGraphBuilder {
         String initializerId = CallSiteInventory.CallerIdentities.defaultConstructorId(oce);
         SourceLocation callSite = sourceLocations.sourceLocationOf(oce);
         Map<String, Object> metadata = CallEdgeMetadata.forCall(null, ctx.viaLambda());
-        // 線を足さないときに <clinit> の node が残らないように、node は線と一緒に登録する。
+        // constraint: 線を足さないときに <clinit> の node が残らないように、node は線と一緒に登録する。
         MethodSymbol staticInitializer = ctx.callerMethodIds().isEmpty() && ctx.enclosingTypeNode() != null
                 ? methodSymbols.buildStaticInitializerSymbol(ctx.enclosingTypeNode())
                 : null;
@@ -1053,7 +1053,7 @@ public final class CallGraphBuilder {
         Map<String, Object> metadata = null;
         if (calleeMetadata != null) {
             metadata = new LinkedHashMap<>(calleeMetadata);
-            // 足す線の呼び出し先はソースに由来するので、呼び出し先の由来は写さない。
+            // constraint: 足す線の呼び出し先はソースに由来するので、呼び出し先の由来は写さない。
             metadata.remove("calleeOrigin");
             metadata = metadata.isEmpty() ? null : metadata;
         }

@@ -363,7 +363,7 @@ public final class AnalysisRunner {
             }
         }
 
-        // 呼び出し先のクラスの走査が後になることがあるので、初期化子への線は全 file の走査の後に足す。
+        // constraint: 呼び出し先のクラスの走査が後になることがあるので、初期化子への線は全 file の走査の後に足す。
         accumulator.linkInitializerRuns();
         if (reachableMode) {
             writeReachableRecords(accumulator, request.entrypoints(), writer);

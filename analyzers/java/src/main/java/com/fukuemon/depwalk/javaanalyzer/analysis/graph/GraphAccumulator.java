@@ -120,7 +120,7 @@ public final class GraphAccumulator {
                     addNode(run.callerSymbol());
                 }
                 addEdge(run.callerId(), initializerId, run.callSite(), run.metadata());
-                // 呼び出し元も初期化子のときは、この線で条件を満たすようになる。
+                // constraint: 呼び出し元も初期化子のときは、この線で条件を満たすようになる。
                 enqueueIfLinkable(run.callerId(), queued, queue);
             }
         }

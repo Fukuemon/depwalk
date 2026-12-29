@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -244,6 +245,19 @@ class InitializerRunEdgeTest {
     }
 
     @Test
+    @DisplayName("ソースにも .class にも引数のある constructor が無いクラスは、初期化子の呼び出し元が <init>() のままになる")
+    void classWithoutParameterizedConstructorKeepsDefaultConstructor() throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(Map.of("a/Util.java", UTIL, "a/Use.java", """
+                package a;
+                public class Use { void run() { new Svc(); } }
+                """, "a/Svc.java", "package a; public class Svc { private int x = Util.helper(); }"));
+
+        assertEdges(ran,
+                "a.Use#run() -> a.Svc#<init>()",
+                "a.Svc#<init>() -> a.Util#helper()");
+    }
+
+    @Test
     @DisplayName("親の constructor が解決できない匿名クラスは、通常の設定では失敗し、不完全な解析を許すと線がつながる")
     void linksAnonymousClassWithUnresolvedSuperConstructor() throws Exception {
         Path workspace = temp.resolve("workspace");
@@ -332,7 +346,10 @@ class InitializerRunEdgeTest {
     }
 
     private static void assertEdges(AnalysisTestSupport.Ran ran, String... expected) {
-        assertEquals(new TreeSet<>(List.of(expected)), edges(ran), () -> ran.records().toString());
+        assertEquals(
+                Stream.of(expected).sorted().toList(),
+                ran.byType("callEdge").stream().map(InitializerRunEdgeTest::edgeText).sorted().toList(),
+                () -> ran.records().toString());
     }
 
     private static Set<String> edges(AnalysisTestSupport.Ran ran) {
