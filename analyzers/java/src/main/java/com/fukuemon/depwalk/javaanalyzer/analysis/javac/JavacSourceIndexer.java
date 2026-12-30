@@ -224,7 +224,7 @@ final class JavacSourceIndexer {
                     }
                 }
                 // must-E: analyze() 後に全ソース型 (class/interface/enum/record/annotation) の非スタブ宣言と
-                // projectOutputs の .class を erasure binary name で突き合わせ、競合する古い .class 宣言を記録する。
+                // projectOutputs の .class を erasure binary name で突き合わせ、スタブにできず javac に見えない宣言を記録する。
                 Map<String, Map<String, GeneratedMemberStubber.ClassField>> classOnlyFieldsByOwner = new HashMap<>();
                 recordPostAnalyzeStaleMembers(units, stubber, stubbedByPath, trees, positions, elements, types,
                         unresolvableMembersByOwner, classOnlyFieldsByOwner);
@@ -316,8 +316,8 @@ final class JavacSourceIndexer {
     /**
      * {@code task.analyze()} 後に全ソース型 (class / interface / enum / record / annotation、
      * 依存 {@code -sourcepath} 経由の型も含む) の非スタブ宣言と {@code projectOutputs} の {@code .class} を
-     * erasure 済み JVM binary name で比較し、ソースと競合する {@code .class} 専用宣言を
-     * {@code unresolvableMembersByOwner} へ記録する。
+     * erasure 済み JVM binary name で比較し、ソースにもスタブにも無い {@code .class} 専用宣言のうち、ソースと
+     * 競合するものを {@code unresolvableMembersByOwner} へ記録する。
      */
     private static void recordPostAnalyzeStaleMembers(
             List<CompilationUnitTree> units,
@@ -477,9 +477,7 @@ final class JavacSourceIndexer {
             if (insertedMembers.contains(exec)) {
                 continue;
             }
-            String name = exec.getKind() == ElementKind.CONSTRUCTOR
-                    ? MethodIds.CONSTRUCTOR_TOKEN
-                    : exec.getSimpleName().toString();
+            String name = memberNameOf(exec);
             List<String> erasedParams = erasedParamsStatic(exec, elements, types);
             int arity = exec.getParameters().size();
             boolean varargs = exec.isVarArgs();
@@ -493,8 +491,20 @@ final class JavacSourceIndexer {
             }
         }
 
+        Set<ErasedMethodSig> stubbedSigs = new HashSet<>();
+        for (Element inserted : insertedMembers) {
+            if (!(inserted instanceof ExecutableElement exec)) {
+                continue;
+            }
+            List<String> erasedParams = erasedParamsStatic(exec, elements, types);
+            if (erasedParams != null) {
+                stubbedSigs.add(new ErasedMethodSig(memberNameOf(exec), erasedParams));
+            }
+        }
+
         for (GeneratedMemberStubber.ClassMethodSignature cm : classMethods) {
-            if (sourceSigs.contains(new ErasedMethodSig(cm.name(), cm.erasedParamBinaryNames()))) {
+            ErasedMethodSig classSig = new ErasedMethodSig(cm.name(), cm.erasedParamBinaryNames());
+            if (sourceSigs.contains(classSig) || stubbedSigs.contains(classSig)) {
                 continue;
             }
             int cmArity = cm.erasedParamBinaryNames().size();
@@ -513,6 +523,12 @@ final class JavacSourceIndexer {
                                 binaryName, cm.name(), cmArity, cm.varargs()));
             }
         }
+    }
+
+    private static String memberNameOf(ExecutableElement exec) {
+        return exec.getKind() == ElementKind.CONSTRUCTOR
+                ? MethodIds.CONSTRUCTOR_TOKEN
+                : exec.getSimpleName().toString();
     }
 
     /** スタブを差し込むのは、ローカルクラスと匿名クラスの外にある class、enum、record だけである。 */
@@ -906,6 +922,8 @@ final class JavacSourceIndexer {
         private final Map<TypeElement, Boolean> lacksClassFileCache = new HashMap<>();
         private final Map<TypeElement, Boolean> missingSupertypeCache = new HashMap<>();
         private final Set<Element> untrustedVariables = new HashSet<>();
+        private final Map<ExecutableElement, DeclarationInfo> declarationInfos = new HashMap<>();
+        private final SourceOverloadAcceptance sourceOverloadAcceptance;
         private boolean inStatement;
         private boolean statementTainted;
         private final Map<SiteKey, ResolvedCall> statementCalls = new LinkedHashMap<>();
@@ -950,6 +968,13 @@ final class JavacSourceIndexer {
             this.types = types;
             this.indexedSites = indexedSites;
             this.resolvedCalls = resolvedCalls;
+            this.sourceOverloadAcceptance = new SourceOverloadAcceptance(
+                    trees,
+                    elements,
+                    types,
+                    exec -> inspectDeclaration(exec).generatedStub(),
+                    this::hasErrorOrBrokenHierarchy,
+                    this::upperBoundTypes);
         }
 
         /**
@@ -1084,7 +1109,8 @@ final class JavacSourceIndexer {
                 }
 
                 ResolvedCall resolved = null;
-                if (!statementTainted && trees.getElement(path) instanceof ExecutableElement exec && isWellTyped(exec)) {
+                if (!statementTainted && trees.getElement(path) instanceof ExecutableElement exec
+                        && isAdoptable(path, exec)) {
                     resolved = explicitCtor
                             ? buildConstructorCall(exec, tree.getArguments().size(), false)
                             : buildMethodCall(path, tree, exec);
@@ -1178,7 +1204,7 @@ final class JavacSourceIndexer {
             if (constructorReference && qualifierMirror != null && qualifierMirror.getKind() == TypeKind.ARRAY) {
                 return ResolvedCall.forArrayConstructorReference();
             }
-            if (!(trees.getElement(path) instanceof ExecutableElement exec) || !isWellTyped(exec)) {
+            if (!(trees.getElement(path) instanceof ExecutableElement exec) || !isAdoptable(path, exec)) {
                 return null;
             }
             return constructorReference
@@ -1237,7 +1263,7 @@ final class JavacSourceIndexer {
 
         private ResolvedCall resolveDirectConstructor(TreePath path, int argCount) {
             Element el = trees.getElement(path);
-            if (!(el instanceof ExecutableElement exec) || !isWellTyped(exec)) {
+            if (!(el instanceof ExecutableElement exec) || !isAdoptable(path, exec)) {
                 return null;
             }
             return buildConstructorCall(exec, argCount, false);
@@ -1291,7 +1317,7 @@ final class JavacSourceIndexer {
                         TreePath stmtPath = new TreePath(blockPath, exprStmt);
                         TreePath superCallPath = new TreePath(stmtPath, superCall);
                         Element superEl = trees.getElement(superCallPath);
-                        if (superEl instanceof ExecutableElement superExec && isWellTyped(superExec)) {
+                        if (superEl instanceof ExecutableElement superExec && isAdoptable(path, superExec)) {
                             return buildConstructorCall(superExec, tree.getArguments().size(), false);
                         }
                     }
@@ -2125,7 +2151,12 @@ final class JavacSourceIndexer {
         private record DeclarationInfo(boolean generatedStub, DeclarationLocation location) {
         }
 
+        /** 同じ宣言を呼び出しごとに調べるので、結果を残す。{@code trees.getPath} はファイルの木を探すので遅い。 */
         private DeclarationInfo inspectDeclaration(ExecutableElement exec) {
+            return declarationInfos.computeIfAbsent(exec, this::readDeclaration);
+        }
+
+        private DeclarationInfo readDeclaration(ExecutableElement exec) {
             TreePath declPath = trees.getPath(exec);
             if (declPath == null) {
                 return new DeclarationInfo(false, null);
@@ -2173,6 +2204,11 @@ final class JavacSourceIndexer {
                 return null;
             }
             return analysisPath(typeRealPath, analysisPathsByReal);
+        }
+
+        /** javac が {@code call} の呼び出し先に選んだ {@code exec} を、解決の結果にしてよいかを返す。 */
+        private boolean isAdoptable(TreePath call, ExecutableElement exec) {
+            return isWellTyped(exec) && !sourceOverloadAcceptance.mayAccept(call, exec);
         }
 
         private boolean isWellTyped(ExecutableElement exec) {

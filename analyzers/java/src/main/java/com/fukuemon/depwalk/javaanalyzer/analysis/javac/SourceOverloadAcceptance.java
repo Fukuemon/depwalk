@@ -1,0 +1,260 @@
+package com.fukuemon.depwalk.javaanalyzer.analysis.javac;
+
+import com.sun.source.tree.ClassTree;
+import com.sun.source.tree.ConditionalExpressionTree;
+import com.sun.source.tree.ExpressionTree;
+import com.sun.source.tree.ImportTree;
+import com.sun.source.tree.LambdaExpressionTree;
+import com.sun.source.tree.MemberReferenceTree;
+import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MethodInvocationTree;
+import com.sun.source.tree.NewClassTree;
+import com.sun.source.tree.ParenthesizedTree;
+import com.sun.source.tree.SwitchExpressionTree;
+import com.sun.source.util.TreePath;
+import com.sun.source.util.Trees;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.BiPredicate;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.Elements;
+import javax.lang.model.util.Types;
+
+/**
+ * {@code .class} にだけある宣言を javac が選んだ呼び出しで、ソースの overload も引数を受け取れるかを判定する。
+ *
+ * <p>受け取れるなら、{@code .class} が古いときの呼び出し先はソースの overload になり、生成されたメンバーと区別できない。
+ * どれも受け取れなければ、{@code .class} の宣言が無いとソースをコンパイルできないので、javac の選択を採用できる。
+ * 受け取れないと言い切れない式と型は、受け取れるとみなす。
+ */
+final class SourceOverloadAcceptance {
+
+    private final Trees trees;
+    private final Elements elements;
+    private final Types types;
+    private final Predicate<ExecutableElement> isStub;
+    private final Predicate<TypeMirror> isBroken;
+    private final Function<TypeMirror, Set<TypeElement>> upperBounds;
+
+    /**
+     * @param isStub 宣言が {@code .class} から差し込んだスタブかを返す
+     * @param isBroken 型か、その継承元が欠けているかを返す
+     * @param upperBounds 型の全ての上限の型を返す
+     */
+    SourceOverloadAcceptance(
+            Trees trees,
+            Elements elements,
+            Types types,
+            Predicate<ExecutableElement> isStub,
+            Predicate<TypeMirror> isBroken,
+            Function<TypeMirror, Set<TypeElement>> upperBounds) {
+        this.trees = trees;
+        this.elements = elements;
+        this.types = types;
+        this.isStub = isStub;
+        this.isBroken = isBroken;
+        this.upperBounds = upperBounds;
+    }
+
+    /**
+     * {@code call} の呼び出し先に選ばれた {@code selected} がスタブで、引数の数が競合するソースの overload が
+     * 引数を受け取れるかもしれないときに真を返す。
+     * 宣言する型のソースに競合する overload が無いスタブは、引数の型を見ずに偽を返す。
+     *
+     * @param call 呼び出し、{@code new}、method reference のいずれか
+     */
+    boolean mayAccept(TreePath call, ExecutableElement selected) {
+        if (!isStub.test(selected) || !(selected.getEnclosingElement() instanceof TypeElement declaringType)) {
+            return false;
+        }
+        if (sourceOverloads(declaringType, selected).stream()
+                .noneMatch(source -> GeneratedMemberStubber.aritiesOverlap(
+                        source.getParameters().size(), source.isVarArgs(),
+                        selected.getParameters().size(), selected.isVarArgs()))) {
+            return false;
+        }
+        return candidateOwners(call, declaringType, selected).stream()
+                .flatMap(owner -> sourceOverloads(owner, selected).stream())
+                .anyMatch(source -> call.getLeaf() instanceof MemberReferenceTree
+                        ? mayAcceptReference(call, source)
+                        : mayAcceptArguments(call, source));
+    }
+
+    /** constructor は継承されないので宣言する型だけ、メソッドは javac が探す型の全てを返す。 */
+    private Set<TypeElement> candidateOwners(TreePath call, TypeElement declaringType, ExecutableElement selected) {
+        Set<TypeElement> owners = new LinkedHashSet<>();
+        if (selected.getKind() == ElementKind.CONSTRUCTOR) {
+            owners.add(declaringType);
+            return owners;
+        }
+        collectTypeAndSupertypes(declaringType, owners);
+        TreePath receiver = receiverOf(call);
+        if (receiver != null) {
+            TypeMirror mirror = trees.getTypeMirror(receiver);
+            if (mirror != null) {
+                upperBounds.apply(mirror).forEach(type -> collectTypeAndSupertypes(type, owners));
+            }
+            return owners;
+        }
+        for (TreePath path = call.getParentPath(); path != null; path = path.getParentPath()) {
+            if (path.getLeaf() instanceof ClassTree && trees.getElement(path) instanceof TypeElement enclosing) {
+                collectTypeAndSupertypes(enclosing, owners);
+            }
+        }
+        for (TypeElement imported : staticImportOwners(call, selected)) {
+            collectTypeAndSupertypes(imported, owners);
+        }
+        return owners;
+    }
+
+    private static TreePath receiverOf(TreePath call) {
+        if (call.getLeaf() instanceof MemberReferenceTree reference) {
+            return new TreePath(call, reference.getQualifierExpression());
+        }
+        if (call.getLeaf() instanceof MethodInvocationTree invocation
+                && invocation.getMethodSelect() instanceof MemberSelectTree select) {
+            return new TreePath(new TreePath(call, select), select.getExpression());
+        }
+        return null;
+    }
+
+    /** 修飾しない呼び出しは、{@code import static} した型のメソッドも候補になる。 */
+    private List<TypeElement> staticImportOwners(TreePath call, ExecutableElement selected) {
+        List<TypeElement> owners = new ArrayList<>();
+        for (ImportTree imported : call.getCompilationUnit().getImports()) {
+            if (imported.isStatic() && imported.getQualifiedIdentifier() instanceof MemberSelectTree select
+                    && (select.getIdentifier().contentEquals("*")
+                            || select.getIdentifier().equals(selected.getSimpleName()))) {
+                TypeElement owner = elements.getTypeElement(select.getExpression().toString());
+                if (owner != null) {
+                    owners.add(owner);
+                }
+            }
+        }
+        return owners;
+    }
+
+    private void collectTypeAndSupertypes(TypeElement type, Set<TypeElement> out) {
+        if (!out.add(type)) {
+            return;
+        }
+        for (TypeMirror supertype : types.directSupertypes(type.asType())) {
+            if (supertype instanceof DeclaredType declared && declared.asElement() instanceof TypeElement element) {
+                collectTypeAndSupertypes(element, out);
+            }
+        }
+    }
+
+    private List<ExecutableElement> sourceOverloads(TypeElement owner, ExecutableElement selected) {
+        List<ExecutableElement> overloads = new ArrayList<>();
+        for (Element member : owner.getEnclosedElements()) {
+            if (member instanceof ExecutableElement method && method.getKind() == selected.getKind()
+                    && method.getSimpleName().contentEquals(selected.getSimpleName())
+                    && !isStub.test(method)) {
+                overloads.add(method);
+            }
+        }
+        return overloads;
+    }
+
+    private boolean mayAcceptArguments(TreePath call, ExecutableElement source) {
+        List<? extends ExpressionTree> arguments = call.getLeaf() instanceof NewClassTree creation
+                ? creation.getArguments()
+                : ((MethodInvocationTree) call.getLeaf()).getArguments();
+        return mayAccept(source, arguments.size(),
+                (index, parameter) -> mayAcceptExpression(new TreePath(call, arguments.get(index)), parameter));
+    }
+
+    /** method reference は、関数型の引数を順に渡す解釈と、最初の引数を受け手にする解釈の両方を調べる。 */
+    private boolean mayAcceptReference(TreePath reference, ExecutableElement source) {
+        if (!(trees.getTypeMirror(reference) instanceof DeclaredType functional)) {
+            return true;
+        }
+        List<ExecutableElement> abstracts = new ArrayList<>();
+        for (Element member : elements.getAllMembers((TypeElement) functional.asElement())) {
+            if (member instanceof ExecutableElement method && method.getModifiers().contains(Modifier.ABSTRACT)) {
+                abstracts.add(method);
+            }
+        }
+        if (abstracts.size() != 1
+                || !(types.asMemberOf(functional, abstracts.get(0)) instanceof ExecutableType descriptor)) {
+            return true;
+        }
+        List<? extends TypeMirror> arguments = descriptor.getParameterTypes();
+        if (mayAccept(source, arguments.size(),
+                (index, parameter) -> mayAcceptType(arguments.get(index), parameter))) {
+            return true;
+        }
+        return source.getKind() == ElementKind.METHOD && !arguments.isEmpty()
+                && mayAccept(source, arguments.size() - 1,
+                        (index, parameter) -> mayAcceptType(arguments.get(index + 1), parameter));
+    }
+
+    /**
+     * {@code source} の仮引数の数と、各位置の判定 {@code mayAcceptAt} から、引数 {@code argCount} 個を受け取れるかを返す。
+     * 可変長の位置は要素の型で受け取るほか、引数の数が仮引数の数と同じなら配列の型でも受け取る。
+     */
+    private static boolean mayAccept(
+            ExecutableElement source, int argCount, BiPredicate<Integer, TypeMirror> mayAcceptAt) {
+        List<? extends VariableElement> parameters = source.getParameters();
+        int fixed = source.isVarArgs() ? parameters.size() - 1 : parameters.size();
+        if (source.isVarArgs() ? argCount < fixed : argCount != fixed) {
+            return false;
+        }
+        for (int i = 0; i < argCount; i++) {
+            TypeMirror parameter = parameters.get(Math.min(i, parameters.size() - 1)).asType();
+            boolean accepted = i >= fixed && parameter instanceof ArrayType array
+                    ? mayAcceptAt.test(i, array.getComponentType())
+                            || argCount == parameters.size() && mayAcceptAt.test(i, parameter)
+                    : mayAcceptAt.test(i, parameter);
+            if (!accepted) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 型が渡す先で決まる式は、javac がスタブの仮引数から型を付けるので、式の形で判定する。 */
+    private boolean mayAcceptExpression(TreePath argument, TypeMirror parameter) {
+        return switch (argument.getLeaf()) {
+            case ParenthesizedTree tree -> mayAcceptExpression(
+                    new TreePath(argument, tree.getExpression()), parameter);
+            case ConditionalExpressionTree tree ->
+                    mayAcceptExpression(new TreePath(argument, tree.getTrueExpression()), parameter)
+                            || mayAcceptExpression(new TreePath(argument, tree.getFalseExpression()), parameter);
+            case LambdaExpressionTree _, MemberReferenceTree _ -> parameter.getKind() == TypeKind.TYPEVAR
+                    || parameter instanceof DeclaredType declared && declared.asElement().getKind().isInterface();
+            case SwitchExpressionTree _ -> true;
+            case MethodInvocationTree _ -> !(trees.getElement(argument) instanceof ExecutableElement method)
+                    || !method.getTypeParameters().isEmpty()
+                    || mayAcceptType(trees.getTypeMirror(argument), parameter);
+            default -> mayAcceptType(trees.getTypeMirror(argument), parameter);
+        };
+    }
+
+    private boolean mayAcceptType(TypeMirror argument, TypeMirror parameter) {
+        if (argument == null || parameter.getKind() == TypeKind.ERROR || isBroken.test(argument)) {
+            return true;
+        }
+        return switch (argument.getKind()) {
+            case ERROR, WILDCARD, NONE, OTHER -> true;
+            case DECLARED -> types.isAssignable(types.erasure(argument), types.erasure(parameter));
+            default -> types.isAssignable(argument, types.erasure(parameter));
+        };
+    }
+}

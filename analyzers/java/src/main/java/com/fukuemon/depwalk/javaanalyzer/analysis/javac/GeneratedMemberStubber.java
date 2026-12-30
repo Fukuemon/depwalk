@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.IntStream;
 import javax.tools.ForwardingJavaFileManager;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -75,9 +76,9 @@ final class GeneratedMemberStubber {
     }
 
     /**
-     * スタブへ安全に追加できず、javac の解決を信用できないメンバー宣言の記録。
-     * ソースに同名・競合引数数の宣言があり {@code .class} に別型の宣言がある場合 (古い {@code .class} や
-     * 単純名一致の別型 overload)、または型構文を書けずスキップしたメソッドを記録する。
+     * javac の解決を信用できないメンバー宣言の記録。型構文を書けずスタブにできなかったメソッド、スタブを
+     * 差し込まない型で javac に見えないメソッド、単純名が同じ別の型の overload などがスタブにならず、
+     * {@code .class} にだけ残るメソッドを記録する。
      *
      * @param ownerBinaryName 宣言型の JVM binary name
      * @param memberName メソッド名 (constructor は {@code <init>})
@@ -241,9 +242,6 @@ final class GeneratedMemberStubber {
     private record MethodKey(String name, List<String> simpleParamTypes) {
     }
 
-    private record SourceMember(String name, int arity, boolean varargs) {
-    }
-
     private record StubMethod(boolean constructor, int sourceArity, String declaration) {
     }
 
@@ -401,7 +399,6 @@ final class GeneratedMemberStubber {
             return;
         }
         Map<MethodKey, Integer> sourceMethodCounts = new HashMap<>();
-        List<SourceMember> sourceMembers = new ArrayList<>();
         Set<String> sourceFields = new HashSet<>();
         Set<String> recordComponentNames = new HashSet<>();
         int recordComponentCount = 0;
@@ -418,8 +415,6 @@ final class GeneratedMemberStubber {
                         .map(param -> simpleTypeName(param.getType()))
                         .toList();
                 sourceMethodCounts.merge(new MethodKey(name, paramTypes), 1, Integer::sum);
-                boolean isVarargs = isVarargsSourceMethod(cu, params, originalText, positions);
-                sourceMembers.add(new SourceMember(name, params.size(), isVarargs));
             } else if (member instanceof VariableTree vt) {
                 String fieldName = vt.getName().toString();
                 sourceFields.add(fieldName);
@@ -440,7 +435,6 @@ final class GeneratedMemberStubber {
                 classModel,
                 classTree.getSimpleName().toString(),
                 sourceMethodCounts,
-                sourceMembers,
                 sourceFields,
                 declaredNested,
                 hasExplicitConstructor,
@@ -457,40 +451,10 @@ final class GeneratedMemberStubber {
         }
     }
 
-    private static boolean isVarargsSourceMethod(
-            CompilationUnitTree cu,
-            List<? extends VariableTree> params,
-            String originalText,
-            SourcePositions positions) {
-        if (params.isEmpty()) {
-            return false;
-        }
-        VariableTree last = params.get(params.size() - 1);
-        Tree lastType = unwrapAnnotated(last.getType());
-        if (!(lastType instanceof ArrayTypeTree)) {
-            return false;
-        }
-        long start = positions.getStartPosition(cu, last);
-        long end = positions.getEndPosition(cu, last);
-        if (start < 0 || end <= start || end > originalText.length()) {
-            return false;
-        }
-        return originalText.substring((int) start, (int) end).contains("...");
-    }
-
-    private static Tree unwrapAnnotated(Tree typeTree) {
-        Tree cur = typeTree;
-        while (cur instanceof AnnotatedTypeTree annotated) {
-            cur = annotated.getUnderlyingType();
-        }
-        return cur;
-    }
-
     private String generateMissingMembers(
             ClassModel cm,
             String simpleName,
             Map<MethodKey, Integer> sourceMethodCounts,
-            List<SourceMember> sourceMembers,
             Set<String> sourceFields,
             Set<String> declaredNested,
             boolean hasExplicitConstructor,
@@ -616,13 +580,7 @@ final class GeneratedMemberStubber {
             if (ambiguousSimpleNameKeys.contains(key)) {
                 continue;
             }
-            if (sourceMethodCounts.containsKey(key)) {
-                continue;
-            }
-            // ソースに同じ名前かつ競合する引数数の宣言があるのに .class に別型の宣言がある場合 (古い .class 等) は、
-            // .class 側をスタブにしない。不採用メンバーとしての最終記録は analyze() 後に javac の完全修飾
-            // erasure 型と .class の JVM descriptor を突き合わせて行う。
-            if (conflictsWithSourceMember(sourceMembers, name, sourceArity, varargs)) {
+            if (declaredInSource(sourceMethodCounts.keySet(), key, methodSig.arguments(), skip)) {
                 continue;
             }
             if (!valid) {
@@ -762,24 +720,31 @@ final class GeneratedMemberStubber {
         return !isCtor || !containsAnonymousOrLocalSegment(selfInternal);
     }
 
-    private static boolean conflictsWithSourceMember(
-            List<SourceMember> sourceMembers, String name, int arity, boolean varargs) {
-        for (SourceMember src : sourceMembers) {
-            if (src.name().equals(name) && aritiesOverlap(src.arity(), src.varargs(), arity, varargs)) {
-                return true;
-            }
+    /**
+     * {@code classKey} と同じ宣言がソースにあるかを返す。名前に {@code $} を含む型は入れ子の型と区別できないので、
+     * 引数型は {@code $} で区切った名前と区切らない名前の両方で比べる。
+     */
+    private static boolean declaredInSource(
+            Set<MethodKey> sourceKeys, MethodKey classKey, List<Signature> arguments, int skip) {
+        if (sourceKeys.contains(classKey)) {
+            return true;
         }
-        return false;
+        List<String> simpleNames = classKey.simpleParamTypes();
+        return sourceKeys.stream()
+                .filter(source -> source.name().equals(classKey.name())
+                        && source.simpleParamTypes().size() == simpleNames.size())
+                .anyMatch(source -> IntStream.range(0, simpleNames.size()).allMatch(i -> {
+                    String name = source.simpleParamTypes().get(i);
+                    return name.equals(simpleNames.get(i)) || name.equals(wholeNameOfSignature(arguments.get(i + skip)));
+                }));
     }
 
-    private static boolean hasVarargsSourceWithKey(List<SourceMember> sourceMembers, MethodKey key) {
-        int arity = key.simpleParamTypes().size();
-        for (SourceMember src : sourceMembers) {
-            if (src.name().equals(key.name()) && src.arity() == arity && src.varargs()) {
-                return true;
-            }
-        }
-        return false;
+    private static String wholeNameOfSignature(Signature signature) {
+        return switch (signature) {
+            case Signature.ArrayTypeSig array -> wholeNameOfSignature(array.componentSignature()) + "[]";
+            case Signature.ClassTypeSig clazz -> clazz.className().substring(clazz.className().lastIndexOf("/") + 1);
+            default -> simpleNameOfSignature(signature);
+        };
     }
 
     /**
@@ -891,7 +856,6 @@ final class GeneratedMemberStubber {
                     nestedModel,
                     innerSimple,
                     Map.of(),
-                    List.of(),
                     Set.of(),
                     Set.of(),
                     false,
