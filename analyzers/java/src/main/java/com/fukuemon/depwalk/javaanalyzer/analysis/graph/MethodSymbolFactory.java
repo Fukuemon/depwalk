@@ -137,16 +137,20 @@ final class MethodSymbolFactory {
     }
 
     String ensureStaticInitializerNode(Node enclosingType) {
+        MethodSymbol symbol = buildStaticInitializerSymbol(enclosingType);
+        accumulator.addNode(symbol);
+        return symbol.methodId();
+    }
+
+    /** {@code <clinit>()} の node を、登録せずに作る。 */
+    MethodSymbol buildStaticInitializerSymbol(Node enclosingType) {
         String declaringBinaryName = BinaryNames.forTypeLikeNode(enclosingType);
         String signature = MethodIds.signature(declaringBinaryName, MethodIds.STATIC_INITIALIZER_TOKEN, List.of());
         String methodId = MethodIds.methodId(signature);
-        if (!accumulator.hasNode(methodId)) {
-            String qualifiedName = declaringBinaryName.replace('$', '.') + "." + MethodIds.STATIC_INITIALIZER_TOKEN;
-            accumulator.addNode(MethodSymbol.of(
-                    methodId, "java", "initializer", qualifiedName, signature,
-                    sourceLocations.sourceLocationOf(enclosingType), null));
-        }
-        return methodId;
+        String qualifiedName = declaringBinaryName.replace('$', '.') + "." + MethodIds.STATIC_INITIALIZER_TOKEN;
+        return MethodSymbol.of(
+                methodId, "java", "initializer", qualifiedName, signature,
+                sourceLocations.sourceLocationOf(enclosingType), null);
     }
 
     String ensureDefaultConstructorNode(Node enclosingType) {

@@ -1,13 +1,19 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteId;
 import com.fukuemon.depwalk.javaanalyzer.protocol.CallEdge;
 import com.fukuemon.depwalk.javaanalyzer.protocol.Diagnostic;
 import com.fukuemon.depwalk.javaanalyzer.protocol.MethodSymbol;
+import com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 1 回の解析実行で構築する node / edge / diagnostic の最小限のインメモリ集計。
@@ -35,6 +41,30 @@ public final class GraphAccumulator {
     private final List<Diagnostic> diagnostics = new ArrayList<>();
     private long edgeSequence = 0;
     private long unresolvedCount = 0;
+    /** 線が出ている呼び出し元。名前で引く要素と、線の呼び出し位置の file で引く要素の両方を持つ。 */
+    private final Set<Initializer> callersWithEdges = new HashSet<>();
+    /** ソースに constructor が無いクラスの、初期化子を置いた {@code <init>()}。 */
+    private final Set<Initializer> initializers = new HashSet<>();
+    /** 初期化子ごとの、その初期化子を実行する呼び出し。登録順が線の出力順になる。 */
+    private final Map<Initializer, List<InitializerRun>> initializerRuns = new LinkedHashMap<>();
+    /** 呼び出し式ごとの、{@code <init>()} に出した線。同じ式の同じ相手に線を足さないために持つ。 */
+    private final Set<InitializerEdge> initializerEdges = new HashSet<>();
+
+    /**
+     * 初期化子を置いた {@code <init>()} を区別する値。
+     *
+     * @param anonymousPath 匿名クラスを宣言した file。匿名クラスの番号は file をまたいで重なるので、
+     *     匿名クラスは file でも区別する。名前のあるクラスでは null
+     */
+    record Initializer(String methodId, String anonymousPath) {
+    }
+
+    private record InitializerRun(CallSiteId site, SourceLocation callSite, Map<String, Object> metadata,
+            MethodSymbol callerSymbol) {
+    }
+
+    private record InitializerEdge(CallSiteId site, String calleeId) {
+    }
 
     public GraphAccumulator() {
     }
@@ -51,12 +81,73 @@ public final class GraphAccumulator {
     }
 
     /** 呼び出し関係を追加し、解析実行内で一意な edge ID ({@code java-edge-<連番>}) を採番する。 */
-    public void addEdge(String callerMethodId, String calleeMethodId,
-            com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation callSite,
+    public void addEdge(String callerMethodId, String calleeMethodId, SourceLocation callSite,
             Map<String, Object> metadata) {
+        callersWithEdges.add(new Initializer(callerMethodId, null));
+        if (callSite != null) {
+            callersWithEdges.add(new Initializer(callerMethodId, callSite.path()));
+        }
         edgeSequence++;
         String edgeId = "java-edge-" + edgeSequence;
         edges.add(CallEdge.of(edgeId, callerMethodId, calleeMethodId, callSite, metadata));
+    }
+
+    /** 初期化子を置いた {@code <init>()} を登録する。 */
+    void addInitializer(Initializer initializer) {
+        initializers.add(initializer);
+    }
+
+    /** {@code site} の呼び出し式が、{@code calleeId} の {@code <init>()} への線を出したことを登録する。 */
+    void addInitializerEdge(CallSiteId site, String calleeId) {
+        initializerEdges.add(new InitializerEdge(site, calleeId));
+    }
+
+    /**
+     * {@code site} の呼び出し式が {@code initializer} の初期化子を実行することを登録する。
+     * 線は {@link #linkInitializerRuns} が足す。
+     *
+     * @param callerSymbol 線を足すときに一緒に登録する呼び出し元の node。登録済みのときは null
+     */
+    void addInitializerRun(CallSiteId site, Initializer initializer, SourceLocation callSite,
+            Map<String, Object> metadata, MethodSymbol callerSymbol) {
+        initializerRuns.computeIfAbsent(initializer, key -> new ArrayList<>())
+                .add(new InitializerRun(site, callSite, metadata, callerSymbol));
+    }
+
+    /**
+     * 登録した呼び出しのうち、初期化子から線が 1 本以上出ているものについて、初期化子の {@code <init>()}
+     * への線を足す。同じ呼び出し式が同じ相手に出した線があれば足さない。
+     * すべての file の走査の後に呼ぶ。
+     */
+    public void linkInitializerRuns() {
+        Set<Initializer> queued = new HashSet<>();
+        Deque<Initializer> queue = new ArrayDeque<>();
+        for (Initializer initializer : initializerRuns.keySet()) {
+            enqueueIfLinkable(initializer, queued, queue);
+        }
+        while (!queue.isEmpty()) {
+            Initializer initializer = queue.remove();
+            for (InitializerRun run : initializerRuns.get(initializer)) {
+                if (!initializerEdges.add(new InitializerEdge(run.site(), initializer.methodId()))) {
+                    continue;
+                }
+                if (run.callerSymbol() != null) {
+                    addNode(run.callerSymbol());
+                }
+                String callerId = run.site().callerMethodId();
+                addEdge(callerId, initializer.methodId(), run.callSite(), run.metadata());
+                // constraint: 呼び出し元も初期化子のときは、この線で条件を満たすようになる。
+                enqueueIfLinkable(new Initializer(callerId, null), queued, queue);
+                enqueueIfLinkable(new Initializer(callerId, run.site().path()), queued, queue);
+            }
+        }
+    }
+
+    private void enqueueIfLinkable(Initializer initializer, Set<Initializer> queued, Deque<Initializer> queue) {
+        if (initializers.contains(initializer) && initializerRuns.containsKey(initializer)
+                && callersWithEdges.contains(initializer) && queued.add(initializer)) {
+            queue.add(initializer);
+        }
     }
 
     /** 継続可能な (解析を中断させない) 診断を追加する。 */

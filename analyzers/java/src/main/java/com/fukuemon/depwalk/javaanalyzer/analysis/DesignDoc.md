@@ -276,8 +276,11 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
   - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
-  - 外部の型を継承する匿名クラス（`new HashMap<>() {}` など）は親型の constructor を `AttributionResolver` へ通し、不要な constructor edge を出さない。
-  - interface を実装する匿名クラスの生成（`new Object() {}` を含む）は、JavaParser の解決を先に使い、解決できないときは javac の結果を使う。javac の索引はこの生成を `java.lang.Object` の constructor に解決して scope の外として除外するので、匿名クラスの constructor への線が出なくなる。
+  - 外部の型を継承する匿名クラス（`new HashMap<>() {}` など）は、親型の constructor を `AttributionResolver` へ通し、親の constructor への線を出さない。匿名クラスの `<init>()` への線は、[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)の規則で足す。
+  - interface を実装する匿名クラスの生成は、JavaParser の解決を先に使い、解決できないときは javac の結果を使う。
+    - javac の索引はこの生成を `java.lang.Object` の constructor に解決して scope の外として除外するため、そのままでは匿名クラスの constructor への線が出ない。
+    - `new Object() {}` は JavaParser でも `java.lang.Object` の constructor に解決され、scope の外の除外になる。匿名クラスの `<init>()` への線は、[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)の規則でだけ出る。
+    - 呼び出しの無い空の匿名クラスでは、interface を実装する `new Face() {}` には匿名クラスの constructor への線が出る。`new Object() {}` と、プロジェクトのクラスを継承する `new Base() {}` では匿名クラスの `<init>()` への線は出ず、`new Base() {}` では `Base` の constructor への線が出る。
   - enum の定数の本体に宣言が無い member を呼ぶときは、帰属型を決める受け手の型を enum にし、実装の候補を絞る受け手の制約は定数の本体のままにする。
     - member の宣言が、enum が継承する型（scope の外の interface を含む）にあるときも同じである。
     - 定数の本体の `this` はほかの定数にならないので、ほかの定数の override は実行されない。そのため候補に含めない。
@@ -289,6 +292,53 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - `OutOfMemoryError` が実行例外に包まれて返った場合は、ラップを外して再送出する。
   - 位置が一致しない call site は JavaParser の解決へフォールバックする。stderr の `callSites=` 行に `javacMismatch=<N>`（全 context 利用不可時は `unavailable`）を出力する。
   - 一部の context だけ javac が利用不可のときは、`javacMismatch=<N>` に続けて `javacUnavailableContexts=<M>` を出力する。
+
+### 初期化子を置いた `<init>()` への線
+
+クラスを作る呼び出しで、呼び出し先の constructor とは別に、そのクラスの初期化子を置いた `<init>()` が実行されると分かるときは、呼び出し元から `<init>()` への線を足す。  
+対象の呼び出しは、`new`、`super(...)`、`this(...)`、`::new` である。  
+ただし、`this(...)` を書くクラスにはソースの constructor が必ずある。  
+ソースに constructor を書いたクラスは対象にしないため、`this(...)` から `<init>()` への線が増える例は無い。  
+線を足すのは、その `<init>()` から線が 1 本以上出ているときだけにする。  
+フィールドの初期化子と初期化ブロックの呼び出しは `<init>()` を呼び出し元にするが、生成の呼び出し先は親の constructor か `.class` の引数の constructor になる。  
+線が無いと、初期化子の呼び出し先から `new` した場所まで呼び出し元をたどれない。
+
+当てはまる形は次のとおり。
+
+- 匿名クラスの生成
+  - 親がプロジェクトのクラス、`Object`、interface、scope の外の型、constructor を解決できないクラスのどれでも同じ扱いとする。
+  - 匿名クラスの番号はファイルをまたいで重なる。そのため、匿名クラスの生成式、初期化子、「初期化子の `<init>()` から線が出ているか」の判定は、同じファイルの匿名クラスどうしで結び付ける。
+- ソースに constructor が無いクラスの、`.class` にだけある constructor の呼び出し
+
+出力の扱いは次のとおり。
+
+- ほかの線は変えない。
+  - 匿名クラスの親の constructor への線も、`.class` の引数の constructor への線も残す。
+- 重複は呼び出し式ごとに判定し、同じ呼び出し式が同じ呼び出し先に線を出しているときだけ足さない。
+  - 同じ行に呼び出し式が 2 つあると、呼び出し元、呼び出し先、`callSite` が同じ線が 2 本になる。`viaLambda` と `viaMethodReference` は、それぞれの式の線に付く。
+- 呼び出し先のクラスを後で走査することがあるため、全ファイルの走査の後に足す。
+- 足した線で条件を満たす `<init>()` にも、同じ規則を当てる。
+  - 匿名クラスの初期化子の中の匿名クラスが当たる。
+- call site の台帳の外で出すため、`callSiteSummary` の件数は変わらない。
+- `metadata` は経由の標識（`viaLambda`、`viaMethodReference`）を残し、`calleeOrigin` は付けない。
+  - 足した線を区別する標識は付けない。
+- 生成した member に隠され得る field で呼び出しを診断に残す形でも、匿名クラスの生成はソースから分かるため、匿名クラスの `<init>()` への線は出る。
+  - `log.new Q() {...}` が当たり、`Q` の constructor への線は出ない。
+
+`.class` に引数なしの constructor と引数のある constructor があるクラスでは、引数のある `new` から `<init>()` への線も出る。  
+Lombok の `@NoArgsConstructor` と `@AllArgsConstructor` を併用するクラスが当たる。  
+引数なしの constructor は呼ばれないが、同じ `methodId` の `<init>()` に初期化子を置くため、この線は認める。  
+初期化子は実行される。
+
+制約は次のとおり。
+
+- 本体を持つ enum の定数は、定数を作る呼び出し式がソースに無いため、定数の匿名クラスの `<init>()` への線が出ない。
+- ソースに constructor を書いたクラスは対象にしない。
+  - 初期化子はソースの constructor を呼び出し元にする。そのため、`.class` にだけある別の constructor の `new` からは、初期化子の呼び出し先をたどれない。
+- 親のクラスが見つからない匿名クラスは、初期化子の呼び出しも解決できないことがある。
+  - そのときは `<init>()` から線が出ないため、足さない。
+- 2 つのファイルの匿名クラスが同じ `methodId` になると、node は 1 つになる。
+  - 両方の初期化子に呼び出しがあるときは、1 つの `<init>()` から両方の線が出て、呼び出し元をたどると両方の生成式に届く。
 
 ### solver の層での bytecode member の合成
 

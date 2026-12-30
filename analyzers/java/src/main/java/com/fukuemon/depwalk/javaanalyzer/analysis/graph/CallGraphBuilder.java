@@ -472,6 +472,9 @@ public final class CallGraphBuilder {
 
     private void processObjectCreation(ObjectCreationExpr oce, WalkContext ctx) {
         observeJavacSite(oce, CallSiteId.CallKind.OBJECT_CREATION);
+        if (oce.getAnonymousClassBody().isPresent()) {
+            addAnonymousInitializerRun(oce, ctx);
+        }
         boolean javaParserFirst = isAnonymousObjectSubclass(oce);
         if (!javaParserFirst && tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
             return;
@@ -494,6 +497,28 @@ public final class CallGraphBuilder {
             return;
         }
         emitConstructorCall(prepared, oce, ctx, CallSiteId.CallKind.OBJECT_CREATION);
+    }
+
+    /**
+     * 匿名クラスの生成は、呼び出し先が親の constructor でも匿名クラスの初期化子を実行する。
+     * 呼び出し先の解決より前に登録し、解決できない呼び出しと scope の外の親でも線を足せるようにする。
+     */
+    private void addAnonymousInitializerRun(ObjectCreationExpr oce, WalkContext ctx) {
+        String initializerId = CallSiteInventory.CallerIdentities.defaultConstructorId(oce);
+        SourceLocation callSite = sourceLocations.sourceLocationOf(oce);
+        Map<String, Object> metadata = CallEdgeMetadata.forCall(null, ctx.viaLambda());
+        // constraint: 線を足さないときに <clinit> の node が残らないように、node は線と一緒に登録する。
+        MethodSymbol staticInitializer = ctx.callerMethodIds().isEmpty() && ctx.enclosingTypeNode() != null
+                ? methodSymbols.buildStaticInitializerSymbol(ctx.enclosingTypeNode())
+                : null;
+        for (String callerId : ledgerCallers(oce, ctx)) {
+            if (!CallSiteInventory.CallerIdentities.isPlaceholder(callerId)) {
+                accumulator.addInitializerRun(
+                        CallSiteInventory.of(oce, currentPath, CallSiteId.CallKind.OBJECT_CREATION, callerId),
+                        new GraphAccumulator.Initializer(initializerId, currentPath),
+                        callSite, metadata, staticInitializer);
+            }
+        }
     }
 
     /**
@@ -643,6 +668,8 @@ public final class CallGraphBuilder {
         SourceLocation callSite = sourceLocations.sourceLocationOf(callNode);
         for (String callerId : edgeCallers(callNode, ctx)) {
             accumulator.addEdge(callerId, calleeSymbol.methodId(), callSite, edgeMetadata);
+            addInitializerRun(CallSiteInventory.of(callNode, currentPath, kind, callerId),
+                    calleeSymbol.methodId(), callSite, edgeMetadata);
         }
         commitEmitted(callNode, kind, ctx);
         return callSite;
@@ -1007,8 +1034,38 @@ public final class CallGraphBuilder {
         SourceLocation callSite = sourceLocations.sourceLocationOf(callNode);
         for (String callerId : edgeCallers(callNode, ctx)) {
             accumulator.addEdge(callerId, methodId, callSite, metadata);
+            addInitializerRun(CallSiteInventory.of(callNode, currentPath, kind, callerId),
+                    methodId, callSite, metadata);
         }
         commitEmitted(callNode, kind, ctx);
+    }
+
+    /**
+     * {@code calleeId} が引数のある constructor のとき、同じクラスの初期化子を置いた {@code <init>()} も
+     * 実行される呼び出しとして登録する。{@code <init>()} が初期化子を置いた node かどうかは、
+     * 呼び出し先のクラスの走査が後になることがあるので、線を足すときに確認する。
+     * {@code calleeId} が {@code <init>()} のときは、この式の線が出ていることを登録する。
+     */
+    private void addInitializerRun(
+            CallSiteId site, String calleeId, SourceLocation callSite, Map<String, Object> calleeMetadata) {
+        int parameters = calleeId.indexOf("#" + MethodIds.CONSTRUCTOR_TOKEN + "(");
+        if (parameters < 0) {
+            return;
+        }
+        String initializerId = calleeId.substring(0, parameters) + "#" + MethodIds.CONSTRUCTOR_TOKEN + "()";
+        if (initializerId.equals(calleeId)) {
+            accumulator.addInitializerEdge(site, calleeId);
+            return;
+        }
+        Map<String, Object> metadata = null;
+        if (calleeMetadata != null) {
+            metadata = new LinkedHashMap<>(calleeMetadata);
+            // constraint: 足す線の呼び出し先はソースに由来するので、呼び出し先の由来は写さない。
+            metadata.remove("calleeOrigin");
+            metadata = metadata.isEmpty() ? null : metadata;
+        }
+        accumulator.addInitializerRun(
+                site, new GraphAccumulator.Initializer(initializerId, null), callSite, metadata, null);
     }
 
     private List<String> constructorCallerIdsFor(Node enclosingType) {
@@ -1022,7 +1079,10 @@ public final class CallGraphBuilder {
             }
         }
         if (constructors.isEmpty()) {
-            return List.of(methodSymbols.ensureDefaultConstructorNode(enclosingType));
+            String initializerId = methodSymbols.ensureDefaultConstructorNode(enclosingType);
+            accumulator.addInitializer(new GraphAccumulator.Initializer(
+                    initializerId, enclosingType instanceof TypeDeclaration<?> ? null : currentPath));
+            return List.of(initializerId);
         }
         List<String> ids = new ArrayList<>();
         String declaringBinaryName = BinaryNames.forTypeLikeNode(enclosingType);
