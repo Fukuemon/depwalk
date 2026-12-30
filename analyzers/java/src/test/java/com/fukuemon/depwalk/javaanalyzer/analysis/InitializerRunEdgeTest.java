@@ -224,7 +224,7 @@ class InitializerRunEdgeTest {
     }
 
     @Test
-    @DisplayName("this(...) で .class にだけある constructor を呼ぶ形は未解決のままで、<init>() への線も足さない")
+    @DisplayName("this(...) で .class にだけある constructor を呼ぶ形は呼び出し先まで線がつながり、<init>() への線は足さない")
     void thisInvocationAddsNoEdge() throws Exception {
         Map<String, String> sources = Map.of(
                 "a/Util.java", UTIL,
@@ -236,42 +236,19 @@ class InitializerRunEdgeTest {
                           Svc(int a) { this("s"); }
                         }
                         """);
-        Path workspace = temp.resolve("workspace");
-        for (Map.Entry<String, String> source : sources.entrySet()) {
-            AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());
-        }
-        Map<String, String> compiled = new LinkedHashMap<>(sources);
-        compiled.put("a/Svc.java", """
+        AnalysisTestSupport.Ran ran = analyze(sources, Map.of("a/Svc.java", """
                 package a;
                 public class Svc {
                   private int x = Util.helper();
                   Svc(int a) { this("s"); }
                   Svc(String s) {}
                 }
-                """);
-        Path classes = temp.resolve("classes");
-        AnalysisTestSupport.compileFixture(
-                temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), compiled);
-        Map<String, Object> metadata = AnalysisTestSupport.classesDirMetadata(classes);
-        AnalysisTestSupport.Ran strict = AnalysisTestSupport.run(workspace, metadata);
-        metadata.put("allowIncompleteAnalysis", List.of("true"));
-        AnalysisTestSupport.Ran lenient = AnalysisTestSupport.run(workspace, metadata);
+                """));
 
-        assertAll(
-                () -> assertEquals(1, strict.exitCode(), () -> strict.records().toString()),
-                () -> assertEquals(List.of("this unresolved-constructor-call"), strict.byType("error").stream()
-                        .flatMap(error -> AnalysisTestSupport.<List<Map<String, Object>>>field(error, "details").stream())
-                        .map(detail -> AnalysisTestSupport.metadataOf(detail).get("target") + " "
-                                + AnalysisTestSupport.metadataOf(detail).get("reason"))
-                        .toList()),
-                () -> assertEquals(0, lenient.exitCode(), () -> lenient.records().toString()),
-                () -> assertTrue(lenient.byType("diagnostic").stream().anyMatch(d ->
-                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
-                                && "this".equals(AnalysisTestSupport.metadataOf(d).get("receiverKind"))),
-                        () -> lenient.records().toString()),
-                () -> assertEdges(lenient,
-                        "a.Use#run() -> a.Svc#<init>(int)",
-                        "a.Svc#<init>(int) -> a.Util#helper()"));
+        assertEdges(ran,
+                "a.Use#run() -> a.Svc#<init>(int)",
+                "a.Svc#<init>(int) -> a.Svc#<init>(java.lang.String)",
+                "a.Svc#<init>(int) -> a.Util#helper()");
     }
 
     @Test
