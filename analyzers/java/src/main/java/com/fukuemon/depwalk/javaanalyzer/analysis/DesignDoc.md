@@ -133,7 +133,26 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - 記録には、名前に加えて型と private かどうかを持つ。
     - `.class` が無いローカルクラスには、この記録が無い。
   - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
-  - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるときは、`.class` 側をスタブにしない。interface や annotation 型を含め、`analyze()` 後の erasure 型を `.class` と比較する。宣言の位置は、型ごとに 1 回の走査で得る。古い `.class` や単純名一致の別型置換を見つけたら、対象型・名前・引数数を記録して javac 索引で不採用にする。
+  - ソースに同じ名前で引数数が競合する宣言があっても、`.class` にだけある別の型の constructor とメソッドはスタブにして javac に選ばせる。
+    - 引数の型がソースの宣言と同じものはスタブにしない。名前に `$` を含む型は入れ子の型と区別できないため、`$` で区切る名前と区切らない名前の両方で比べる。
+  - javac がスタブを選んだ呼び出しと method reference で、宣言する型のソースに引数数が競合する overload があるときは、ソースの overload が引数を受け取れないと言い切れる場合だけ採用する。言い切れない場合は不採用にする。
+    - 受け取れる overload がソースにあると、`.class` が古いのか生成されたメンバーなのかを区別できない。どれも受け取れなければ、`.class` の宣言が無いとソースをコンパイルできない。
+    - 型の代入可否は javac の `Types` で判定する。
+    - 受け取れるとみなす例は次のとおり。
+      - 解決できない型と継承元が欠けた型の引数
+      - switch 式
+      - 型引数を持つメソッドの呼び出しの結果
+      - interface か型変数の仮引数に渡す lambda と method reference
+    - 調べるソースの overload は次のとおり。
+      - constructor は宣言する型だけにする。
+      - メソッドは宣言する型、受け手の型、それらの supertype を調べる。修飾しない呼び出しは、囲むクラスとその supertype、名前が合う static import（`*` を含む）の型とその supertype も調べる。
+    - 宣言する型のソースに引数数が競合する overload が無いスタブは、引数の型を見ずに採用する。
+  - スタブにできないメンバーは、`analyze()` 後の erasure 型の比較で対象型・名前・引数数を記録し、記録に当たる呼び出しを javac の索引で不採用にする。
+    - 対象は次のとおり。
+      - 型構文を書けないメンバー
+      - 単純名が同じ別の型の overload
+      - interface や annotation 型など、スタブを差し込まない型のメンバー
+    - 宣言の位置は、型ごとに 1 回の走査で得る。
   - `TYPE_USE` アノテーションが付いた引数型は基底型を取り出して比較する。
   - 引数あり生成 constructor と併用する引数なし生成 constructor もスタブ注入する。
   - 生成された入れ子の型は、種別（class・interface・enum・record）と superclass・interfaces をスタブへ書く。正しく書けない型はスタブ化しない。名前が `$` で始まるか終わる型も、書けない型にする。
@@ -157,7 +176,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - 不採用の文で型を推論した変数は、信用しない変数にする。
   - checked 例外の未処理は不採用の根拠から外す。抽象メソッドの未実装は該当クラスと下位型上の未実装抽象メソッド名と同じ呼び出し・method reference を不採用にする。
 - **呼び出し先の不採用**: 次の呼び出しと field を使う式は採用せず、文の単位の規則に従う。
-  - 古い `.class` か書けないメンバーの記録に当たる呼び出し。受け手が型変数か交差型のときは全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型も調べる。static import した field を使う式は、import した型の書けない field も調べる。
+  - javac がスタブを選んだ呼び出しと method reference で、宣言する型のソースに引数数が競合する overload があり、ソースの overload が引数を受け取れないと言い切れないもの。
+  - スタブにできないメンバーの記録に当たる呼び出し。受け手が型変数か交差型のときは全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型も調べる。static import した field を使う式は、import した型の書けない field も調べる。
   - ローカルクラスとその member の型の `.class` にだけある field の記録に隠される field（継承した field、外側のクラスの field）を使う式。その field を使う文は、文の全体で javac の結果を使わない。
     - 生成 field の型と隠される field の型が同じと言い切れるときは、不採用にせず javac の結果を使う。型が同じなら、隠される field を使ったとしても呼び出し先は同じになるため。
       - 同じと言い切れるのは、primitive、generic でないクラスと interface の型、それらの配列で、型が一致するときに限る。
@@ -263,6 +283,13 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - JavaParser が解決できる書き方（`z.f("x")`、条件式の中でない lambda の `z.f(o.s())` など）では、JavaParser の解決が交差型の上限のクラスにあるソースのメソッドへの線を出す。条件式の外に書いた method reference（`return z::f;`、`Function<String, Object> h = z::f;`、`q.map(z::f)`）も、同じくソースのメソッドへの線を出す。
       - `.class` にだけある同じ名前の overload が annotation で生成されるメンバーのときは、ソースのメソッドへの線は誤りになる。消した後の古い `.class` のときは正しい線になり、解析からは区別できない。
       - JavaParser が解決できない書き方では、診断に残る。条件式の中に書いた lambda と method reference（`g != null ? g : o -> z.f(o.s())`、`g != null ? g : z::f`）が当たる。
+    - 引数の型を決める側の `.class` も古いと、ソースの overload が受け取れない型に見え、`.class` にだけある overload への誤った線が出る。
+      - 例は、Lombok の `@Getter` を付けた field の型を `String` から `int` に変えてコンパイルし直していない状態で `new Svc(bean.getX())` を解析する形。
+      - ソースが `Svc(int)` で古い `.class` に `Svc(String)` が残っていると、`Svc(String)` への線が出る。コンパイルし直せば出ない。
+    - ソースの overload も引数を受け取れる呼び出しは、javac の索引では不採用にし、JavaParser の解決とバイトコード救済に進む。
+      - JavaParser がソースの overload への線を出すと、`.class` の overload が生成されたメンバーのときは誤った線になる。`.class` が古いときは正しい線になり、解析からは区別できない。
+      - 例は、ソースに `Svc(Object)`、`.class` にだけ `Svc(String)` があるときの `new Svc("s")` で、`Svc(Object)` への線になる。
+      - 同じ呼び出しを条件式の中の lambda に書くなど、JavaParser が解決できない書き方では診断に残る。
     - 継承元が欠けたクラスで、欠けた継承元に自身が宣言した入れ子の型と同じ名前の field があると、誤った線が出る。Java は式の先頭の名前を型より先に変数として解決するため。
       - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
     - `import static` した field は、生成される field に隠され得るかの規則でも、ローカルクラスの `.class` にだけある field の対象でも対象外で、誤った線が残る。
