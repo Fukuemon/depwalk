@@ -123,7 +123,6 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - 言語レベルは context の設定から `--release`（および対応時は `--enable-preview`）へ写像する。
 - **module-info.java の扱い**: `module-info.java` は javac に渡さず、context を unnamed module として解析する。
   - 渡すファイルから外し、`-sourcepath`（依存する context の source root を含む）から javac が参照しても返さない。
-  - 異なる context に同じ相対 path のファイルがあると `JAVA_INVALID_SOURCE_ROOTS` で失敗する確認（source binary name の重複）から、`module-info.java` は除く。`module-info.java` は型を宣言せず、`methodId` が衝突しないため。
   - javac に渡すファイルが 1 つも残らない context では、javac を起動せず、利用できる空の索引にする。`JAVA_JAVAC_UNAVAILABLE` は出さない。
   - 理由は次のとおり。
     - `module-info.java` を渡すと named module になり、classpath の型を読めないため。
@@ -136,6 +135,13 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - `requires` していない JDK の module と同じ package とクラスを、解析するプロジェクトが持つ形。JDK の側の型として解析し、引数の型だけが違う別のメソッドに線が出ることがある。
         - 例は、`module a { }` のプロジェクトが `org.w3c.dom.Node` を持ち、`requires` していない `java.xml` にも同じ型がある形。
       - 2 つの module が同じ完全修飾名の型を持ち、片方だけが package を公開している形。classpath で先にある型として解析し、別のメソッドに線が出ることがある。
+- **source binary name の重複の確認**: 異なる解析 context が同じ binary name を宣言すると、`methodId` で区別できないため、`JAVA_INVALID_SOURCE_ROOTS` で失敗する。
+  - 確認は 2 段階で行う。
+    - 1 段目は parse の前で、source root からの相対 path が同じ Java ファイルを調べる。
+    - 2 段目は parse の後で、型の binary name を調べる。
+  - `module-info.java` と `package-info.java` は 1 段目から除く。path が型の名前を表さず、同じ path が複数の context にあってよいため。
+    - `module-info.java` は型を宣言しない。
+    - `package-info.java` は公開しない型を書けるため、その型の名前の重複は 2 段目で失敗する。
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。依存のソースは、javac がパッケージを一覧したときに、そのファイルをまとめてスタブ化する。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
