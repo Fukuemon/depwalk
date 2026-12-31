@@ -419,7 +419,7 @@ Lombok の `@Builder.Default` を付けたフィールドを除き、初期化�
 制約は次のとおり。
 
 - `this(...)` で移る `.class` の constructor には線を足さない。
-  - 移り先が、呼び出し先になっていない `.class` の constructor のときは、呼び出し元から初期化子の呼び出し先まで届かない。
+  - `.class` の constructor から移り先への線も出ないため、呼び出し元から初期化子の呼び出し先まで届かない。
 - `.class` の constructor からは `super(...)` の線が出ないので、親クラスの初期化子の呼び出し先はたどれない。
 - Lombok の `@Builder.Default` を付けたフィールドの初期化子は、ソースに書いた constructor と、生成された全引数の constructor では実行されない。
   - 値を指定しないときの builder の `build()` と、`@NoArgsConstructor` が生成した constructor が実行する。
