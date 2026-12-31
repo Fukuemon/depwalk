@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -32,12 +33,15 @@ class PackageDeclarationTest {
     private static final String MID =
             "package d; public class Mid { public Object call(Base b) { return b.generated().self(); } }";
 
+    /** 条件式の中の lambda の引数の型は、JavaParser では解決できず、javac の索引でだけ解決する。 */
+    private static final String LAMBDA = " java.util.function.Function<Base, Object> run("
+            + "java.util.function.Function<Base, Object> g) { return g != null ? g : o -> o.generated().self(); }";
+
     private static final String APP = "package d; public class App {"
             + " Object near(Mid m, Base b) { return m.call(b); }"
-            + " Object far(Base b) { return b.generated().self(); } }";
+            + LAMBDA + " }";
 
-    private static final String APP_OF_TWO =
-            "package d; public class App { Object far(Base b) { return b.generated().self(); } }";
+    private static final String APP_OF_TWO = "package d; public class App {" + LAMBDA + " }";
 
     static Stream<Arguments> declarations() {
         return Stream.of(
@@ -60,13 +64,34 @@ class PackageDeclarationTest {
         AnalysisTestSupport.Ran with = chain.run();
 
         assertAll(
-                () -> assertTrue(edges(with).contains("java:d.App#far(d.Base) -> java:d.Base#self()"),
+                () -> assertTrue(edges(with).contains("java:d.App#run(java.util.function.Function) -> java:d.Base#self()"),
                         () -> with.records().toString()),
-                () -> assertTrue(edges(with).contains("java:d.App#far(d.Base) -> java:d.Base#generated()"),
+                () -> assertTrue(
+                        edges(with).contains("java:d.App#run(java.util.function.Function) -> java:d.Base#generated()"),
                         () -> with.records().toString()),
                 () -> assertTrue(with.byType("diagnostic").isEmpty(), () -> with.records().toString()),
                 () -> assertEquals(without.records(), with.records()),
                 () -> assertEquals(0, with.exitCode()));
+    }
+
+    @Test
+    @DisplayName("2 つの project の package-info.java が違う名前の型を持つとき、それぞれの型へ線を出す")
+    void differentTypesInDeclarations(@TempDir Path temp) throws Exception {
+        Chain chain = chain(temp, 2);
+        for (int i = 0; i < 2; i++) {
+            chain.write(i, "package-info.java", "package d;\nclass Own" + i + " { static void h() {} }\n");
+            chain.write(i, "Use" + i + ".java", "package d; public class Use" + i + " { void u() { Own" + i + ".h(); } }");
+        }
+
+        AnalysisTestSupport.Ran ran = chain.run();
+
+        assertAll(
+                () -> assertTrue(edges(ran).contains("java:d.Use0#u() -> java:d.Own0#h()"),
+                        () -> ran.records().toString()),
+                () -> assertTrue(edges(ran).contains("java:d.Use1#u() -> java:d.Own1#h()"),
+                        () -> ran.records().toString()),
+                () -> assertTrue(ran.byType("diagnostic").isEmpty(), () -> ran.records().toString()),
+                () -> assertEquals(0, ran.exitCode()));
     }
 
     static Stream<Arguments> duplicateTypes() {
