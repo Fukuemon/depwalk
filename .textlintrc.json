@@ -1,10 +1,16 @@
 {
   "rules": {
-    "preset-ai-words-ja": true,
+    "preset-ai-words-ja": {
+      "no-ai-words": {
+        "allows": ["検査", "照合", "部品", "経路", "漏れ", "死活", "実測"]
+      },
+      "no-short-topic-comma": false
+    },
     "prh": {
       "rulePaths": ["./prh.yml"]
     },
     "no-mix-dearu-desumasu": {
+      "preferInHeader": "である",
       "preferInBody": "である",
       "preferInList": "である",
       "strict": true

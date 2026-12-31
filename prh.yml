@@ -1,4 +1,4 @@
-# 文章の規則。どのプロジェクトでも成り立つものだけを置く。プロジェクトの用語の規則は、この下に足す
+# 文章の規則。どのプロジェクトでも成り立つものと、パッケージのテンプレートで置き換えた前の語のものを置く。プロジェクトの用語の規則は、この下に足す
 version: 1
 
 rules:
@@ -14,12 +14,54 @@ rules:
   - expected: 更新日を書かない
     pattern: /\bUpdated:/
     prh: 文書に更新日を書かない。履歴はコミットから読み取れる
-  - expected: 次の $1 つ$2。
-    pattern: /次の\s?(\d+)\s?つ(だけ)?である。/
-    prh: 箇条書きや表を導く文は体言止めにする。「である」を重ねると不自然に読める
-  - expected: 例は次の $1 つ。
-    pattern: /次の\s?(\d+)\s?つが例である。/
-    prh: 箇条書きや表を導く文は体言止めにする
+  - expected: 次のとおり。
+    pattern: /次の\s?\d+\s?つである。/
+    prh: 箇条書きや表を導く文は体言止めにし、並ぶ項目の数を書かない
+    specs:
+      - from: 次の 3 つである。
+        to: 次のとおり。
+  - expected: 次のものだけ。
+    pattern: /次の\s?\d+\s?つだけである。/
+    prh: 箇条書きや表を導く文は体言止めにし、並ぶ項目の数を書かない
+    specs:
+      - from: 次の 3 つだけである。
+        to: 次のものだけ。
+  - expected: 例は次のとおり。
+    pattern: /次の\s?\d+\s?つが例である。/
+    prh: 箇条書きや表を導く文は体言止めにし、並ぶ項目の数を書かない
+    specs:
+      - from: 次の 2 つが例である。
+        to: 例は次のとおり。
+  - expected: 本題から書く
+    pattern: /この文書は、次の/
+    prh: 文書やセクションの構成を案内するだけの文は書かず、本題から書く
+    specs:
+      - from: この文書は、次の内容を示す
+        to: 本題から書く内容を示す
+  - expected: 本題から書く
+    pattern: /このページでは/
+    prh: 文書やセクションの構成を案内するだけの文は書かず、本題から書く
+    specs:
+      - from: このページでは
+        to: 本題から書く
+  - expected: 凡例の説明を消す
+    pattern: /凡例は図の中/
+    prh: 図を見れば分かることを文で繰り返さない
+    specs:
+      - from: 凡例は図の中にある
+        to: 凡例の説明を消すにある
+  - expected: インフラのリソース
+    pattern: /インフラの枠(?!組)/
+    prh: 枠と呼ばず、リソースと書く
+    specs:
+      - from: インフラの枠を作る
+        to: インフラのリソースを作る
+  - expected: のリソース
+    pattern: /の器(?![械官具量楽用])/
+    prh: 器と呼ばず、Worker やリソースの名前で書く
+    specs:
+      - from: Worker の器を作る
+        to: Worker のリソースを作る
   - expected: 次のとおり。
     pattern: /次のとおりである。/
     prh: 箇条書きや表を導く文は体言止めにする
@@ -49,7 +91,7 @@ rules:
         to: 日本語版の違い
       - from: ツールの版
         to: ツールのバージョン
-  # 技術者がカタカナ語で呼ぶ技術用語。文脈で意味が変わる語（表、列、題、写す、取り込む）は、スキル write-prose の規則で判断し、ここに置かない
+  # 技術者がカタカナ語で呼ぶ技術用語。文脈で意味が変わる語（表、列、題、写す、取り込む）は、語だけでは止めず、置き換える前の語を含む固定の句の形で足す。固定の句にできない語は、スキル write-prose の規則で判断する
   - expected: デフォルト値
     pattern: /既定の?値/
     prh: default value はデフォルト値と書く
@@ -66,12 +108,6 @@ rules:
         to: デフォルトでは無効
       - from: 既定のブランチ
         to: デフォルトのブランチ
-  - expected: テンプレート
-    pattern: 雛形
-    prh: template はテンプレートと書く
-    specs:
-      - from: issue の雛形
-        to: issue のテンプレート
   - expected: リクエスト$1レスポンス
     pattern: /要求(と|や|、)応答/
     prh: HTTP の request と response は、リクエストとレスポンスと書く
@@ -100,15 +136,6 @@ rules:
         to: ローカル環境で動かす
       - from: 手元で扱う
         to: 手元で扱う
-  - expected: シークレット
-    patterns:
-      - 秘密の値
-      - 秘密情報
-      - 秘密の情報
-    prh: secret はシークレットと書く
-    specs:
-      - from: 秘密情報の置き場
-        to: シークレットの置き場
   # 確かめるは、技術者が普段使う確認するに揃える。活用と後ろに続く語ごとに置き換えの形が違うので、規則を分ける
   - expected: 確認が必要な
     pattern: /確かめが要る(?=\s?[一-龠々ァ-ヶ「`A-Za-z0-9]|もの|こと|とき|ところ|ため|はず|わけ|ほう|よう|の|ほど|だけ)/
@@ -286,15 +313,52 @@ rules:
       - from: 重要なのは、テストである
         to: 前置きを削るテストである
   - expected: 言い切る
-    patterns:
-      - /に他な(?:らない|らず|らぬ|らなかった|りません)/
-      - /と言える(?:でしょう|だろう)/
+    pattern: /に他な(?:らない|らず|らぬ|らなかった|りません)/
     prh: 文末を飾らず、事実を言い切る
     specs:
       - from: 設定の誤りに他ならない
         to: 設定の誤り言い切る
       - from: 設定の誤りに他なりません
         to: 設定の誤り言い切る
+  - expected: 推量を残し、と言えるだけを外す
+    pattern: /と言える(?=でしょう|だろう)/
+    prh: 〜と言えるでしょうは、推量のでしょうを残して、と言えるだけを外す
+  - expected: $1をコピー
+    pattern: /(テンプレート|設定|ファイル|スクリプト|config|assets\/|references\/)\s?を写/
+    prh: ファイルの複製はコピーと書く。写すは文脈で意味が変わるので、目的語を含む句だけを止める
+    specs:
+      - from: テンプレートを写す
+        to: テンプレートをコピーす
+      - from: 画面に写る
+        to: 画面に写る
+  - expected: 再実行
+    pattern: 流し直
+    prh: コマンドの実行をやり直すことは、再実行と書く
+    specs:
+      - from: 同じコマンドを流し直す
+        to: 同じコマンドを再実行す
+  - expected: $1を実行
+    pattern: /(コマンド|スクリプト|sleep|install|merge)\s?を流/
+    prh: コマンドとスクリプトは実行すると書く。テストと CI のジョブを流す形は止めない
+    specs:
+      - from: スクリプトを流す
+        to: スクリプトを実行す
+      - from: テストを流す
+        to: テストを流す
+  - expected: ブランド型
+    pattern: 型の印
+    prh: TypeScript の branded type はブランド型と書く
+  - expected: $1の先頭
+    pattern: /(文|文言|行|一覧)の頭/
+    prh: 並びの初めの位置は先頭と書く。体の頭と慣用の頭は止めない
+    specs:
+      - from: 文の頭の語
+        to: 文の先頭の語
+      - from: 頭が痛い
+        to: 頭が痛い
+  - expected: タイトル
+    pattern: /(Issue|PR|MR|pull request|コミット)\s?の題/
+    prh: Issue と PR/MR の title はタイトルと書く。作文の題は止めない
   - expected: 結びの定型を削る
     patterns:
       - /いかがでした(?:でしょう)?か/
@@ -303,7 +367,6 @@ rules:
     specs:
       - from: いかがでしたか
         to: 結びの定型を削る
-
   # ここから下は depwalk の用語の規則
   - expected: diagnostic
     pattern: /(?<![\w/.-])diagnostics(?![\w.])/
@@ -349,3 +412,78 @@ rules:
         to: spec を削除する
       - from: spec-closeout.yml が作る
         to: spec-closeout.yml が作る
+  # パッケージのテンプレートで置き換えた前の語。この見出しからファイルの末尾まで。ほかの規則は見出しより上に足す。コピーしたテンプレートに残る前の語は、スキル setup-prose の手順で、この見出しの規則の pattern で探して移す
+  - expected: テンプレート
+    pattern: 雛形
+    prh: template はテンプレートと書く
+    specs:
+      - from: Issue の雛形
+        to: Issue のテンプレート
+  - expected: シークレット
+    patterns:
+      - 秘密の値
+      - 秘密情報
+      - 秘密の情報
+    prh: secret はシークレットと書く
+    specs:
+      - from: 秘密情報の置き場
+        to: シークレットの置き場
+  - expected: PR/MR
+    pattern: 変更の提案
+    prh: pull request と merge request の両方を指すときは PR/MR と書く。文書ごとの初出は PR/MR（pull request、merge request）と書く
+  - expected: 受け入れ条件
+    patterns:
+      - 受け入れの条件
+      - 受け入れ基準
+    prh: 要求が挙げる項目は条件と呼ぶ。満たすかを判定する線は、成功の基準のように基準と呼ぶ
+  - expected: 未解決の論点
+    patterns:
+      - 未決の論点
+      - 未決事項
+      - 未決の事項
+      - /^未決$/
+    prh: 決まっていないことのセクションは、未解決の論点と書く。/^未決$/ は、見出し、表のセル、箇条書きの項目、太字、段落が「未決」の 1 語だけのときに当たる
+    specs:
+      - from: 未決
+        to: 未解決の論点
+      - from: 未決の ADR は提案とする
+        to: 未決の ADR は提案とする
+  - expected: $1マージ
+    pattern: /((?:ブランチ|リポジトリ|`)\s?へ|(?:PR\/MR|変更の提案|pull request|merge request)\s?(?:を通して|で))取り込/
+    prh: ブランチへ変更を入れることは、マージと書く。取り込むは文脈で意味が変わるので、宛先か手段の語を含む句だけを止める。コードスパンに続く形（`main` へ取り込む）は、textlint では止まらず、setup-prose の手順 1 の検索でだけ見つかる。後ろの活用は、マージする、マージしての形に直す
+    specs:
+      - from: 変更を見て手で取り込む
+        to: 変更を見て手で取り込む
+      - from: 変更履歴で取り込むテンプレートを探す
+        to: 変更履歴で取り込むテンプレートを探す
+      - from: 更新を取り込むときは
+        to: 更新を取り込むときは
+  - expected: 文書の更新候補
+    pattern: ナレッジ還流候補
+    prh: パッケージ docs のテンプレートの欄の名前。前の名前が残っていたら直す
+  - expected: 更新の提案
+    pattern: /(?:他リポジトリ・外部の一次情報への|担当オーナーへの)還流候補/
+  - expected: 外部システム
+    pattern: /(?<!例)外の仕組み/
+  - expected: 設定ファイル
+    pattern: /値のファイル(?!の項目)/
+  - expected: $1転記
+    pattern: /(同じ列に|確認するものを)写/
+  - expected: インフラ構成
+    pattern: /どこで動くか/
+    prh: Design Doc の見出しは、インフラ構成と書く
+    specs:
+      - from: どこで動くか
+        to: インフラ構成
+  - expected: リソースの管理方法
+    pattern: /(?:だれ|誰)が作るか/
+    prh: Design Doc の見出しは、リソースの管理方法と書く
+    specs:
+      - from: だれが作るか
+        to: リソースの管理方法
+  - expected: 検討した代替案
+    pattern: /捨てた案とトレードオフ/
+    prh: ADR の見出しは、検討した代替案と書く
+    specs:
+      - from: 捨てた案とトレードオフ
+        to: 検討した代替案
