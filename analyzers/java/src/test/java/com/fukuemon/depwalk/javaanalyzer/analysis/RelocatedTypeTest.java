@@ -134,7 +134,7 @@ class RelocatedTypeTest {
     @Test
     @DisplayName(".class がある型は .class から読み、.class にだけあるメソッドの線を残す")
     void compiledTypeKeepsClassOnlyMember(@TempDir Path temp) throws Exception {
-        // constraint: 別の名前のファイルに置いた型は、javac がファイルを読む順で結果が変わるので、package-info.java に置く。
+        // constraint: 型を別の名前のファイルに置くと、同じ入力でも実行ごとに線の数が変わるので、package-info.java に置く。
         String file = "p0/src/d/package-info.java";
         String member = "default Own0 %s() { return this; } ";
         Map<String, String> sources = sources(
@@ -152,14 +152,20 @@ class RelocatedTypeTest {
     @Test
     @DisplayName("依存に UTF-8 でないファイルがあっても、ほかのファイルの型へ線を出す")
     void unreadableDependencyFile(@TempDir Path temp) throws Exception {
-        Map<String, String> sources = sources(SECONDARY, OWN, "import ext.*;", CALL);
+        // constraint: 条件式の中の lambda の引数の型は javac の索引でだけ解決するので、索引を使えないと線が出ない。
+        Map<String, String> sources = sources(SECONDARY, "class Own0 { Own0 self() { return this; } }", "", "");
+        sources.put("p1/src/d/Use.java", "package d; public class Use { java.util.function.Function<Own0, Object> run("
+                + "java.util.function.Function<Own0, Object> g) { return g != null ? g : o -> o.self(); } }");
         Path broken = temp.resolve("workspace/p0/src/d/Broken.java");
         Files.createDirectories(broken.getParent());
         Files.write(broken, new byte[] {'/', '/', (byte) 0x82, '\n'});
 
         AnalysisTestSupport.Ran ran = run(temp, sources, NONE_BUILT, null);
 
-        assertTrue(ran.records().toString().contains("java:d.Own0#h()"), () -> ran.records().toString());
+        assertTrue(
+                ran.byType("callEdge").stream()
+                        .anyMatch(edge -> "java:d.Own0#self()".equals(edge.get("calleeMethodId"))),
+                () -> ran.records().toString());
     }
 
     private static void assertEdges(List<String> expected, AnalysisTestSupport.Ran ran) {
@@ -198,20 +204,26 @@ class RelocatedTypeTest {
         }
         List<String> names = sources.keySet().stream().map(file -> file.substring(0, 2)).distinct().sorted().toList();
         List<MultiContextAnalysisTestSupport.Project> projects = new ArrayList<>();
-        Map<String, String> compiled = new LinkedHashMap<>();
+        List<Path> classpath = new ArrayList<>();
         List<Path> outputs = new ArrayList<>();
         List<String> dependencies = new ArrayList<>();
         for (int i = 0; i < names.size(); i++) {
             String name = names.get(i);
             Path classes = workspace.resolve(name + "/build/classes");
+            Map<String, String> compiled = new LinkedHashMap<>();
             sources.forEach((file, source) -> {
                 if (file.startsWith(name + "/")) {
                     compiled.put(file.substring((name + "/src/").length()), source);
                 }
             });
+            // constraint: 未ビルドの project に依存する project も、ビルド済みの形を作れるように、workspace の外へコンパイルする。
+            Path reference = temp.resolve("reference-" + name);
+            AnalysisTestSupport.compileFixture(temp.resolve("build-" + name), reference,
+                    AnalysisTestSupport.FIXTURE_RELEASE, List.copyOf(classpath), compiled);
+            classpath.add(reference);
             if (built.test(i)) {
-                AnalysisTestSupport.compileFixture(temp.resolve("build-" + name), classes,
-                        AnalysisTestSupport.FIXTURE_RELEASE, List.of(), compiled);
+                AnalysisTestSupport.compileFixture(temp.resolve("output-" + name), classes,
+                        AnalysisTestSupport.FIXTURE_RELEASE, List.copyOf(classpath), compiled);
             }
             projects.add(new MultiContextAnalysisTestSupport.Project(":" + name, workspace.resolve(name),
                     List.of(workspace.resolve(name + "/src")), List.copyOf(outputs), List.of(classes),
