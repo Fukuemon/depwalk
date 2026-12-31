@@ -323,6 +323,15 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - 書かれた型から宣言元までの途中のクラスの `.class` だけが欠け、宣言元より上の型の `.class` がそろう形では、生成されるメソッドがあっても宣言元のメソッドへの誤った線が出る。
       - 例は、`class A implements I` が `of(Object)` を持ち、`class M extends A` に `of(String)` が生成され、`class D extends M` で `D.of("x")` を呼ぶ形。`M` の `.class` だけが欠けると、`D.of("x")` は `A.of` への線になる。
     - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
+    - interface に生成されるメソッド（`.class` にだけあるメソッド）があり、引数の型が違う同じ名前のメソッドがソースにあると、誤った線が出る。`.class` がそろっていても起きる。
+      - ソースのメソッドが呼び出しの引数を受け取れるとき、呼ばれる生成されたメソッドではなく、ソースのメソッドへの線になる。診断は出ない。
+      - 当たる形は次のとおり。
+        - 親の interface に生成されるメソッドがあり、子の interface のソースに同じ名前のメソッドがある形
+        - 同じ interface に生成されるメソッドとソースのメソッドがある形。ソースのメソッドが `default` でも `abstract` でも同じである。
+        - 生成されるメソッドを持つ interface を実装する class のソースに同じ名前のメソッドがある形
+      - 例は、`interface I extends J` がソースで `default` の `d(Object)` を宣言し、`J` に `default` の `d(String)` が生成される形。`A implements I` の `a.d("x")` を呼ぶと、`J#d(java.lang.String)` ではなく `I#d(java.lang.Object)` への線になる。
+      - ソースに同じ名前のメソッドが無ければ、誤った線は出ず、`JAVA_UNRESOLVED_SYMBOL` の診断になる。
+      - 生成されるメソッドが class にある形でも、同じ class のソースに引数の数が同じで引数の型が違う `d(Object)` があると、`d(Object)` への線が診断なしで出る。
 - **位置キーと宣言の結び付け**: 呼び出し位置は `(path, beginLine, beginColumn, endLine, endColumn, callKind)` で正規化する。
   - タブを展開せず、`this(...)` と `super(...)` の末尾のセミコロン差を JavaParser と揃える。
   - 呼び出し先が実ソースにあるときは、宣言位置で `SourceMethodIndex`（method、constructor、compact constructor）と結び付け、`methodId` は `BinaryNames` の規則を維持する。
@@ -331,6 +340,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - javac の索引はこの生成を `java.lang.Object` の constructor に解決して scope の外として除外するため、そのままでは匿名クラスの constructor への線が出ない。
     - `new Object() {}` は JavaParser でも `java.lang.Object` の constructor に解決され、scope の外の除外になる。匿名クラスの `<init>()` への線は、[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)の規則でだけ出る。
     - 呼び出しの無い空の匿名クラスでは、interface を実装する `new Face() {}` には匿名クラスの constructor への線が出る。`new Object() {}` と、プロジェクトのクラスを継承する `new Base() {}` では匿名クラスの `<init>()` への線は出ず、`new Base() {}` では `Base` の constructor への線が出る。
+    - 制約として、`new T() {}` の `T` が継承して見える member の interface を指し、外側のクラスに同じ名前の class がある形では、外側の `class T` の constructor への誤った線が出る。匿名クラスの `<init>()` への線は出ず、診断も出ない。
+      - 例は、`class O` の中に `static class T {}`、`static class P { interface T {} }`、`static class Q extends P` がある形。`Q` の `void r() { new T() {}; }` では、`O$Q#r()` から `O$T#<init>()` への線になる。
   - enum の定数の本体に宣言が無い member を呼ぶときは、帰属型を決める受け手の型を enum にし、実装の候補を絞る受け手の制約は定数の本体のままにする。
     - member の宣言が、enum が継承する型（scope の外の interface を含む）にあるときも同じである。
     - 定数の本体の `this` はほかの定数にならないので、ほかの定数の override は実行されない。そのため候補に含めない。
