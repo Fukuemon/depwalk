@@ -378,17 +378,56 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
 `.class` に引数なしの constructor と引数のある constructor があるクラスでは、引数のある `new` から `<init>()` への線も出る。  
 Lombok の `@NoArgsConstructor` と `@AllArgsConstructor` を併用するクラスが当たる。  
 引数なしの constructor は呼ばれないが、同じ `methodId` の `<init>()` に初期化子を置くため、この線は認める。  
-初期化子は実行される。
+Lombok の `@Builder.Default` を付けたフィールドを除き、初期化子は実行される。
 
 制約は次のとおり。
 
 - 本体を持つ enum の定数は、定数を作る呼び出し式がソースに無いため、定数の匿名クラスの `<init>()` への線が出ない。
-- ソースに constructor を書いたクラスは対象にしない。
-  - 初期化子はソースの constructor を呼び出し元にする。そのため、`.class` にだけある別の constructor の `new` からは、初期化子の呼び出し先をたどれない。
+- ソースに constructor を書いたクラスは、`<init>()` への線の対象にしない。
+  - `.class` にだけある constructor からの線は、[`.class` にだけある constructor から初期化子の呼び出し先への線](#class-にだけある-constructor-から初期化子の呼び出し先への線)にある。
 - 親のクラスが見つからない匿名クラスは、初期化子の呼び出しも解決できないことがある。
   - そのときは `<init>()` から線が出ないため、足さない。
 - 2 つのファイルの匿名クラスが同じ `methodId` になると、node は 1 つになる。
   - 両方の初期化子に呼び出しがあるときは、1 つの `<init>()` から両方の線が出て、呼び出し元をたどると両方の生成式に届く。
+
+### `.class` にだけある constructor から初期化子の呼び出し先への線
+
+ソースに constructor があるクラスでは、条件を満たす `.class` にだけある constructor から、インスタンスのフィールド初期化子と初期化ブロックの呼び出し先へ直接線を足す。  
+初期化子のつなぎ方は、ソースに constructor があるかで分かれる。  
+ソースに constructor が無いクラスは[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)でつなぎ、あるクラスは `.class` の constructor から初期化子の呼び出し先へ直接つなぐ。
+
+呼び出し先へ直接つなぐのは、`<init>()` への線で表すと、ソースの引数なしの constructor の本体が呼ぶメソッドまで `.class` の constructor を呼んだメソッドにつながるため。  
+引数なしの constructor は実行されない。
+
+線を足す条件は次のとおり。
+
+- ソースに constructor が 1 つ以上あるクラスである。
+- `.class` にだけある constructor が、呼び出し先になっている。
+- その constructor が `this(...)` で始まらない。
+  - javac は `this(...)` で始まる constructor に初期化子を入れないため。
+  - 判定には classfile の本体を読み、受け手を初期化する `<init>` の呼び出し先が同じクラスかを見る。
+  - classfile か constructor を読めないときは、線を足さない。
+
+足す線の扱いは次のとおり。
+
+- インスタンスのフィールド初期化子と初期化ブロックから出る線を、ソースの constructor と同じ呼び出し先、`callSite`、`metadata` で、`.class` の constructor からも出す。
+- dispatch の候補の線、lambda の中の呼び出し、走査の後に足す `<init>()` への線を含む。
+- ソースの constructor の本体の呼び出しと、static の初期化子の呼び出し先は含まない。
+- 全ファイルの走査の後に足す。
+- `diagnostic` は複製せず、`callSiteSummary` の件数は変わらない。
+
+制約は次のとおり。
+
+- `this(...)` で移る `.class` の constructor には線を足さない。
+  - 移り先が、呼び出し先になっていない `.class` の constructor のときは、呼び出し元から初期化子の呼び出し先まで届かない。
+- `.class` の constructor からは `super(...)` の線が出ないので、親クラスの初期化子の呼び出し先はたどれない。
+- Lombok の `@Builder.Default` を付けたフィールドの初期化子は、ソースに書いた constructor と、生成された全引数の constructor では実行されない。
+  - 値を指定しないときの builder の `build()` と、`@NoArgsConstructor` が生成した constructor が実行する。
+  - 解析は区別しないため、次の誤った線が出る。
+    - ソースの constructor から、初期化子の呼び出し先への線
+    - ソースに constructor が無いクラスで、全引数の `new` から `<init>()` への線
+    - `.class` の全引数の constructor から、初期化子の呼び出し先への線
+  - 同じフィールドで、`build()` を呼ぶメソッドから初期化子の呼び出し先へは、線が出ない。
 
 ### solver の層での bytecode member の合成
 
