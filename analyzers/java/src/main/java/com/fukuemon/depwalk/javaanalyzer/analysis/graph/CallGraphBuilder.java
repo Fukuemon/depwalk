@@ -366,7 +366,29 @@ public final class CallGraphBuilder {
             String clinitId = methodSymbols.ensureStaticInitializerNode(ctx.enclosingTypeNode());
             recurseChildren(node, ctx.withCaller(List.of(clinitId)));
         } else {
-            recurseChildren(node, ctx.withCaller(constructorCallerIdsFor(ctx.enclosingTypeNode())));
+            walkInstanceInitializingMember(node, ctx);
+        }
+    }
+
+    private void walkInstanceInitializingMember(Node node, WalkContext ctx) {
+        List<String> callers = constructorCallerIdsFor(ctx.enclosingTypeNode());
+        WalkContext initializerContext = ctx.withCaller(callers);
+        if (sourceConstructorsOf(ctx.enclosingTypeNode()).isEmpty()) {
+            recurseChildren(node, initializerContext);
+            return;
+        }
+        List<String> resolvedCallers = callers.stream()
+                .filter(caller -> !CallSiteInventory.CallerIdentities.isPlaceholder(caller))
+                .toList();
+        if (resolvedCallers.isEmpty()) {
+            recurseChildren(node, initializerContext);
+            return;
+        }
+        GraphAccumulator.InitializerCalls previous = accumulator.beginInitializerCalls(resolvedCallers);
+        try {
+            recurseChildren(node, initializerContext);
+        } finally {
+            accumulator.endInitializerCalls(previous);
         }
     }
 
@@ -1032,6 +1054,9 @@ public final class CallGraphBuilder {
             metadata.put("viaMethodReference", true);
         }
         SourceLocation callSite = sourceLocations.sourceLocationOf(callNode);
+        if (MethodIds.CONSTRUCTOR_TOKEN.equals(rescue.methodNameToken())) {
+            accumulator.addClassOnlyConstructor(methodId);
+        }
         for (String callerId : edgeCallers(callNode, ctx)) {
             accumulator.addEdge(callerId, methodId, callSite, metadata);
             addInitializerRun(CallSiteInventory.of(callNode, currentPath, kind, callerId),
@@ -1068,7 +1093,7 @@ public final class CallGraphBuilder {
                 site, new GraphAccumulator.Initializer(initializerId, null), callSite, metadata, null);
     }
 
-    private List<String> constructorCallerIdsFor(Node enclosingType) {
+    private static List<ConstructorDeclaration> sourceConstructorsOf(Node enclosingType) {
         List<ConstructorDeclaration> constructors = new ArrayList<>();
         for (Node member : BinaryNames.membersOf(enclosingType)) {
             // 注入 constructor は caller 帰属に数えない (source 宣言の帰属集合を
@@ -1078,6 +1103,11 @@ public final class CallGraphBuilder {
                 constructors.add(cd);
             }
         }
+        return constructors;
+    }
+
+    private List<String> constructorCallerIdsFor(Node enclosingType) {
+        List<ConstructorDeclaration> constructors = sourceConstructorsOf(enclosingType);
         if (constructors.isEmpty()) {
             String initializerId = methodSymbols.ensureDefaultConstructorNode(enclosingType);
             accumulator.addInitializer(new GraphAccumulator.Initializer(

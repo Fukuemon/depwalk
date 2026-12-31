@@ -224,8 +224,8 @@ class InitializerRunEdgeTest {
     }
 
     @Test
-    @DisplayName("this(...) で .class にだけある constructor を呼ぶ形は呼び出し先まで線がつながり、<init>() への線は足さない")
-    void thisInvocationAddsNoEdge() throws Exception {
+    @DisplayName("this(...) で .class にだけある constructor を呼ぶ形は、移り先の constructor からも初期化子の呼び出し先につながり、<init>() への線は足さない")
+    void linksThisInvocationWithoutDefaultConstructorEdge() throws Exception {
         Map<String, String> sources = Map.of(
                 "a/Util.java", UTIL,
                 "a/Use.java", "package a; public class Use { void run() { new Svc(1); } }",
@@ -248,7 +248,294 @@ class InitializerRunEdgeTest {
         assertEdges(ran,
                 "a.Use#run() -> a.Svc#<init>(int)",
                 "a.Svc#<init>(int) -> a.Svc#<init>(java.lang.String)",
-                "a.Svc#<init>(int) -> a.Util#helper()");
+                "a.Svc#<init>(int) -> a.Util#helper()",
+                "a.Svc#<init>(java.lang.String) -> a.Util#helper()");
+    }
+
+    @Test
+    @DisplayName("ソースに引数なしの constructor があるクラスの .class にだけある constructor は、初期化子の呼び出し先にだけつながる")
+    void linksInitializerCallsFromClassOnlyConstructor() throws Exception {
+        Map<String, String> sources = Map.of(
+                "a/Util.java", UTIL,
+                "a/Audit.java", "package a; public class Audit { static void log() {} }",
+                "a/Use.java", "package a; public class Use { void run() { new Svc(\"n\", 1); } }",
+                "a/Svc.java", """
+                        package a;
+                        public class Svc {
+                          private String name;
+                          private int x = Util.helper();
+                          public Svc() { Audit.log(); }
+                        }
+                        """);
+        AnalysisTestSupport.Ran ran = analyze(sources, Map.of("a/Svc.java", """
+                package a;
+                public class Svc {
+                  private String name;
+                  private int x = Util.helper();
+                  public Svc() { Audit.log(); }
+                  public Svc(String name, int x) {}
+                }
+                """));
+
+        assertAll(
+                () -> assertEdges(ran,
+                        "a.Svc#<init>() -> a.Util#helper()",
+                        "a.Svc#<init>() -> a.Audit#log()",
+                        "a.Use#run() -> a.Svc#<init>(java.lang.String,int)",
+                        "a.Svc#<init>(java.lang.String,int) -> a.Util#helper()"),
+                () -> assertEquals(Map.of("dispatch", "static"),
+                        edgeMetadata(ran, "a.Svc#<init>(java.lang.String,int) -> a.Util#helper()")));
+    }
+
+    @Test
+    @DisplayName("ソースに引数のある constructor だけがあるクラスでも、new、super(...)、::new、匿名クラスから初期化子までつながる")
+    void linksClassOnlyOverloadOfSourceConstructor() throws Exception {
+        Map<String, String> sources = Map.of(
+                "a/Util.java", UTIL,
+                "a/Use.java", """
+                        package a;
+                        public class Use {
+                          static class Sub extends Svc { Sub() { super("n"); } }
+                          void run() { new Svc("n"); }
+                          void ref() { java.util.function.Function<String, Svc> f = Svc::new; }
+                          void anonymous() { new Svc("n") {}; }
+                        }
+                        """,
+                "a/Svc.java", "package a; public class Svc { private int x = Util.helper(); Svc(int a) {} }");
+        AnalysisTestSupport.Ran ran = analyze(sources, Map.of("a/Svc.java", """
+                package a;
+                public class Svc {
+                  private int x = Util.helper();
+                  Svc(int a) {}
+                  Svc(String s) {}
+                }
+                """));
+
+        assertEdges(ran,
+                "a.Use$Sub#<init>() -> a.Svc#<init>(java.lang.String)",
+                "a.Use#run() -> a.Svc#<init>(java.lang.String)",
+                "a.Use#ref() -> a.Svc#<init>(java.lang.String)",
+                "a.Use#anonymous() -> a.Svc#<init>(java.lang.String)",
+                "a.Svc#<init>(int) -> a.Util#helper()",
+                "a.Svc#<init>(java.lang.String) -> a.Util#helper()");
+    }
+
+    @Test
+    @DisplayName("this(...) で移る .class の constructor からも初期化子の呼び出し先につながり、static の初期化子の呼び出し先にはつながらない")
+    void linksDelegatingConstructorButNotStaticInitializer() throws Exception {
+        String source = """
+                package a;
+                public class Svc {
+                  static int s = Util.statics();
+                  private int x = Util.helper();
+                  Svc(int a) {}
+                }
+                """;
+        Map<String, String> sources = Map.of(
+                "a/Util.java",
+                "package a; public class Util { static int helper() { return 1; } static int statics() { return 2; } }",
+                "a/Use.java", """
+                        package a;
+                        public class Use {
+                          void delegating() { new Svc("s"); }
+                          void running() { new Svc(1L); }
+                        }
+                        """,
+                "a/Svc.java", source);
+        AnalysisTestSupport.Ran ran = analyze(sources, Map.of("a/Svc.java", source.replace("Svc(int a) {}", """
+                Svc(int a) {}
+                  Svc(String s) { this(1); }
+                  Svc(long a) {}
+                """)));
+
+        assertEdges(ran,
+                "a.Use#delegating() -> a.Svc#<init>(java.lang.String)",
+                "a.Use#running() -> a.Svc#<init>(long)",
+                "a.Svc#<clinit>() -> a.Util#statics()",
+                "a.Svc#<init>(int) -> a.Util#helper()",
+                "a.Svc#<init>(java.lang.String) -> a.Util#helper()",
+                "a.Svc#<init>(long) -> a.Util#helper()");
+    }
+
+    @Test
+    @DisplayName("初期化子の dispatch の候補、lambda の中の呼び出し、走査の後に足す <init>() への線も、.class の constructor から出る")
+    void linksEveryKindOfInitializerCall() throws Exception {
+        Map<String, String> sources = Map.of(
+                "a/Face.java", "package a; public interface Face { void call(); }",
+                "a/Impl.java", "package a; public class Impl implements Face { public void call() {} }",
+                "a/Made.java", "package a; public class Made { int x = Util.helper(); Made(int a) {} }",
+                "a/Lazy.java", "package a; public class Lazy { int x = Util.helper(); }",
+                "a/Util.java", UTIL,
+                "a/Use.java", "package a; public class Use { void run() { new Svc(\"s\"); } }",
+                "a/Svc.java", """
+                        package a;
+                        public class Svc {
+                          Face face = new Impl();
+                          { face.call(); }
+                          Runnable r = () -> Util.helper();
+                          Object made = new Made(1);
+                          Object lazy = new Lazy();
+                          Object anonymous = new Object() { int y = Util.helper(); };
+                          Object sub = new Made(2) { int y = Util.helper(); };
+                          Svc() {}
+                        }
+                        """);
+        AnalysisTestSupport.Ran ran = analyze(sources, Map.of("a/Svc.java",
+                sources.get("a/Svc.java").replace("Svc() {}", "Svc() {}\n  Svc(String s) {}")));
+
+        List<String> fromSource = calls(ran, "a.Svc#<init>()");
+        assertAll(
+                () -> assertEquals(fromSource, calls(ran, "a.Svc#<init>(java.lang.String)"),
+                        () -> ran.records().toString()),
+                () -> assertTrue(fromSource.stream().anyMatch(c -> c.startsWith("a.Impl#call() ")),
+                        () -> ran.records().toString()),
+                () -> assertTrue(fromSource.stream().anyMatch(c -> c.startsWith("a.Util#helper() ") && c.contains("viaLambda=true")),
+                        () -> ran.records().toString()),
+                () -> assertTrue(fromSource.stream().anyMatch(c -> c.startsWith("a.Svc$1#<init>() ")),
+                        () -> ran.records().toString()),
+                () -> assertTrue(fromSource.stream().anyMatch(c -> c.startsWith("a.Svc$2#<init>() ")),
+                        () -> ran.records().toString()));
+    }
+
+    @Test
+    @DisplayName("使う側の file が宣言の file より前でも後でも、同じ線が出る")
+    void linksSameEdgesRegardlessOfFileOrder() throws Exception {
+        String svc = "package a; public class Svc { private int x = Util.helper(); Svc() {} }";
+        for (String user : List.of("Aaa", "Zzz")) {
+            Path directory = temp.resolve(user);
+            Map<String, String> sources = Map.of(
+                    "a/Util.java", UTIL,
+                    "a/" + user + ".java", "package a; public class " + user + " { void run() { new Svc(1); } }",
+                    "a/Svc.java", svc);
+            AnalysisTestSupport.Ran ran = analyze(directory, sources,
+                    Map.of("a/Svc.java", svc.replace("Svc() {}", "Svc() {} Svc(int a) {}")));
+
+            assertEdges(ran,
+                    "a." + user + "#run() -> a.Svc#<init>(int)",
+                    "a.Svc#<init>() -> a.Util#helper()",
+                    "a.Svc#<init>(int) -> a.Util#helper()");
+        }
+    }
+
+    @Test
+    @DisplayName("内部クラスの .class にだけある constructor からも、初期化子の呼び出し先につながる")
+    void linksClassOnlyConstructorOfInnerClass() throws Exception {
+        String source = """
+                package a;
+                public class Outer {
+                  class Inner { int x = Util.helper(); Inner() {} }
+                  void run() { new Inner("s"); }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("a/Util.java", UTIL, "a/Outer.java", source),
+                Map.of("a/Outer.java", source.replace("Inner() {}", "Inner() {} Inner(String s) {}")));
+
+        assertEdges(ran,
+                "a.Outer#run() -> a.Outer$Inner#<init>(java.lang.String)",
+                "a.Outer$Inner#<init>() -> a.Util#helper()",
+                "a.Outer$Inner#<init>(java.lang.String) -> a.Util#helper()");
+    }
+
+    @Test
+    @DisplayName("初期化子の中にソースの constructor を持つローカルクラスがあっても、その後の初期化子の呼び出しは .class の constructor からも出る")
+    void keepsCollectingAfterNestedInitializer() throws Exception {
+        String source = """
+                package a;
+                public class Svc {
+                  {
+                    class Local {
+                      int y = Util.helper();
+                      Local() {}
+                    }
+                    new Local();
+                    Util.helper();
+                  }
+                  int x = Util.helper();
+                  Svc() {}
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("a/Util.java", UTIL, "a/Use.java",
+                        "package a; public class Use { void run() { new Svc(\"s\"); } }", "a/Svc.java", source),
+                Map.of("a/Svc.java", source.replace("Svc() {}", "Svc() {}\n  Svc(String s) {}")));
+
+        List<String> fromSource = calls(ran, "a.Svc#<init>()");
+        assertAll(
+                () -> assertEquals(3, fromSource.size(), () -> ran.records().toString()),
+                () -> assertEquals(fromSource, calls(ran, "a.Svc#<init>(java.lang.String)"),
+                        () -> ran.records().toString()));
+    }
+
+    @Test
+    @DisplayName("内部クラスの .class にだけある constructor は、引数の先頭が外側のクラスの型でも、単純名に $ があっても、初期化子の呼び出し先につながる")
+    void linksClassOnlyConstructorOfInnerClassWithAmbiguousParameters() throws Exception {
+        String source = """
+                package a;
+                public class O {
+                  class I { int x = Util.helper(); I(int a) {} }
+                  class J { int x = Util.helper(); J(int a) {} }
+                  class I$X { int x = Util.helper(); I$X(int a) {} }
+                  class G { private O parent; int x = Util.helper(); G() { this(null); } }
+                  void run() {
+                    new I(this, "s");
+                    new I("s");
+                    new J("s");
+                    new I$X("s");
+                    new G(this);
+                  }
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("a/Util.java", UTIL, "a/O.java", source),
+                Map.of("a/O.java", source
+                        .replace("I(int a) {}", "I(int a) {} I(String s) { this(1); } I(O o, String s) {}")
+                        .replace("J(int a) {}", "J(int a) {} J(String s) {} J(O o, String s) { this(1); }")
+                        .replace("I$X(int a) {}", "I$X(int a) {} I$X(String s) {}")
+                        // constraint: 全引数の constructor を生成する形と同じ constructor を、ソースに書いて作る。
+                        .replace("G() { this(null); }",
+                                "G() { this(null); } G(O parent) { this.parent = parent; }")));
+
+        assertEdges(ran,
+                "a.O#run() -> a.O$I#<init>(a.O,java.lang.String)",
+                "a.O#run() -> a.O$I#<init>(java.lang.String)",
+                "a.O#run() -> a.O$J#<init>(java.lang.String)",
+                "a.O#run() -> a.O$I$X#<init>(java.lang.String)",
+                "a.O#run() -> a.O$G#<init>(a.O)",
+                "a.O$G#<init>() -> a.O$G#<init>(a.O)",
+                "a.O$I#<init>(int) -> a.Util#helper()",
+                "a.O$I#<init>(a.O,java.lang.String) -> a.Util#helper()",
+                "a.O$I#<init>(java.lang.String) -> a.Util#helper()",
+                "a.O$J#<init>(int) -> a.Util#helper()",
+                "a.O$J#<init>(java.lang.String) -> a.Util#helper()",
+                "a.O$I$X#<init>(int) -> a.Util#helper()",
+                "a.O$I$X#<init>(java.lang.String) -> a.Util#helper()",
+                "a.O$G#<init>(a.O) -> a.Util#helper()",
+                "a.O$G#<init>() -> a.Util#helper()");
+    }
+
+    @Test
+    @DisplayName("同じ行の同じ呼び出しと、初期化子が自分のクラスの .class の constructor を呼ぶ線も、同じ本数で出る")
+    void copiesRepeatedCallsAndSelfConstruction() throws Exception {
+        String source = """
+                package a;
+                public class Svc {
+                  int x = Util.helper() + Util.helper();
+                  Object again = new Svc("s");
+                  Svc() {}
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("a/Util.java", UTIL, "a/Svc.java", source),
+                Map.of("a/Svc.java", source.replace("Svc() {}", "Svc() {}\n  Svc(String s) {}")));
+
+        assertEdges(ran,
+                "a.Svc#<init>() -> a.Util#helper()",
+                "a.Svc#<init>() -> a.Util#helper()",
+                "a.Svc#<init>() -> a.Svc#<init>(java.lang.String)",
+                "a.Svc#<init>(java.lang.String) -> a.Util#helper()",
+                "a.Svc#<init>(java.lang.String) -> a.Util#helper()",
+                "a.Svc#<init>(java.lang.String) -> a.Svc#<init>(java.lang.String)");
     }
 
     @Test
@@ -382,15 +669,20 @@ class InitializerRunEdgeTest {
     /** {@code overrides} で差し替えた source を compile した classes と、{@code sources} の workspace を解析する。 */
     private AnalysisTestSupport.Ran analyze(Map<String, String> sources, Map<String, String> overrides)
             throws Exception {
-        Path workspace = temp.resolve("workspace");
+        return analyze(temp, sources, overrides);
+    }
+
+    private static AnalysisTestSupport.Ran analyze(
+            Path directory, Map<String, String> sources, Map<String, String> overrides) throws Exception {
+        Path workspace = directory.resolve("workspace");
         for (Map.Entry<String, String> source : sources.entrySet()) {
             AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());
         }
         Map<String, String> compiled = new LinkedHashMap<>(sources);
         compiled.putAll(overrides);
-        Path classes = temp.resolve("classes");
+        Path classes = directory.resolve("classes");
         AnalysisTestSupport.compileFixture(
-                temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), compiled);
+                directory.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE, List.of(), compiled);
         AnalysisTestSupport.Ran ran =
                 AnalysisTestSupport.run(workspace, AnalysisTestSupport.classesDirMetadata(classes));
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
@@ -402,6 +694,15 @@ class InitializerRunEdgeTest {
                 Stream.of(expected).sorted().toList(),
                 ran.byType("callEdge").stream().map(InitializerRunEdgeTest::edgeText).sorted().toList(),
                 () -> ran.records().toString());
+    }
+
+    /** {@code caller} から出る線を、呼び出し先と metadata の文字列にして並べる。 */
+    private static List<String> calls(AnalysisTestSupport.Ran ran, String caller) {
+        return ran.byType("callEdge").stream()
+                .filter(edge -> edgeText(edge).startsWith(caller + " -> "))
+                .map(edge -> edgeText(edge).substring(caller.length() + 4) + " " + AnalysisTestSupport.metadataOf(edge))
+                .sorted()
+                .toList();
     }
 
     private static Set<String> edges(AnalysisTestSupport.Ran ran) {
