@@ -199,7 +199,7 @@ Protocol の `symbolKind` の enum は変えない。
 生成の呼び出し先が `<init>()` と別の constructor になるときは、呼び出し元から `<init>()` への `callEdge` も出す。  
 この `callEdge` を出す条件は、[解析エンジンの文書の「初期化子を置いた `<init>()` への線」](../analysis/DesignDoc.md#初期化子を置いた-init-への線) にある。
 
-ソースに constructor があるクラスでは、`.class` にだけある constructor が `this(...)` で始まらないとき、その constructor からも初期化子の呼び出し先への `callEdge` を出す。  
+ソースに constructor があるクラスでは、`.class` にだけある constructor が呼び出し先になるとき、その constructor からも初期化子の呼び出し先への `callEdge` を出す。  
 対象の初期化子は、インスタンス初期化ブロックとフィールド初期化子である。  
 この `callEdge` を出す条件と制約は、[解析エンジンの文書の「`.class` にだけある constructor から初期化子の呼び出し先への線」](../analysis/DesignDoc.md#class-にだけある-constructor-から初期化子の呼び出し先への線) にある。
 

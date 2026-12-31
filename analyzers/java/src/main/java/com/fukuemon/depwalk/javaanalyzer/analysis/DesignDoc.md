@@ -403,10 +403,10 @@ Lombok の `@Builder.Default` を付けたフィールドを除き、初期化�
 
 - ソースに constructor が 1 つ以上あるクラスである。
 - `.class` にだけある constructor が、呼び出し先になっている。
-- その constructor が `this(...)` で始まらない。
-  - javac は `this(...)` で始まる constructor に初期化子を入れないため。
-  - 判定には classfile の本体を読み、受け手を初期化する `<init>` の呼び出し先が同じクラスかを見る。
-  - classfile か constructor を読めないときは、線を足さない。
+
+`this(...)` で始まる constructor も区別せず、classfile の本体を読まずに線を足す。  
+`this(...)` が循環するとコンパイルエラーになるため、`this(...)` の移り先をたどると必ず初期化子を実行する constructor に着く。  
+足す線は初期化子の呼び出し先への直接の線で、途中にある `this(...)` の移り先の constructor を省いた形になる。
 
 足す線の扱いは次のとおり。
 
@@ -418,8 +418,8 @@ Lombok の `@Builder.Default` を付けたフィールドを除き、初期化�
 
 制約は次のとおり。
 
-- `this(...)` で移る `.class` の constructor には線を足さない。
-  - `.class` の constructor から移り先への線も出ないため、呼び出し元から初期化子の呼び出し先まで届かない。
+- `.class` の constructor から `this(...)` の移り先の constructor への線は出ない。
+  - そのため、初期化子の呼び出しを除き、移り先の constructor の本体の呼び出しには呼び出し元からたどれない。
 - `.class` の constructor からは `super(...)` の線が出ないので、親クラスの初期化子の呼び出し先はたどれない。
   - ソースの constructor が `super()` を書かないときの、暗黙の `super()` と同じ動きである。
 - Lombok の `@Builder.Default` を付けたフィールドの初期化子は、ソースに書いた constructor と、生成された全引数の constructor では実行されない。
