@@ -199,7 +199,10 @@ class ModuleDeclarationTest {
 
         AnalyzerFatalException e = assertThrows(AnalyzerFatalException.class, chain::run);
 
-        assertEquals(JavaErrorCode.JAVA_INVALID_SOURCE_ROOTS, e.errorCode());
+        assertAll(
+                () -> assertEquals(JavaErrorCode.JAVA_INVALID_SOURCE_ROOTS, e.errorCode()),
+                // constraint: ファイルの path で終わる message は、parse の前の確認が出したことを示す。
+                () -> assertTrue(e.getMessage().endsWith(": p0/C.java"), e::getMessage));
     }
 
     @Test

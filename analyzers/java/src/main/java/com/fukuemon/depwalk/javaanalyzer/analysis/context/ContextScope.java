@@ -28,6 +28,7 @@ import java.util.stream.Stream;
 public final class ContextScope {
 
     private static final String MODULE_DECLARATION_FILE = "module-info.java";
+    private static final String PACKAGE_DECLARATION_FILE = "package-info.java";
 
     private ContextScope() {
     }
@@ -97,8 +98,10 @@ public final class ContextScope {
                     // root 相対 path が source binary name の近似。異なる context の
                     // 同一 binary name は methodId で区別できないため fatal にする。
                     String binaryName = RelativePaths.toRecordPath(root.relativize(absolute).toString());
-                    // constraint: module-info.java は型を宣言しないので、複数の context にあっても methodId は衝突しない。
+                    // constraint: module-info.java と package-info.java の path は型の名前を表さず、複数の context に置ける。
+                    // package-info.java に書いた型の重複は、parse の後の型の名前の確認で fatal になる。
                     String owner = absolute.endsWith(MODULE_DECLARATION_FILE)
+                                    || absolute.endsWith(PACKAGE_DECLARATION_FILE)
                             ? null
                             : binaryNameOwners.putIfAbsent(binaryName, context.id());
                     if (owner != null && !owner.equals(context.id())) {
