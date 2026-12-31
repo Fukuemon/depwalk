@@ -27,6 +27,8 @@ import java.util.stream.Stream;
  */
 public final class ContextScope {
 
+    private static final String MODULE_DECLARATION_FILE = "module-info.java";
+
     private ContextScope() {
     }
 
@@ -95,7 +97,10 @@ public final class ContextScope {
                     // root 相対 path が source binary name の近似。異なる context の
                     // 同一 binary name は methodId で区別できないため fatal にする。
                     String binaryName = RelativePaths.toRecordPath(root.relativize(absolute).toString());
-                    String owner = binaryNameOwners.putIfAbsent(binaryName, context.id());
+                    // constraint: module-info.java は型を宣言しないので、複数の context にあっても methodId は衝突しない。
+                    String owner = absolute.endsWith(MODULE_DECLARATION_FILE)
+                            ? null
+                            : binaryNameOwners.putIfAbsent(binaryName, context.id());
                     if (owner != null && !owner.equals(context.id())) {
                         throw new AnalyzerFatalException(
                                 JavaErrorCode.JAVA_INVALID_SOURCE_ROOTS,

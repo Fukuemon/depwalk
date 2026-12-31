@@ -190,13 +190,17 @@ final class JavacSourceIndexer {
                 for (Path file : contextFiles) {
                     Path real = normalizeReal(file);
                     // constraint: module-info.java を javac に渡すと named module になり、classpath の型を読めない。
-                    if (real.endsWith(MODULE_DECLARATION_FILE)) {
+                    if (file.endsWith(MODULE_DECLARATION_FILE) || real.endsWith(MODULE_DECLARATION_FILE)) {
                         continue;
                     }
                     GeneratedMemberStubber.StubbedSource stubbed = stubbedByPath.get(real);
                     compilationUnits.add(stubbed != null
                             ? stubbed.toJavaFileObject()
                             : fm.getJavaFileObjectForPath(real));
+                }
+                // constraint: javac はソースが 1 つも無いと例外を投げる。
+                if (compilationUnits.isEmpty()) {
+                    return new JavacCallIndex(true, null, Set.of(), Map.of(), Set.of());
                 }
 
                 // 診断リスナーで ERROR 位置だけ収集し、stderr に javac の自由文を出さない (stderr 固定行契約の維持)。
