@@ -121,6 +121,7 @@ public final class JavacCallIndex {
                 List<Path> contextFiles,
                 Map<Path, List<Path>> analysisPathsByReal,
                 List<Path> dependencySourceRoots,
+                List<Path> relocatedSourceRoots,
                 List<Path> projectOutputs);
     }
 
@@ -164,10 +165,11 @@ public final class JavacCallIndex {
             List<Path> contextFiles,
             Map<Path, List<Path>> analysisPathsByReal,
             List<Path> dependencySourceRoots,
+            List<Path> relocatedSourceRoots,
             List<Path> projectOutputs) {
         return buildWithCompiler(
-                workspaceRoot, context, contextFiles, analysisPathsByReal, dependencySourceRoots, projectOutputs,
-                ToolProvider::getSystemJavaCompiler);
+                workspaceRoot, context, contextFiles, analysisPathsByReal, dependencySourceRoots, relocatedSourceRoots,
+                projectOutputs, ToolProvider::getSystemJavaCompiler);
     }
 
     static JavacCallIndex buildWithCompiler(
@@ -176,6 +178,7 @@ public final class JavacCallIndex {
             List<Path> contextFiles,
             Map<Path, List<Path>> analysisPathsByReal,
             List<Path> dependencySourceRoots,
+            List<Path> relocatedSourceRoots,
             List<Path> projectOutputs,
             Supplier<JavaCompiler> compilerSupplier) {
         int major;
@@ -207,8 +210,8 @@ public final class JavacCallIndex {
         }
 
         return JavacSourceIndexer.index(
-                workspaceRoot, context, contextFiles, analysisPathsByReal, dependencySourceRoots, projectOutputs,
-                compiler, major);
+                workspaceRoot, context, contextFiles, analysisPathsByReal, dependencySourceRoots, relocatedSourceRoots,
+                projectOutputs, compiler, major);
     }
 
     /** javac 索引が正常に構築できたか。 */

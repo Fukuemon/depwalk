@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class EnumConstantBodyThisTest {
 
     private static final JavacCallIndex.Builder UNAVAILABLE =
-            (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
+            (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
 
     private static final String CALLER = "java:com.example.E$1#run()";
     private static final String MISSING = "package com.example; class Missing { static String value() { return null; } }";

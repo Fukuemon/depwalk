@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CompilerClassNameTest {
 
     private static final JavacCallIndex.Builder UNAVAILABLE =
-            (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
+            (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
 
     private static final Path FIXTURE = Path.of("src/test/resources/fixtures/classnames");
 

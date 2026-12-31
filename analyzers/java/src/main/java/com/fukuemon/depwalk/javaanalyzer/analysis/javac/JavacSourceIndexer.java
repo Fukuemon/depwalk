@@ -128,6 +128,7 @@ final class JavacSourceIndexer {
             List<Path> contextFiles,
             Map<Path, List<Path>> analysisPathsByReal,
             List<Path> dependencySourceRoots,
+            List<Path> relocatedSourceRoots,
             List<Path> projectOutputs,
             JavaCompiler compiler,
             int major) {
@@ -186,8 +187,8 @@ final class JavacSourceIndexer {
             try (StandardJavaFileManager standardFm =
                     compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
                  StubbingFileManager fm = new StubbingFileManager(standardFm, stubber, stubbedByPath,
-                         RelocatedTypes.find(compiler, parseOptions, sourcePathEntries(context, dependencySourceRoots),
-                                 contextFiles, projectOutputs))) {
+                         relocatedTypes(compiler, parseOptions, sourcePathEntries(context, dependencySourceRoots),
+                                 relocatedSourceRoots, contextFiles, projectOutputs, dependencyJarClassFiles))) {
                 List<JavaFileObject> compilationUnits = new ArrayList<>(contextFiles.size());
                 for (Path file : contextFiles) {
                     Path real = normalizeReal(file);
@@ -294,6 +295,24 @@ final class JavacSourceIndexer {
                     // 一時空ディレクトリの片付け失敗は解析結果へ影響させない。
                 }
             }
+        }
+    }
+
+    private static List<RelocatedTypes.RelocatedType> relocatedTypes(
+            JavaCompiler compiler,
+            List<String> parseOptions,
+            Set<Path> sourcePathEntries,
+            List<Path> relocatedSourceRoots,
+            List<Path> contextFiles,
+            List<Path> projectOutputs,
+            Predicate<String> dependencyJarClassFiles) {
+        try {
+            return RelocatedTypes.find(compiler, parseOptions, sourcePathEntries, relocatedSourceRoots,
+                    contextFiles, projectOutputs, dependencyJarClassFiles);
+        } catch (IOException | RuntimeException e) {
+            // constraint: 型を調べる処理の失敗で、context の javac の索引を使えなくしない。
+            rethrowIfOutOfMemory(e);
+            return List.of();
         }
     }
 

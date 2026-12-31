@@ -157,7 +157,7 @@ class ChainTypePropagationTest {
         AnalysisTestSupport.Ran fallback = AnalysisTestSupport.runWithJavacIndexBuilder(
                 workspace,
                 metadata,
-                (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
+                (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.unavailable("test unavailable"));
         assertEquals(0, fallback.exitCode(), fallback.stderr());
         assertTrue(fallback.byType("diagnostic").stream().anyMatch(diagnostic ->
                         "JAVA_UNRESOLVED_SYMBOL".equals(diagnostic.get("code"))

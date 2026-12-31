@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntPredicate;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -143,7 +144,7 @@ class RelocatedTypeTest {
         Map<String, String> stale = new LinkedHashMap<>(sources);
         stale.put(file, stale.get(file).replace(member.formatted("generated"), ""));
 
-        AnalysisTestSupport.Ran ran = run(temp, sources, ALL_BUILT, null, stale);
+        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(ALL_BUILT).rewritten(stale));
 
         assertEdges(List.of("java:d.Use#u() -> java:d.Own0#generated()", "java:d.Use#u() -> java:d.Own0#plain()"),
                 ran);
@@ -168,6 +169,94 @@ class RelocatedTypeTest {
                 () -> ran.records().toString());
     }
 
+    static Stream<Arguments> hiddenDependency() {
+        return Stream.of(
+                Arguments.of("同じ名前の型がある", OWN, CALL, List.of(EXT_EDGE)),
+                Arguments.of("呼ぶメソッドが無い", "class Own0 {}", CALL, List.of(EXT_EDGE)),
+                Arguments.of("java.lang の型と同じ名前", "class Math { static int abs(int i) { return i; } }",
+                        "Math.abs(1);", List.of()));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("hiddenDependency")
+    @DisplayName("compile classpath に無い project の型は、呼び出し先にしない")
+    void typeOfHiddenDependency(
+            String name, String declaration, String body, List<String> edges, @TempDir Path temp) throws Exception {
+        Map<String, String> sources = sources(SECONDARY, declaration, "", "");
+        sources.remove("p1/src/d/Use.java");
+        sources.put("p1/src/ext/Own0.java", sources.remove("p0/src/ext/Own0.java"));
+        sources.put("p2/src/d/Use.java", "package d; import ext.*; public class Use { void u() { " + body + " } }");
+
+        // p2 の compile classpath には p1 だけがある。p1 は p0 を implementation で参照する形にする。
+        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT).dependencies(2, 1));
+
+        assertEdges(edges, ran);
+    }
+
+    static Stream<Arguments> notCompiledByBuild() {
+        return Stream.of(
+                Arguments.of("exclude を指定しない", (Object) null),
+                Arguments.of("同じファイルを exclude する", List.of(SECONDARY)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("notCompiledByBuild")
+    @DisplayName("ビルド済みの project で .class が無い型は、呼び出し先にしない")
+    void typeWithoutClassInBuiltProject(String name, List<String> exclude, @TempDir Path temp) throws Exception {
+        Map<String, String> sources = sources(SECONDARY, OWN, "import ext.*;", CALL);
+
+        AnalysisTestSupport.Ran ran =
+                run(temp, sources, new Layout(ALL_BUILT).exclude(exclude).notCompiled(SECONDARY));
+
+        assertEdges(List.of(EXT_EDGE), ran);
+    }
+
+    @Test
+    @DisplayName("依存の jar に同じ完全修飾名の型があれば、jar の型を呼び出し先にする")
+    void typeAlsoInDependencyJar(@TempDir Path temp) throws Exception {
+        Map<String, String> sources = sources(SECONDARY, OWN, "", "Own0.h(); Own0.jarOnly();");
+        Path jar = AnalysisTestSupport.buildJar(temp, "lib", Map.of(
+                "d/Own0.java", "package d; public class Own0 { public static void h() {} public static void jarOnly() {} }"));
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT).jar(jar));
+
+        assertEdges(List.of(OWN_EDGE, "java:d.Use#u() -> java:d.Own0#jarOnly()"), ran);
+    }
+
+    @Test
+    @DisplayName("1 つのファイルにある 2 つ以上の型へ線を出す")
+    void severalTypesInOneFile(@TempDir Path temp) throws Exception {
+        Map<String, String> sources = sources(
+                SECONDARY, "class A { static void a() {} }\nclass B { static void b() {} }", "import ext.*;",
+                "A.a(); B.b();");
+        sources.put("p0/src/ext/A.java", "package ext; public class A { public static void a() {} }");
+        sources.put("p0/src/ext/B.java", "package ext; public class B { public static void b() {} }");
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT));
+
+        assertEdges(List.of("java:d.Use#u() -> java:d.A#a()", "java:d.Use#u() -> java:d.B#b()"), ran);
+    }
+
+    @Test
+    @DisplayName("型を調べる途中で javac が失敗しても、呼び出しの索引を使う")
+    void failureWhileFindingTypes(@TempDir Path temp) throws Exception {
+        // constraint: 条件式の中の lambda の引数の型は javac の索引でだけ解決するので、索引を使えないと線が出ない。
+        Map<String, String> sources = sources("p0/src/d/Own0.java", "public class Own0 { Own0 self() { return this; } }",
+                "", "");
+        sources.put("p1/src/d/Use.java", "package d; public class Use { java.util.function.Function<Own0, Object> run("
+                + "java.util.function.Function<Own0, Object> g) { return g != null ? g : o -> o.self(); } }");
+        String deep = "p0/src/zzz/Deep.java";
+        Path file = temp.resolve("workspace/" + deep);
+        Files.createDirectories(file.getParent());
+        // javac の parser は、この深さの式で例外を投げる。
+        Files.writeString(file, "package zzz; class Deep { int x = " + "(".repeat(50_000) + "1" + ")".repeat(50_000)
+                + "; }");
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT).exclude(List.of(deep)));
+
+        assertEdges(List.of("java:d.Use#run(java.util.function.Function) -> java:d.Own0#self()"), ran);
+    }
+
     private static void assertEdges(List<String> expected, AnalysisTestSupport.Ran ran) {
         List<String> edges = ran.byType("callEdge").stream()
                 .map(edge -> edge.get("callerMethodId") + " -> " + edge.get("calleeMethodId"))
@@ -186,27 +275,63 @@ class RelocatedTypeTest {
 
     private static AnalysisTestSupport.Ran run(
             Path temp, Map<String, String> sources, IntPredicate built, List<String> exclude) throws Exception {
-        return run(temp, sources, built, exclude, Map.of());
+        return run(temp, sources, new Layout(built).exclude(exclude));
     }
 
-    /**
-     * p0 から順に前の project の全てに依存する build を解析する。
-     *
-     * @param built classes output を作る project の番号
-     * @param rewritten classes output を作った後に書き換えるファイル
-     */
-    private static AnalysisTestSupport.Ran run(
-            Path temp, Map<String, String> sources, IntPredicate built, List<String> exclude,
-            Map<String, String> rewritten) throws Exception {
+    /** build の形。既定では、p0 から順に前の project の全てに依存する。 */
+    private static final class Layout {
+
+        /** classes output を作る project の番号。 */
+        private final IntPredicate built;
+        private final Map<Integer, List<Integer>> dependencies = new LinkedHashMap<>();
+        /** classes output を作った後に書き換えるファイル。 */
+        private Map<String, String> rewritten = Map.of();
+        /** build が classes output へコンパイルしないファイル。 */
+        private List<String> notCompiled = List.of();
+        /** 全ての project の compile classpath の先頭に置く jar。 */
+        private List<Path> jars = List.of();
+        private List<String> exclude;
+
+        Layout(IntPredicate built) {
+            this.built = built;
+        }
+
+        Layout dependencies(int project, Integer... visible) {
+            dependencies.put(project, List.of(visible));
+            return this;
+        }
+
+        Layout rewritten(Map<String, String> files) {
+            rewritten = files;
+            return this;
+        }
+
+        Layout notCompiled(String... files) {
+            notCompiled = List.of(files);
+            return this;
+        }
+
+        Layout jar(Path jar) {
+            jars = List.of(jar);
+            return this;
+        }
+
+        Layout exclude(List<String> files) {
+            exclude = files;
+            return this;
+        }
+    }
+
+    private static AnalysisTestSupport.Ran run(Path temp, Map<String, String> sources, Layout layout)
+            throws Exception {
         Path workspace = Files.createDirectories(temp.resolve("workspace")).toRealPath();
         for (Map.Entry<String, String> source : sources.entrySet()) {
             AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());
         }
         List<String> names = sources.keySet().stream().map(file -> file.substring(0, 2)).distinct().sorted().toList();
         List<MultiContextAnalysisTestSupport.Project> projects = new ArrayList<>();
-        List<Path> classpath = new ArrayList<>();
+        List<Path> references = new ArrayList<>();
         List<Path> outputs = new ArrayList<>();
-        List<String> dependencies = new ArrayList<>();
         for (int i = 0; i < names.size(); i++) {
             String name = names.get(i);
             Path classes = workspace.resolve(name + "/build/classes");
@@ -216,24 +341,30 @@ class RelocatedTypeTest {
                     compiled.put(file.substring((name + "/src/").length()), source);
                 }
             });
+            List<Integer> visible =
+                    layout.dependencies.getOrDefault(i, IntStream.range(0, i).boxed().toList());
+            List<Path> classpath = new ArrayList<>(layout.jars);
+            visible.forEach(dependency -> classpath.add(references.get(dependency)));
             // constraint: 未ビルドの project に依存する project も、ビルド済みの形を作れるように、workspace の外へコンパイルする。
             Path reference = temp.resolve("reference-" + name);
             AnalysisTestSupport.compileFixture(temp.resolve("build-" + name), reference,
-                    AnalysisTestSupport.FIXTURE_RELEASE, List.copyOf(classpath), compiled);
-            classpath.add(reference);
-            if (built.test(i)) {
+                    AnalysisTestSupport.FIXTURE_RELEASE, classpath, compiled);
+            references.add(reference);
+            if (layout.built.test(i)) {
+                layout.notCompiled.forEach(file -> compiled.remove(file.substring((name + "/src/").length())));
                 AnalysisTestSupport.compileFixture(temp.resolve("output-" + name), classes,
-                        AnalysisTestSupport.FIXTURE_RELEASE, List.copyOf(classpath), compiled);
+                        AnalysisTestSupport.FIXTURE_RELEASE, classpath, compiled);
             }
+            List<Path> compileClasspath = new ArrayList<>(layout.jars);
+            visible.forEach(dependency -> compileClasspath.add(outputs.get(dependency)));
             projects.add(new MultiContextAnalysisTestSupport.Project(":" + name, workspace.resolve(name),
-                    List.of(workspace.resolve(name + "/src")), List.copyOf(outputs), List.of(classes),
-                    List.copyOf(dependencies)));
+                    List.of(workspace.resolve(name + "/src")), compileClasspath, List.of(classes),
+                    visible.stream().map(dependency -> ":" + names.get(dependency)).toList()));
             outputs.add(classes);
-            dependencies.add(":" + name);
         }
-        for (Map.Entry<String, String> source : rewritten.entrySet()) {
+        for (Map.Entry<String, String> source : layout.rewritten.entrySet()) {
             AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());
         }
-        return MultiContextAnalysisTestSupport.run(workspace, projects, null, exclude);
+        return MultiContextAnalysisTestSupport.run(workspace, projects, null, layout.exclude);
     }
 }

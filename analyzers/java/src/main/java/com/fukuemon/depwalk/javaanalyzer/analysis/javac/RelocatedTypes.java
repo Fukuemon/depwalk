@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.tools.JavaCompiler;
@@ -78,11 +79,11 @@ final class RelocatedTypes {
     }
 
     /**
-     * javac に別名で見せる型を返す。次の型は、javac が今のまま見つけるので含めない。
+     * {@code scanRoots} のファイルから、javac に別名で見せる型を返す。次の型は、javac が今のまま見つけるので含めない。
      * <ul>
      * <li>コンパイルの対象のファイルの型</li>
      * <li>型の名前から決まる path のファイルが、どれかの source root にある型</li>
-     * <li>{@code .class} が {@code projectOutputs} にある型</li>
+     * <li>{@code .class} が {@code projectOutputs} か依存の jar にある型</li>
      * </ul>
      * 読めないファイルは飛ばす。
      */
@@ -90,11 +91,13 @@ final class RelocatedTypes {
             JavaCompiler compiler,
             List<String> parseOptions,
             Set<Path> sourceRoots,
+            List<Path> scanRoots,
             List<Path> contextFiles,
-            List<Path> projectOutputs) throws IOException {
+            List<Path> projectOutputs,
+            Predicate<String> dependencyJarClassFiles) throws IOException {
         Set<Path> compiled = contextFiles.stream().map(JavacCallIndex::normalizeReal).collect(Collectors.toSet());
         List<JavaFileObject> fileObjects = new ArrayList<>();
-        for (Path root : sourceRoots) {
+        for (Path root : scanRoots) {
             if (!Files.isDirectory(root)) {
                 continue;
             }
@@ -135,7 +138,8 @@ final class RelocatedTypes {
                     String path = packageName.isEmpty() ? simpleName : packageName.replace('.', '/') + "/" + simpleName;
                     URI uri = cu.getSourceFile().toUri();
                     boolean visible = sourceRoots.stream().anyMatch(r -> Files.isRegularFile(r.resolve(path + ".java")))
-                            || projectOutputs.stream().anyMatch(o -> Files.exists(o.resolve(path + ".class")));
+                            || projectOutputs.stream().anyMatch(o -> Files.exists(o.resolve(path + ".class")))
+                            || dependencyJarClassFiles.test(path + ".class");
                     if (!visible && names.add(path)) {
                         found.add(new RelocatedType(Path.of(uri), packageName, simpleName));
                     }

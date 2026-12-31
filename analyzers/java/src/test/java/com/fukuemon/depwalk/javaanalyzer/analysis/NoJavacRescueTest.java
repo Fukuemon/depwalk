@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NoJavacRescueTest {
 
     private static final JavacCallIndex.Builder UNAVAILABLE =
-            (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
+            (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
 
     @Test
     @DisplayName("bytecode にだけある member の呼び出しは、project-bytecode の edge になる")
