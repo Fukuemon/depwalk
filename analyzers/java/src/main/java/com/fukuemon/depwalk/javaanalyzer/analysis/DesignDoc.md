@@ -149,7 +149,10 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - `.class` が classes output にある型。javac が `.class` を読むため。
       - ソースから読むと、スタブを差し込まない型の `.class` にだけあるメソッドの呼び出しが javac の索引で不採用になり、ビルド済みの build で線が減る。
     - 読めないファイル（UTF-8 でないなど）の型。1 つのファイルで context の javac の索引を使えなくしないため。
-  - `exclude` で外したファイルの型も別名を足す対象になる。呼び出し先が解析の対象の外になるので、型の名前のファイルにある型を `exclude` した場合と同じく、線は出ない。
+  - 制約は次のとおり。
+    - `exclude` で外したファイルの型も別名を足す対象になる。呼び出し先が解析の対象の外になるので、型の名前のファイルにある型を `exclude` した場合と同じく、線は出ない。
+    - 読めないファイル（UTF-8 でないなど）にある型は別名を足さないため、同じ単純名の型が `import *` で見えると、そちらの型へ診断なしで線が出ることがある。
+    - javac の索引を使えない context では、この扱いは使われない。JavaParser の解決に進み、依存の型の signature を通る呼び出しと、package の宣言とディレクトリが合わない型で、診断なしで誤った線が出ることがある。
 - **source binary name の重複の確認**: 異なる解析 context が同じ binary name を宣言すると、`methodId` で区別できないため、`JAVA_INVALID_SOURCE_ROOTS` で失敗する。
   - 確認は 2 段階で行う。
     - 1 段目は parse の前で、source root からの相対 path が同じ Java ファイルを調べる。
