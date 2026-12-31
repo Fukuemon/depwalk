@@ -185,7 +185,9 @@ final class JavacSourceIndexer {
 
             try (StandardJavaFileManager standardFm =
                     compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
-                 StubbingFileManager fm = new StubbingFileManager(standardFm, stubber, stubbedByPath)) {
+                 StubbingFileManager fm = new StubbingFileManager(standardFm, stubber, stubbedByPath,
+                         RelocatedTypes.find(compiler, parseOptions, sourcePathEntries(context, dependencySourceRoots),
+                                 contextFiles, projectOutputs))) {
                 List<JavaFileObject> compilationUnits = new ArrayList<>(contextFiles.size());
                 for (Path file : contextFiles) {
                     Path real = normalizeReal(file);
@@ -727,13 +729,18 @@ final class JavacSourceIndexer {
             options.add(joinPaths(classpathEntries));
         }
 
-        LinkedHashSet<Path> sourcePathEntries = new LinkedHashSet<>(context.sourceRoots());
-        sourcePathEntries.addAll(dependencySourceRoots);
+        Set<Path> sourcePathEntries = sourcePathEntries(context, dependencySourceRoots);
         if (!sourcePathEntries.isEmpty()) {
             options.add("-sourcepath");
             options.add(joinPaths(sourcePathEntries));
         }
         return options;
+    }
+
+    private static Set<Path> sourcePathEntries(SourceSetAnalysisContext context, List<Path> dependencySourceRoots) {
+        Set<Path> entries = new LinkedHashSet<>(context.sourceRoots());
+        entries.addAll(dependencySourceRoots);
+        return entries;
     }
 
     private static String joinPaths(Set<Path> paths) {
@@ -768,12 +775,15 @@ final class JavacSourceIndexer {
         private final GeneratedMemberStubber stubber;
         private final Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath;
         private final Map<URI, JavaFileObject> delegateByUri = new HashMap<>();
+        private final List<RelocatedTypes.RelocatedType> relocatedTypes;
 
         StubbingFileManager(
                 StandardJavaFileManager fileManager,
                 GeneratedMemberStubber stubber,
-                Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath) {
+                Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath,
+                List<RelocatedTypes.RelocatedType> relocatedTypes) {
             super(fileManager);
+            this.relocatedTypes = relocatedTypes;
             this.stubber = stubber;
             this.stubbedByPath = stubbedByPath;
         }
@@ -795,6 +805,12 @@ final class JavacSourceIndexer {
             for (JavaFileObject item : listed) {
                 wrapped.add(item.getKind() == JavaFileObject.Kind.SOURCE ? wrapSource(item) : item);
             }
+            for (RelocatedTypes.RelocatedType type : relocatedTypes) {
+                if (type.packageName().equals(packageName)) {
+                    JavaFileObject source = wrapSource(getJavaFileObjectForPath(type.file()));
+                    wrapped.add(new RelocatedTypes.AliasFileObject(type, source));
+                }
+            }
             return wrapped;
         }
 
@@ -815,6 +831,9 @@ final class JavacSourceIndexer {
 
         @Override
         public String inferBinaryName(Location location, JavaFileObject file) {
+            if (file instanceof RelocatedTypes.AliasFileObject alias) {
+                return alias.binaryName();
+            }
             return super.inferBinaryName(location, unwrap(file));
         }
 
@@ -863,6 +882,9 @@ final class JavacSourceIndexer {
         }
 
         private JavaFileObject unwrap(JavaFileObject file) {
+            if (file instanceof RelocatedTypes.AliasFileObject alias) {
+                return getJavaFileObjectForPath(alias.file());
+            }
             if (file instanceof GeneratedMemberStubber.InMemoryJavaFileObject) {
                 JavaFileObject delegate = delegateByUri.get(file.toUri());
                 if (delegate != null) {

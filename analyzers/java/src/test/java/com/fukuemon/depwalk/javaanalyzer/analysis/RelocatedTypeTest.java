@@ -1,0 +1,227 @@
+package com.fukuemon.depwalk.javaanalyzer.analysis;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.IntPredicate;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+/** 型が、型の名前と違うファイルにある形を確認する。 */
+@DisplayName("型の名前と違うファイルにある型と、呼び出し先")
+class RelocatedTypeTest {
+
+    private static final String EXT =
+            "package ext; public class Own0 { public static void h() {} public static class In { public static void g() {} } }";
+
+    private static final String OWN = "class Own0 { static void h() {} static class In { static void g() {} } }";
+
+    private static final String SECONDARY = "p0/src/d/Zpkg.java";
+
+    private static final String CALL = "Own0.h(); Runnable r = true ? () -> Own0.h() : null;";
+
+    private static final String OWN_EDGE = "java:d.Use#u() -> java:d.Own0#h()";
+
+    private static final String EXT_EDGE = "java:d.Use#u() -> java:ext.Own0#h()";
+
+    private static final IntPredicate NONE_BUILT = project -> false;
+
+    private static final IntPredicate ALL_BUILT = project -> true;
+
+    private static final IntPredicate ONLY_DEPENDENTS_BUILT = project -> project > 0;
+
+    /** 依存の順に並ぶ project の、ファイルと内容。 */
+    private static Map<String, String> sources(String file, String declaration, String imports, String body) {
+        Map<String, String> sources = new LinkedHashMap<>();
+        sources.put("p0/src/ext/Own0.java", EXT);
+        sources.put(file, "package d;\n" + (file.endsWith("Zpkg.java") ? "public class Zpkg {}\n" : "") + declaration);
+        sources.put("p1/src/d/Use.java",
+                "package d; " + imports + " public class Use { void u() { " + body + " } }");
+        return sources;
+    }
+
+    private static Arguments shape(String name, Map<String, String> sources, String... edges) {
+        return Arguments.of(name, sources, List.of(edges));
+    }
+
+    static Stream<Arguments> shapes() {
+        Map<String, String> twoSteps = sources(SECONDARY, OWN, "import ext.*;", CALL);
+        twoSteps.put("p1/src/d/Mid.java", "package d; public class Mid {}");
+        twoSteps.put("p2/src/d/Use.java", twoSteps.remove("p1/src/d/Use.java"));
+        Map<String, String> signature = sources(SECONDARY, OWN, "", "new Factory().make().h();");
+        signature.put("p0/src/d/Factory.java",
+                "package d; import ext.*; public class Factory { public Own0 make() { return null; } }");
+        Map<String, String> sameProject = sources("p1/src/d/Zpkg.java", OWN, "import ext.*;", CALL);
+        return Stream.of(
+                shape("package-info.java の型", sources("p0/src/d/package-info.java", OWN, "import ext.*;", CALL),
+                        OWN_EDGE),
+                shape("別の名前のファイルの 2 番目の型", sources(SECONDARY, OWN, "import ext.*;", CALL), OWN_EDGE),
+                shape("入れ子の型",
+                        sources(SECONDARY, OWN, "import ext.*;",
+                                "Own0.In.g(); Runnable r = true ? () -> Own0.In.g() : null;"),
+                        "java:d.Use#u() -> java:d.Own0$In#g()"),
+                shape("依存が 2 段", twoSteps, OWN_EDGE),
+                shape("依存の signature の型", signature,
+                        "java:d.Use#u() -> java:d.Factory#<init>()",
+                        "java:d.Use#u() -> java:d.Factory#make()",
+                        OWN_EDGE),
+                shape("package の宣言とディレクトリが違う型",
+                        sources("p0/src/other/Odd.java", OWN, "import ext.*;", CALL), OWN_EDGE),
+                shape("java.lang と同じ名前の型",
+                        sources(SECONDARY, "class Math { static int abs(int i) { return i; } }", "", "Math.abs(1);"),
+                        "java:d.Use#u() -> java:d.Math#abs(int)"),
+                shape("単一の import", sources(SECONDARY, OWN, "import ext.Own0;", CALL), EXT_EDGE),
+                shape("import が無い", sources(SECONDARY, OWN, "", CALL), OWN_EDGE),
+                shape("同じ project の型", sameProject, OWN_EDGE));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("shapes")
+    @DisplayName("依存が未ビルドでも、Java の優先の順の型へ線を出す")
+    void unbuilt(String name, Map<String, String> sources, List<String> edges, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = run(temp, sources, NONE_BUILT, null);
+
+        assertEdges(edges, ran);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("shapes")
+    @DisplayName("全てビルド済みなら、Java の優先の順の型へ線を出す")
+    void built(String name, Map<String, String> sources, List<String> edges, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran = run(temp, sources, ALL_BUILT, null);
+
+        assertEdges(edges, ran);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("shapes")
+    @DisplayName("依存される p0 だけが未ビルドでも、Java の優先の順の型へ線を出す")
+    void onlyDependencyUnbuilt(String name, Map<String, String> sources, List<String> edges, @TempDir Path temp)
+            throws Exception {
+        AnalysisTestSupport.Ran ran = run(temp, sources, ONLY_DEPENDENTS_BUILT, null);
+
+        assertEdges(edges, ran);
+    }
+
+    static Stream<Arguments> excluded() {
+        return Stream.of(
+                Arguments.of("型の名前のファイル", "p0/src/d/Own0.java", "public " + OWN),
+                Arguments.of("別の名前のファイル", SECONDARY, OWN));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("excluded")
+    @DisplayName("exclude で外したファイルの型は、import * の型に置き換えない")
+    void excludedType(String name, String file, String declaration, @TempDir Path temp) throws Exception {
+        AnalysisTestSupport.Ran ran =
+                run(temp, sources(file, declaration, "import ext.*;", CALL), NONE_BUILT, List.of(file));
+
+        assertEdges(List.of(), ran);
+    }
+
+    @Test
+    @DisplayName(".class がある型は .class から読み、.class にだけあるメソッドの線を残す")
+    void compiledTypeKeepsClassOnlyMember(@TempDir Path temp) throws Exception {
+        // constraint: 別の名前のファイルに置いた型は、javac がファイルを読む順で結果が変わるので、package-info.java に置く。
+        String file = "p0/src/d/package-info.java";
+        String member = "default Own0 %s() { return this; } ";
+        Map<String, String> sources = sources(
+                file, "interface Own0 { " + member.formatted("plain") + member.formatted("generated") + "}", "",
+                "Own0 o = null; o.generated().plain();");
+        Map<String, String> stale = new LinkedHashMap<>(sources);
+        stale.put(file, stale.get(file).replace(member.formatted("generated"), ""));
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, ALL_BUILT, null, stale);
+
+        assertEdges(List.of("java:d.Use#u() -> java:d.Own0#generated()", "java:d.Use#u() -> java:d.Own0#plain()"),
+                ran);
+    }
+
+    @Test
+    @DisplayName("依存に UTF-8 でないファイルがあっても、ほかのファイルの型へ線を出す")
+    void unreadableDependencyFile(@TempDir Path temp) throws Exception {
+        Map<String, String> sources = sources(SECONDARY, OWN, "import ext.*;", CALL);
+        Path broken = temp.resolve("workspace/p0/src/d/Broken.java");
+        Files.createDirectories(broken.getParent());
+        Files.write(broken, new byte[] {'/', '/', (byte) 0x82, '\n'});
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, NONE_BUILT, null);
+
+        assertTrue(ran.records().toString().contains("java:d.Own0#h()"), () -> ran.records().toString());
+    }
+
+    private static void assertEdges(List<String> expected, AnalysisTestSupport.Ran ran) {
+        List<String> edges = ran.byType("callEdge").stream()
+                .map(edge -> edge.get("callerMethodId") + " -> " + edge.get("calleeMethodId"))
+                .distinct()
+                .sorted()
+                .toList();
+        List<Object> problems = ran.byType("diagnostic").stream()
+                .map(diagnostic -> diagnostic.get("code"))
+                .filter(code -> !"JAVA_SOOTUP_UNAVAILABLE".equals(code))
+                .toList();
+        assertAll(
+                () -> assertEquals(expected.stream().sorted().toList(), edges, () -> ran.records().toString()),
+                () -> assertEquals(List.of(), problems, () -> ran.records().toString()),
+                () -> assertEquals(0, ran.exitCode()));
+    }
+
+    private static AnalysisTestSupport.Ran run(
+            Path temp, Map<String, String> sources, IntPredicate built, List<String> exclude) throws Exception {
+        return run(temp, sources, built, exclude, Map.of());
+    }
+
+    /**
+     * p0 から順に前の project の全てに依存する build を解析する。
+     *
+     * @param built classes output を作る project の番号
+     * @param rewritten classes output を作った後に書き換えるファイル
+     */
+    private static AnalysisTestSupport.Ran run(
+            Path temp, Map<String, String> sources, IntPredicate built, List<String> exclude,
+            Map<String, String> rewritten) throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("workspace")).toRealPath();
+        for (Map.Entry<String, String> source : sources.entrySet()) {
+            AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());
+        }
+        List<String> names = sources.keySet().stream().map(file -> file.substring(0, 2)).distinct().sorted().toList();
+        List<MultiContextAnalysisTestSupport.Project> projects = new ArrayList<>();
+        Map<String, String> compiled = new LinkedHashMap<>();
+        List<Path> outputs = new ArrayList<>();
+        List<String> dependencies = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
+            Path classes = workspace.resolve(name + "/build/classes");
+            sources.forEach((file, source) -> {
+                if (file.startsWith(name + "/")) {
+                    compiled.put(file.substring((name + "/src/").length()), source);
+                }
+            });
+            if (built.test(i)) {
+                AnalysisTestSupport.compileFixture(temp.resolve("build-" + name), classes,
+                        AnalysisTestSupport.FIXTURE_RELEASE, List.of(), compiled);
+            }
+            projects.add(new MultiContextAnalysisTestSupport.Project(":" + name, workspace.resolve(name),
+                    List.of(workspace.resolve(name + "/src")), List.copyOf(outputs), List.of(classes),
+                    List.copyOf(dependencies)));
+            outputs.add(classes);
+            dependencies.add(":" + name);
+        }
+        for (Map.Entry<String, String> source : rewritten.entrySet()) {
+            AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());
+        }
+        return MultiContextAnalysisTestSupport.run(workspace, projects, null, exclude);
+    }
+}
