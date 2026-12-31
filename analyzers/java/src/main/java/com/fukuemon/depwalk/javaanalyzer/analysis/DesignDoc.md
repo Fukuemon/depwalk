@@ -123,6 +123,8 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - 言語レベルは context の設定から `--release`（および対応時は `--enable-preview`）へ写像する。
 - **module-info.java の扱い**: `module-info.java` は javac に渡さず、context を unnamed module として解析する。
   - 渡すファイルから外し、`-sourcepath`（依存する context の source root を含む）から javac が参照しても返さない。
+  - 異なる context に同じ相対 path のファイルがあると `JAVA_INVALID_SOURCE_ROOTS` で失敗する確認（source binary name の重複）から、`module-info.java` は除く。`module-info.java` は型を宣言せず、`methodId` が衝突しないため。
+  - javac に渡すファイルが 1 つも残らない context では、javac を起動せず、利用できる空の索引にする。`JAVA_JAVAC_UNAVAILABLE` は出さない。
   - 理由は次のとおり。
     - `module-info.java` を渡すと named module になり、classpath の型を読めないため。
     - 依存の source root の `module-info.java` を javac が見つけると、解析対象のファイルもその module に属する扱いになり、コンパイルエラーになるため。
