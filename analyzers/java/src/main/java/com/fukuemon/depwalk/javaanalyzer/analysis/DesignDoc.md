@@ -135,6 +135,21 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
       - `requires` していない JDK の module と同じ package とクラスを、解析するプロジェクトが持つ形。JDK の側の型として解析し、引数の型だけが違う別のメソッドに線が出ることがある。
         - 例は、`module a { }` のプロジェクトが `org.w3c.dom.Node` を持ち、`requires` していない `java.xml` にも同じ型がある形。
       - 2 つの module が同じ完全修飾名の型を持ち、片方だけが package を公開している形。classpath で先にある型として解析し、別のメソッドに線が出ることがある。
+- **型の名前と違うファイルにある型**: 型の名前から決まる path（source root、package のディレクトリ、`<型の名前>.java`）に無いトップレベル型は、型の名前を持つ別名のファイルとして javac の一覧に足す。
+  - javac は `-sourcepath` の型をファイルの名前で package に登録するため、型の名前から決まる path に無いトップレベル型は、そのファイルを読むまで package に無い扱いになる。同じ単純名の型が `import *` や `java.lang` にあると、javac はそちらを選び、診断なしで誤った線が出る。
+  - 別名のファイルの内容は元のファイルと同じにする。
+  - 型の名前は、source root の Java ファイルを context ごとに javac で parse して調べる。コンパイルの対象のファイルは除く。
+  - 当たる例は次のとおり。
+    - `package-info.java` に書いた型
+    - 別の名前のファイルに書いた型（2 番目以降の型を含む）
+    - package の宣言とディレクトリが合わないファイルの型
+  - 別名を足さない型は次のとおり。
+    - コンパイルの対象のファイルの型。javac がすでに読んでいるため。
+    - 型の名前から決まる path のファイルが、どれかの source root にある型。javac がそのファイルを見つけるため。
+    - `.class` が classes output にある型。javac が `.class` を読むため。
+      - ソースから読むと、スタブを差し込まない型の `.class` にだけあるメソッドの呼び出しが javac の索引で不採用になり、ビルド済みの build で線が減る。
+    - 読めないファイル（UTF-8 でないなど）の型。1 つのファイルで context の javac の索引を使えなくしないため。
+  - `exclude` で外したファイルの型も別名を足す対象になる。呼び出し先が解析の対象の外になるので、型の名前のファイルにある型を `exclude` した場合と同じく、線は出ない。
 - **source binary name の重複の確認**: 異なる解析 context が同じ binary name を宣言すると、`methodId` で区別できないため、`JAVA_INVALID_SOURCE_ROOTS` で失敗する。
   - 確認は 2 段階で行う。
     - 1 段目は parse の前で、source root からの相対 path が同じ Java ファイルを調べる。
