@@ -129,9 +129,9 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - 解析の目的は呼び出し先の特定で、module の境界は検証しないため。
   - 制約は次のとおり。
     - `requires` が足りず javac ではコンパイルできないコードでも、線が出る。
-    - `jdk.incubator.vector` の型を使う呼び出しは、language level が 17 と 21 では javac の索引で解決できず、`JAVA_UNRESOLVED_SYMBOL` の診断に残る。25 では解決する。
-      - `--add-modules` は渡さない。
-    - language level が 8 以下の context に `module-info.java` があると、JavaParser がこのファイルを読めず、解析の全体が `JAVA_PARSE_ERROR` で失敗する。
+    - `jdk.incubator.vector` の型を使う呼び出しの結果は、`module-info.java` の有無で変わらない。
+      - `--add-modules` は渡さない。JDK 25 で解析すると、language level が 17 と 21 では `JAVA_UNRESOLVED_SYMBOL` の診断に残り、25 では解決する。
+    - language level が 8 の context に `module-info.java` があると、JavaParser がこのファイルを読めず、解析の全体が `JAVA_PARSE_ERROR` で失敗する。
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。依存のソースは、javac がパッケージを一覧したときに、そのファイルをまとめてスタブ化する。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。

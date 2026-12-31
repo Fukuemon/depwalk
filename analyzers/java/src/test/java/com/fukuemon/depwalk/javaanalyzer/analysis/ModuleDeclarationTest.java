@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /** {@code module-info.java} があっても、無いときと同じ呼び出しグラフを出すことを確認する。 */
+@DisplayName("module-info.java のある context の javac の索引と、呼び出しグラフ")
 class ModuleDeclarationTest {
 
     private static final String EXT = "package lib; public class Ext { public String s() { return null; } }";

@@ -97,12 +97,13 @@ import static com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex.un
 /** javac (Compiler Tree API) で context のソースを型付けし、{@link JavacCallIndex} を組み立てる。 */
 final class JavacSourceIndexer {
 
+    private static final String MODULE_DECLARATION_FILE = "module-info.java";
+    private static final String MODULE_DECLARATION_NAME = "module-info";
+
     /**
      * 呼び出し先の選択に影響しない javac ERROR 診断コード。
      * checked 例外の未処理 ({@code @SneakyThrows} 等) のみを無条件除外する。
      */
-    private static final String MODULE_DECLARATION_FILE = "module-info.java";
-    private static final String MODULE_DECLARATION_NAME = "module-info";
     private static final String ERROR_CODE_UNREPORTED_EXCEPTION =
             "compiler.err.unreported.exception.need.to.catch.or.throw";
 
