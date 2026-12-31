@@ -132,6 +132,10 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - 制約は次のとおり。
     - `requires` が足りず javac ではコンパイルできないコードでも、線が出る。
     - language level が 8 の context に `module-info.java` があると、JavaParser がこのファイルを読めず、解析の全体が `JAVA_PARSE_ERROR` で失敗する。
+    - module の宣言で型の見え方が変わるコードでは、javac が module を使うときと違う型を選び、`JAVA_UNRESOLVED_SYMBOL` などの診断なしで誤った線が出ることがある。
+      - `requires` していない JDK の module と同じ package とクラスを、解析するプロジェクトが持つ形。JDK の側の型として解析し、引数の型だけが違う別のメソッドに線が出ることがある。
+        - 例は、`module a { }` のプロジェクトが `org.w3c.dom.Node` を持ち、`requires` していない `java.xml` にも同じ型がある形。
+      - 2 つの module が同じ完全修飾名の型を持ち、片方だけが package を公開している形。classpath で先にある型として解析し、別のメソッドに線が出ることがある。
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。依存のソースは、javac がパッケージを一覧したときに、そのファイルをまとめてスタブ化する。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
