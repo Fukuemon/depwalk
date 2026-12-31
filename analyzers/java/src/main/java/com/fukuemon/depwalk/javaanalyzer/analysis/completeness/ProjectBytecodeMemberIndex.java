@@ -21,6 +21,7 @@ public final class ProjectBytecodeMemberIndex {
 
     private final SootUpTypeHierarchyIndex sootUpIndex;
     private final GenericSignatureReader signatureReader;
+    private final ConstructorBytecodeReader constructorReader;
     private final List<Path> projectOutputDirs;
     private final Map<String, Boolean> projectOutputCache = new HashMap<>();
     private final Map<String, List<SootUpTypeHierarchyIndex.MethodCandidate>> declaredCache = new HashMap<>();
@@ -34,6 +35,7 @@ public final class ProjectBytecodeMemberIndex {
         this.sootUpIndex = sootUpIndex;
         this.projectOutputDirs = List.copyOf(classesOutputDirs);
         this.signatureReader = new GenericSignatureReader(classesOutputDirs);
+        this.constructorReader = new ConstructorBytecodeReader(classesOutputDirs);
     }
 
     /**
@@ -52,6 +54,11 @@ public final class ProjectBytecodeMemberIndex {
             }
             return false;
         });
+    }
+
+    /** bytecode の constructor がインスタンスの初期化子を実行するか ({@code this(...)} で始まらないか)。 */
+    public boolean runsInstanceInitializers(String ownerBinaryName, List<String> parameterTypes) {
+        return constructorReader.runsInstanceInitializers(ownerBinaryName, parameterTypes);
     }
 
     /** 合成 member の generic 戻り値型 (Signature 属性が無ければ empty)。 */

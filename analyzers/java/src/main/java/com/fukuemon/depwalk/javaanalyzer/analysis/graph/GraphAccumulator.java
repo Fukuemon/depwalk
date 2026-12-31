@@ -9,8 +9,10 @@ import com.fukuemon.depwalk.javaanalyzer.protocol.SourceLocation;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +51,27 @@ public final class GraphAccumulator {
     private final Map<Initializer, List<InitializerRun>> initializerRuns = new LinkedHashMap<>();
     /** 呼び出し式ごとの、{@code <init>()} に出した線。同じ式の同じ相手に線を足さないために持つ。 */
     private final Set<InitializerEdge> initializerEdges = new HashSet<>();
+    /** ソースに constructor があるクラスの、初期化子が出した線。key は {@code <init>} の引数より前の部分。 */
+    private final Map<String, InitializerCalls> initializerCallsByClass = new HashMap<>();
+    /** 走査中の初期化子が出した線の控え先。初期化子の外では null。 */
+    private InitializerCalls collecting;
+    /** 初期化子を実行する、{@code .class} にだけある constructor。登録順が線の出力順になる。 */
+    private final Set<String> classOnlyConstructors = new LinkedHashSet<>();
+
+    /**
+     * 1 つのクラスのインスタンス初期化子が出した線。どのソースの constructor からも同じ線が出るので、
+     * {@code representativeId} の分だけを持つ。
+     */
+    static final class InitializerCalls {
+        private final String representativeId;
+        private final Set<String> sourceConstructorIds;
+        private final List<CallEdge> edges = new ArrayList<>();
+
+        private InitializerCalls(List<String> sourceConstructorIds) {
+            this.representativeId = sourceConstructorIds.getFirst();
+            this.sourceConstructorIds = new HashSet<>(sourceConstructorIds);
+        }
+    }
 
     /**
      * 初期化子を置いた {@code <init>()} を区別する値。
@@ -60,7 +83,7 @@ public final class GraphAccumulator {
     }
 
     private record InitializerRun(CallSiteId site, SourceLocation callSite, Map<String, Object> metadata,
-            MethodSymbol callerSymbol) {
+            MethodSymbol callerSymbol, InitializerCalls collectedBy) {
     }
 
     private record InitializerEdge(CallSiteId site, String calleeId) {
@@ -89,7 +112,38 @@ public final class GraphAccumulator {
         }
         edgeSequence++;
         String edgeId = "java-edge-" + edgeSequence;
-        edges.add(CallEdge.of(edgeId, callerMethodId, calleeMethodId, callSite, metadata));
+        CallEdge edge = CallEdge.of(edgeId, callerMethodId, calleeMethodId, callSite, metadata);
+        edges.add(edge);
+        if (collecting != null && collecting.representativeId.equals(callerMethodId)) {
+            collecting.edges.add(edge);
+        }
+    }
+
+    /**
+     * ソースに constructor があるクラスの、インスタンス初期化子の走査を始める。
+     * 走査の中の初期化子は入れ子になるので、戻り値を {@link #endInitializerCalls} に渡して元に戻す。
+     *
+     * @param sourceConstructorIds 初期化子の呼び出し元になる constructor。空でないこと
+     */
+    InitializerCalls beginInitializerCalls(List<String> sourceConstructorIds) {
+        InitializerCalls previous = collecting;
+        String first = sourceConstructorIds.getFirst();
+        collecting = initializerCallsByClass.computeIfAbsent(
+                classOf(first), key -> new InitializerCalls(sourceConstructorIds));
+        return previous;
+    }
+
+    void endInitializerCalls(InitializerCalls previous) {
+        collecting = previous;
+    }
+
+    /** 初期化子を実行する、{@code .class} にだけある constructor を登録する。 */
+    void addClassOnlyConstructor(String methodId) {
+        classOnlyConstructors.add(methodId);
+    }
+
+    private static String classOf(String constructorId) {
+        return constructorId.substring(0, constructorId.indexOf('('));
     }
 
     /** 初期化子を置いた {@code <init>()} を登録する。 */
@@ -110,14 +164,17 @@ public final class GraphAccumulator {
      */
     void addInitializerRun(CallSiteId site, Initializer initializer, SourceLocation callSite,
             Map<String, Object> metadata, MethodSymbol callerSymbol) {
+        InitializerCalls collectedBy =
+                collecting != null && collecting.representativeId.equals(site.callerMethodId()) ? collecting : null;
         initializerRuns.computeIfAbsent(initializer, key -> new ArrayList<>())
-                .add(new InitializerRun(site, callSite, metadata, callerSymbol));
+                .add(new InitializerRun(site, callSite, metadata, callerSymbol, collectedBy));
     }
 
     /**
      * 登録した呼び出しのうち、初期化子から線が 1 本以上出ているものについて、初期化子の {@code <init>()}
      * への線を足す。同じ呼び出し式が同じ相手に出した線があれば足さない。
-     * すべての file の走査の後に呼ぶ。
+     * 次に、ソースに constructor があるクラスの初期化子の線を、{@code .class} にだけある constructor からも出す。
+     * すべての file の走査の後に 1 回だけ呼ぶ。
      */
     public void linkInitializerRuns() {
         Set<Initializer> queued = new HashSet<>();
@@ -136,9 +193,26 @@ public final class GraphAccumulator {
                 }
                 String callerId = run.site().callerMethodId();
                 addEdge(callerId, initializer.methodId(), run.callSite(), run.metadata());
+                if (run.collectedBy() != null) {
+                    run.collectedBy().edges.add(edges.getLast());
+                }
                 // constraint: 呼び出し元も初期化子のときは、この線で条件を満たすようになる。
                 enqueueIfLinkable(new Initializer(callerId, null), queued, queue);
                 enqueueIfLinkable(new Initializer(callerId, run.site().path()), queued, queue);
+            }
+        }
+        linkClassOnlyConstructors();
+    }
+
+    /** constraint: {@code <init>()} への線も写すので、その線を足した後に呼ぶ。 */
+    private void linkClassOnlyConstructors() {
+        for (String constructorId : classOnlyConstructors) {
+            InitializerCalls calls = initializerCallsByClass.get(classOf(constructorId));
+            if (calls == null || calls.sourceConstructorIds.contains(constructorId)) {
+                continue;
+            }
+            for (CallEdge call : calls.edges) {
+                addEdge(constructorId, call.calleeMethodId(), call.callSite(), call.metadata());
             }
         }
     }
