@@ -421,8 +421,9 @@ Lombok の `@Builder.Default` を付けたフィールドを除き、初期化�
 - `this(...)` で移る `.class` の constructor には線を足さない。
   - `.class` の constructor から移り先への線も出ないため、呼び出し元から初期化子の呼び出し先まで届かない。
 - `.class` の constructor からは `super(...)` の線が出ないので、親クラスの初期化子の呼び出し先はたどれない。
+  - ソースの constructor が `super()` を書かないときの、暗黙の `super()` と同じ動きである。
 - Lombok の `@Builder.Default` を付けたフィールドの初期化子は、ソースに書いた constructor と、生成された全引数の constructor では実行されない。
-  - 値を指定しないときの builder の `build()` と、`@NoArgsConstructor` が生成した constructor が実行する。
+  - 値を指定しないときの builder の `build()` と、`@NoArgsConstructor`、`@RequiredArgsConstructor`、`@SuperBuilder` が生成した constructor が実行する。
   - 解析は区別しないため、次の誤った線が出る。
     - ソースの constructor から、初期化子の呼び出し先への線
     - ソースに constructor が無いクラスで、全引数の `new` から `<init>()` への線
