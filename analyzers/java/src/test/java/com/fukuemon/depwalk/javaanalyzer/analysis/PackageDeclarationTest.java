@@ -75,6 +75,27 @@ class PackageDeclarationTest {
     }
 
     @Test
+    @DisplayName("classes output に package-info.class があっても、record は無いときと同じになる")
+    void declarationClassFileDoesNotChangeTheResult(@TempDir Path temp) throws Exception {
+        Chain chain = chain(temp, 2);
+
+        AnalysisTestSupport.Ran without = chain.run();
+        for (int i = 0; i < 2; i++) {
+            String declaration = "/** p" + i + ". */\n@Deprecated\npackage d;\n";
+            chain.write(i, "package-info.java", declaration);
+            Path classes = chain.projects().get(i).classesOutputDirectories().get(0);
+            AnalysisTestSupport.compileFixture(temp.resolve("build-info-p" + i), classes,
+                    AnalysisTestSupport.FIXTURE_RELEASE, List.of(), Map.of("d/package-info.java", declaration));
+            assertTrue(Files.exists(classes.resolve("d/package-info.class")));
+        }
+        AnalysisTestSupport.Ran with = chain.run();
+
+        assertAll(
+                () -> assertEquals(without.records(), with.records()),
+                () -> assertEquals(0, with.exitCode()));
+    }
+
+    @Test
     @DisplayName("2 つの project の package-info.java が違う名前の型を持つとき、それぞれの型へ線を出す")
     void differentTypesInDeclarations(@TempDir Path temp) throws Exception {
         Chain chain = chain(temp, 2);
@@ -117,6 +138,27 @@ class PackageDeclarationTest {
         assertAll(
                 () -> assertEquals(JavaErrorCode.JAVA_INVALID_SOURCE_ROOTS, e.errorCode()),
                 // constraint: 型の名前で終わる message は、parse の後の確認が出したことを示す。
+                () -> assertTrue(e.getMessage().endsWith(": d.Hidden"), e::getMessage));
+    }
+
+    @Test
+    @DisplayName("依存の関係が無い 2 つの project で型の名前が重なるとき、JAVA_INVALID_SOURCE_ROOTS で失敗する")
+    void duplicateTypeInIndependentProjectsFails(@TempDir Path temp) throws Exception {
+        Chain chain = chain(temp, 2);
+        for (int i = 0; i < 2; i++) {
+            chain.write(i, "package-info.java", "package d;\nclass Hidden {}\n");
+        }
+        List<MultiContextAnalysisTestSupport.Project> independent = chain.projects().stream()
+                .map(project -> new MultiContextAnalysisTestSupport.Project(project.projectPath(),
+                        project.projectDirectory(), project.sourceDirectories(), List.of(),
+                        project.classesOutputDirectories(), List.of()))
+                .toList();
+
+        AnalyzerFatalException e = assertThrows(
+                AnalyzerFatalException.class, () -> new Chain(chain.workspace(), independent).run());
+
+        assertAll(
+                () -> assertEquals(JavaErrorCode.JAVA_INVALID_SOURCE_ROOTS, e.errorCode()),
                 () -> assertTrue(e.getMessage().endsWith(": d.Hidden"), e::getMessage));
     }
 
