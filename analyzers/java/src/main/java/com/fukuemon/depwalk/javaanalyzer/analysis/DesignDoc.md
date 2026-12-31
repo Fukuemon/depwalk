@@ -139,6 +139,9 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - javac は `-sourcepath` の型をファイルの名前で package に登録するため、型の名前から決まる path に無いトップレベル型は、そのファイルを読むまで package に無い扱いになる。同じ単純名の型が `import *` や `java.lang` にあると、javac はそちらを選び、診断なしで誤った線が出る。
   - 別名のファイルの内容は元のファイルと同じにする。
   - 型の名前は、source root の Java ファイルを context ごとに javac で parse して調べる。コンパイルの対象のファイルは除く。
+    - 調べるのは、解析する context 自身と、その compile classpath で見える依存の context の source root とする。
+    - classes output のディレクトリがある context は調べない。ビルド済みの context で `.class` が無い型は、build がコンパイルしないファイルのことがあるため。
+    - compile classpath に無い project（依存の先の `implementation` の project など）は調べない。その型は Java の規則で見えないため。
   - 当たる例は次のとおり。
     - `package-info.java` に書いた型
     - 別の名前のファイルに書いた型（2 番目以降の型を含む）
@@ -148,11 +151,19 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
     - 型の名前から決まる path のファイルが、どれかの source root にある型。javac がそのファイルを見つけるため。
     - `.class` が classes output にある型。javac が `.class` を読むため。
       - ソースから読むと、スタブを差し込まない型の `.class` にだけあるメソッドの呼び出しが javac の索引で不採用になり、ビルド済みの build で線が減る。
+    - 依存の jar に同じ完全修飾名の `.class` がある型。javac が jar の `.class` を読むため。
+      - 別名を足すと、ソースのファイルが jar より優先され、ソースに無いメソッドの線が減る。
     - 読めないファイル（UTF-8 でないなど）の型。1 つのファイルで context の javac の索引を使えなくしないため。
+  - 型を調べる処理が `IOException` か実行時の例外で失敗した context は、別名なしで javac の索引を作る。例は、javac の parser が深い式で失敗する形。
+    - 型を調べる処理の失敗で、context の javac の索引を使えなくしないため。
+    - 別名なしで索引を作った場合は、同じ単純名の型が `import *` や `java.lang` にあると、そちらの型へ診断なしで線が出ることがある。
   - 制約は次のとおり。
     - `exclude` で外したファイルの型も別名を足す対象になる。呼び出し先が解析の対象の外になるので、型の名前のファイルにある型を `exclude` した場合と同じく、線は出ない。
     - 読めないファイル（UTF-8 でないなど）にある型は別名を足さないため、同じ単純名の型が `import *` で見えると、そちらの型へ診断なしで線が出ることがある。
     - javac の索引を使えない context では、この扱いは使われない。JavaParser の解決に進み、依存の型の signature を通る呼び出しと、package の宣言とディレクトリが合わない型で、診断なしで誤った線が出ることがある。
+    - classes output のディレクトリがある context（中が空の場合を含む）で、型の `.class` だけが無い形（一部だけビルドした形）では、別名を足さない。同じ単純名の型が `import *` や `java.lang` にあると、そちらの型へ診断なしで線が出ることがある。
+    - `sourceRoots` を指定する request では、`metadata.classpath` にディレクトリが 1 つでもあると、classes output がある扱いになり、別名を足さない。`include` などで解析の対象から外したファイルの型で、同じ誤った線が出ることがある。
+    - 未ビルドの project で、Gradle の設定（`sourceSets` の `exclude` など）でコンパイルから外したファイルの型は、build に入っていないことを区別できない。別名を足すため、その型へ誤った線が出ることがある。
 - **source binary name の重複の確認**: 異なる解析 context が同じ binary name を宣言すると、`methodId` で区別できないため、`JAVA_INVALID_SOURCE_ROOTS` で失敗する。
   - 確認は 2 段階で行う。
     - 1 段目は parse の前で、source root からの相対 path が同じ Java ファイルを調べる。
