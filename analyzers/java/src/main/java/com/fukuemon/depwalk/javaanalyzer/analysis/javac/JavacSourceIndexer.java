@@ -101,6 +101,8 @@ final class JavacSourceIndexer {
      * 呼び出し先の選択に影響しない javac ERROR 診断コード。
      * checked 例外の未処理 ({@code @SneakyThrows} 等) のみを無条件除外する。
      */
+    private static final String MODULE_DECLARATION_FILE = "module-info.java";
+    private static final String MODULE_DECLARATION_NAME = "module-info";
     private static final String ERROR_CODE_UNREPORTED_EXCEPTION =
             "compiler.err.unreported.exception.need.to.catch.or.throw";
 
@@ -186,6 +188,10 @@ final class JavacSourceIndexer {
                 List<JavaFileObject> compilationUnits = new ArrayList<>(contextFiles.size());
                 for (Path file : contextFiles) {
                     Path real = normalizeReal(file);
+                    // constraint: module-info.java を javac に渡すと named module になり、classpath の型を読めない。
+                    if (real.endsWith(MODULE_DECLARATION_FILE)) {
+                        continue;
+                    }
                     GeneratedMemberStubber.StubbedSource stubbed = stubbedByPath.get(real);
                     compilationUnits.add(stubbed != null
                             ? stubbed.toJavaFileObject()
@@ -790,6 +796,11 @@ final class JavacSourceIndexer {
         @Override
         public JavaFileObject getJavaFileForInput(Location location, String className, JavaFileObject.Kind kind)
                 throws IOException {
+            // constraint: 依存の source root の module-info.java を javac が見つけると、解析対象のファイルも
+            // その module に属する扱いになり、コンパイルエラーになる。
+            if (location == StandardLocation.SOURCE_PATH && className.equals(MODULE_DECLARATION_NAME)) {
+                return null;
+            }
             JavaFileObject item = super.getJavaFileForInput(location, className, kind);
             if (item != null && location == StandardLocation.SOURCE_PATH && kind == JavaFileObject.Kind.SOURCE) {
                 return wrapSource(item);
