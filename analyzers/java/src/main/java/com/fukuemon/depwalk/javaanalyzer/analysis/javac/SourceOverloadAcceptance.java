@@ -29,7 +29,6 @@ import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -52,8 +51,8 @@ import javax.lang.model.util.Types;
  * <p>受け取れるなら、{@code .class} が古いときの呼び出し先はソースの overload になり、生成されたメンバーと区別できない。
  * どれも受け取れなければ、{@code .class} の宣言が無いとソースをコンパイルできないので、javac の選択を採用できる。
  * これが言えるのは、判定に使う型がスタブの有無で変わらないときだけである。
- * method reference は、スタブで overload が増えると型の推論に使われなくなるので、渡し先の型が推論で決まるなら
- * 受け取れるとみなす。受け取れないと言い切れない式と型も、受け取れるとみなす。
+ * method reference は、スタブで overload が増えると型の推論に使われなくなる。そのため、渡し先の型が推論で決まるなら、
+ * javac がソースの宣言を選んでいても採用しない。受け取れないと言い切れない式と型は、受け取れるとみなす。
  */
 final class SourceOverloadAcceptance {
 
@@ -85,32 +84,51 @@ final class SourceOverloadAcceptance {
     }
 
     /**
-     * {@code call} の呼び出し先に選ばれた {@code selected} がスタブで、引数の数が競合するソースの overload が
-     * 引数を受け取れるかもしれないときに真を返す。
-     * 宣言する型のソースに競合する overload が無いスタブは、引数の型を見ずに偽を返す。
+     * {@code call} の呼び出し先に {@code selected} を採用すると誤り得るときに真を返す。次のどちらかが当たる。
+     *
+     * <ul>
+     *   <li>method reference の渡し先の型が推論で決まり、探す型のどれかで、同じ名前のスタブが
+     *       ソースの overload と引数の数で競合する。{@code selected} がソースの宣言でも当たる。
+     *   <li>{@code selected} がスタブで、引数の数が競合するソースの overload が引数を受け取れるかもしれない。
+     *       宣言する型のソースに競合する overload が無いスタブは、引数の型を見ない。
+     * </ul>
      *
      * @param call 呼び出し、{@code new}、method reference のいずれか
      */
     boolean mayAccept(TreePath call, ExecutableElement selected) {
-        if (!isStub.test(selected) || !(selected.getEnclosingElement() instanceof TypeElement declaringType)) {
+        if (!(selected.getEnclosingElement() instanceof TypeElement declaringType)) {
             return false;
         }
-        if (sourceOverloads(declaringType, selected).stream()
-                .noneMatch(source -> GeneratedMemberStubber.aritiesOverlap(
-                        source.getParameters().size(), source.isVarArgs(),
-                        selected.getParameters().size(), selected.isVarArgs()))) {
-            return false;
-        }
-        // ソースに overload が 1 つだけの method reference は、仮引数の型を型の推論に使える。
-        // スタブで 2 つになると使えなくなるので、渡し先の型が推論で決まると、判定に使う型がスタブの有無で変わる。
-        if (call.getLeaf() instanceof MemberReferenceTree && !hasTargetFixedWithoutReference(call)) {
+        // ソースに overload が 1 つだけの method reference は、仮引数と戻り値の型を型の推論に使える。
+        // スタブで 2 つになると使えなくなるので、javac がどちらを選んでも、周りの型がスタブの有無で変わる。
+        if (call.getLeaf() instanceof MemberReferenceTree
+                && candidateOwners(call, declaringType, selected).stream()
+                        .anyMatch(owner -> hasCompetingStub(owner, selected))
+                && !hasTargetFixedWithoutReference(call)) {
             return true;
+        }
+        if (!isStub.test(selected)
+                || sourceOverloads(declaringType, selected).stream()
+                        .noneMatch(source -> aritiesOverlap(source, selected))) {
+            return false;
         }
         return candidateOwners(call, declaringType, selected).stream()
                 .flatMap(owner -> sourceOverloads(owner, selected).stream())
                 .anyMatch(source -> call.getLeaf() instanceof MemberReferenceTree
                         ? mayAcceptReference(call, source)
                         : mayAcceptArguments(call, source));
+    }
+
+    private boolean hasCompetingStub(TypeElement owner, ExecutableElement selected) {
+        List<ExecutableElement> sources = sourceOverloads(owner, selected);
+        return !sources.isEmpty() && members(owner, selected).stream()
+                .anyMatch(stub -> isStub.test(stub)
+                        && sources.stream().anyMatch(source -> aritiesOverlap(source, stub)));
+    }
+
+    private static boolean aritiesOverlap(ExecutableElement first, ExecutableElement second) {
+        return GeneratedMemberStubber.aritiesOverlap(
+                first.getParameters().size(), first.isVarArgs(), second.getParameters().size(), second.isVarArgs());
     }
 
     /** constructor は継承されないので宣言する型だけ、メソッドは javac が探す型の全てを返す。 */
@@ -179,15 +197,19 @@ final class SourceOverloadAcceptance {
     }
 
     private List<ExecutableElement> sourceOverloads(TypeElement owner, ExecutableElement selected) {
-        List<ExecutableElement> overloads = new ArrayList<>();
+        return members(owner, selected).stream().filter(method -> !isStub.test(method)).toList();
+    }
+
+    /** {@code owner} が宣言する、{@code selected} と同じ種類と名前のメンバーを返す。 */
+    private static List<ExecutableElement> members(TypeElement owner, ExecutableElement selected) {
+        List<ExecutableElement> members = new ArrayList<>();
         for (Element member : owner.getEnclosedElements()) {
             if (member instanceof ExecutableElement method && method.getKind() == selected.getKind()
-                    && method.getSimpleName().contentEquals(selected.getSimpleName())
-                    && !isStub.test(method)) {
-                overloads.add(method);
+                    && method.getSimpleName().contentEquals(selected.getSimpleName())) {
+                members.add(method);
             }
         }
-        return overloads;
+        return members;
     }
 
     private boolean mayAcceptArguments(TreePath call, ExecutableElement source) {
@@ -268,23 +290,22 @@ final class SourceOverloadAcceptance {
         return descriptor.getParameterTypes().stream().noneMatch(type -> mentions(type, inferred));
     }
 
+    /**
+     * 引数の数が合う候補が 1 つだけかを返す。override されたメソッドは、override する側と合わせて 1 つに数える。
+     * 仮引数の型が同じでも、override の関係にないメソッドは別の候補である。
+     */
     private boolean isOnlyCandidate(
             TreePath call, TypeElement declaringType, ExecutableElement selected, int argCount) {
-        Set<String> signatures = new HashSet<>();
-        for (TypeElement owner : candidateOwners(call, declaringType, selected)) {
-            for (Element member : owner.getEnclosedElements()) {
-                if (member instanceof ExecutableElement method && method.getKind() == selected.getKind()
-                        && method.getSimpleName().contentEquals(selected.getSimpleName())
-                        && (method.isVarArgs()
-                                ? argCount >= method.getParameters().size() - 1
-                                : argCount == method.getParameters().size())) {
-                    signatures.add(method.getParameters().stream()
-                            .map(parameter -> types.erasure(parameter.asType()).toString())
-                            .collect(Collectors.joining(",")));
-                }
-            }
-        }
-        return signatures.size() == 1;
+        List<ExecutableElement> applicable = candidateOwners(call, declaringType, selected).stream()
+                .flatMap(owner -> members(owner, selected).stream())
+                .filter(method -> method.isVarArgs()
+                        ? argCount >= method.getParameters().size() - 1
+                        : argCount == method.getParameters().size())
+                .toList();
+        return applicable.stream()
+                .filter(method -> applicable.stream().noneMatch(other -> other != method
+                        && elements.overrides(other, method, (TypeElement) other.getEnclosingElement())))
+                .count() == 1;
     }
 
     private static boolean mentions(TypeMirror type, Set<Element> variables) {
