@@ -476,13 +476,13 @@ class InitializerRunEdgeTest {
                   class I { int x = Util.helper(); I(int a) {} }
                   class J { int x = Util.helper(); J(int a) {} }
                   class I$X { int x = Util.helper(); I$X(int a) {} }
-                  class G { private O parent; int x = Util.helper(); G(O parent) { this.parent = parent; } }
+                  class G { private O parent; int x = Util.helper(); G() { this(null); } }
                   void run() {
                     new I(this, "s");
                     new I("s");
                     new J("s");
                     new I$X("s");
-                    new G();
+                    new G(this);
                   }
                 }
                 """;
@@ -493,15 +493,16 @@ class InitializerRunEdgeTest {
                         .replace("J(int a) {}", "J(int a) {} J(String s) {} J(O o, String s) { this(1); }")
                         .replace("I$X(int a) {}", "I$X(int a) {} I$X(String s) {}")
                         // constraint: 全引数の constructor を生成する形と同じ constructor を、ソースに書いて作る。
-                        .replace("G(O parent) { this.parent = parent; }",
-                                "G(O parent) { this.parent = parent; } G() { this((O) null); }")));
+                        .replace("G() { this(null); }",
+                                "G() { this(null); } G(O parent) { this.parent = parent; }")));
 
         assertEdges(ran,
                 "a.O#run() -> a.O$I#<init>(a.O,java.lang.String)",
                 "a.O#run() -> a.O$I#<init>(java.lang.String)",
                 "a.O#run() -> a.O$J#<init>(java.lang.String)",
                 "a.O#run() -> a.O$I$X#<init>(java.lang.String)",
-                "a.O#run() -> a.O$G#<init>()",
+                "a.O#run() -> a.O$G#<init>(a.O)",
+                "a.O$G#<init>() -> a.O$G#<init>(a.O)",
                 "a.O$I#<init>(int) -> a.Util#helper()",
                 "a.O$I#<init>(a.O,java.lang.String) -> a.Util#helper()",
                 "a.O$I#<init>(java.lang.String) -> a.Util#helper()",
