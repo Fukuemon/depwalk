@@ -82,7 +82,6 @@ public final class CallGraphBuilder {
     private final ReachableOwners reachableOwners;
     private final MethodSymbolFactory methodSymbols;
     private final BytecodeRescue bytecodeRescue;
-    private final ProjectBytecodeMemberIndex bytecodeIndex;
     private final UnresolvedCallClassifier unresolvedCallClassifier;
     private final EventEdgeEmitter eventEdges;
     private final DispatchCandidateEdgeEmitter dispatchCandidates;
@@ -136,7 +135,6 @@ public final class CallGraphBuilder {
         this.reachableOwners = new ReachableOwners(declIndex, reachableContextIds);
         this.methodSymbols =
                 new MethodSymbolFactory(accumulator, sourceLocations, sourceMethodIndex, reachableOwners);
-        this.bytecodeIndex = bytecodeIndex;
         this.bytecodeRescue =
                 new BytecodeRescue(sootUpIndex, declIndex, bytecodeIndex, reachableOwners);
         this.ledger = ledger;
@@ -1056,8 +1054,7 @@ public final class CallGraphBuilder {
             metadata.put("viaMethodReference", true);
         }
         SourceLocation callSite = sourceLocations.sourceLocationOf(callNode);
-        if (MethodIds.CONSTRUCTOR_TOKEN.equals(rescue.methodNameToken())
-                && bytecodeIndex.runsInstanceInitializers(rescue.declaringType(), rescue.parameterTypes())) {
+        if (MethodIds.CONSTRUCTOR_TOKEN.equals(rescue.methodNameToken())) {
             accumulator.addClassOnlyConstructor(methodId);
         }
         for (String callerId : edgeCallers(callNode, ctx)) {

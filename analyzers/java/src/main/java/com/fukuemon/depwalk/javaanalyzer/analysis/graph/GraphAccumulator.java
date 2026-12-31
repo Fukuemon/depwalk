@@ -55,7 +55,7 @@ public final class GraphAccumulator {
     private final Map<String, InitializerCalls> initializerCallsByClass = new HashMap<>();
     /** 走査中の初期化子が出した線の控え先。初期化子の外では null。 */
     private InitializerCalls collecting;
-    /** 初期化子を実行する、{@code .class} にだけある constructor。登録順が線の出力順になる。 */
+    /** 呼び出し先になった、{@code .class} にだけある constructor。登録順が線の出力順になる。 */
     private final Set<String> classOnlyConstructors = new LinkedHashSet<>();
 
     /**
@@ -137,7 +137,10 @@ public final class GraphAccumulator {
         collecting = previous;
     }
 
-    /** 初期化子を実行する、{@code .class} にだけある constructor を登録する。 */
+    /**
+     * 呼び出し先になった、{@code .class} にだけある constructor を登録する。{@code this(...)} で移る
+     * constructor も、移った先で初期化子を実行するので、区別せずに登録する。
+     */
     void addClassOnlyConstructor(String methodId) {
         classOnlyConstructors.add(methodId);
     }

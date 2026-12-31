@@ -224,8 +224,8 @@ class InitializerRunEdgeTest {
     }
 
     @Test
-    @DisplayName("this(...) で .class にだけある constructor を呼ぶ形は呼び出し先まで線がつながり、<init>() への線は足さない")
-    void thisInvocationAddsNoEdge() throws Exception {
+    @DisplayName("this(...) で .class にだけある constructor を呼ぶ形は、移り先の constructor からも初期化子の呼び出し先につながり、<init>() への線は足さない")
+    void linksThisInvocationWithoutDefaultConstructorEdge() throws Exception {
         Map<String, String> sources = Map.of(
                 "a/Util.java", UTIL,
                 "a/Use.java", "package a; public class Use { void run() { new Svc(1); } }",
@@ -321,8 +321,8 @@ class InitializerRunEdgeTest {
     }
 
     @Test
-    @DisplayName("this(...) で移る .class の constructor と、static の初期化子の呼び出し先には、線を足さない")
-    void addsNoLineFromDelegatingConstructorOrForStaticInitializer() throws Exception {
+    @DisplayName("this(...) で移る .class の constructor からも初期化子の呼び出し先につながり、static の初期化子の呼び出し先にはつながらない")
+    void linksDelegatingConstructorButNotStaticInitializer() throws Exception {
         String source = """
                 package a;
                 public class Svc {
@@ -342,11 +342,10 @@ class InitializerRunEdgeTest {
                         }
                         """,
                 "a/Svc.java", source);
-        // constraint: this(...) の引数の new と、constructor の本体の同じクラスの new は、移り先の判定に数えない。
         AnalysisTestSupport.Ran ran = analyze(sources, Map.of("a/Svc.java", source.replace("Svc(int a) {}", """
                 Svc(int a) {}
-                  Svc(String s) { this(new StringBuilder(s).length()); }
-                  Svc(long a) { super(); new Svc(0); }
+                  Svc(String s) { this(1); }
+                  Svc(long a) {}
                 """)));
 
         assertEdges(ran,
@@ -354,6 +353,7 @@ class InitializerRunEdgeTest {
                 "a.Use#running() -> a.Svc#<init>(long)",
                 "a.Svc#<clinit>() -> a.Util#statics()",
                 "a.Svc#<init>(int) -> a.Util#helper()",
+                "a.Svc#<init>(java.lang.String) -> a.Util#helper()",
                 "a.Svc#<init>(long) -> a.Util#helper()");
     }
 
@@ -468,26 +468,49 @@ class InitializerRunEdgeTest {
     }
 
     @Test
-    @DisplayName("配列、総称型、入れ子の型を引数に取る .class の constructor からも、初期化子の呼び出し先につながる")
-    void linksClassOnlyConstructorWithArrayGenericAndNestedParameters() throws Exception {
-        String source = "package a; public class Svc { private int x = Util.helper(); Svc() {} }";
+    @DisplayName("内部クラスの .class にだけある constructor は、引数の先頭が外側のクラスの型でも、単純名に $ があっても、初期化子の呼び出し先につながる")
+    void linksClassOnlyConstructorOfInnerClassWithAmbiguousParameters() throws Exception {
+        String source = """
+                package a;
+                public class O {
+                  class I { int x = Util.helper(); I(int a) {} }
+                  class J { int x = Util.helper(); J(int a) {} }
+                  class I$X { int x = Util.helper(); I$X(int a) {} }
+                  class G { private O parent; int x = Util.helper(); G(O parent) { this.parent = parent; } }
+                  void run() {
+                    new I(this, "s");
+                    new I("s");
+                    new J("s");
+                    new I$X("s");
+                    new G();
+                  }
+                }
+                """;
         AnalysisTestSupport.Ran ran = analyze(
-                Map.of("a/Util.java", UTIL, "a/Use.java", """
-                        package a;
-                        public class Use {
-                          void run() {
-                            new Svc(new String[0], new java.util.ArrayList<String>(), java.util.Map.entry("k", 1));
-                          }
-                        }
-                        """, "a/Svc.java", source),
-                Map.of("a/Svc.java", source.replace("Svc() {}",
-                        "Svc() {} Svc(String[] a, java.util.List<String> b, java.util.Map.Entry<String, Integer> c) {}")));
+                Map.of("a/Util.java", UTIL, "a/O.java", source),
+                Map.of("a/O.java", source
+                        .replace("I(int a) {}", "I(int a) {} I(String s) { this(1); } I(O o, String s) {}")
+                        .replace("J(int a) {}", "J(int a) {} J(String s) {} J(O o, String s) { this(1); }")
+                        .replace("I$X(int a) {}", "I$X(int a) {} I$X(String s) {}")
+                        // constraint: 全引数の constructor を生成する形と同じ constructor を、ソースに書いて作る。
+                        .replace("G(O parent) { this.parent = parent; }",
+                                "G(O parent) { this.parent = parent; } G() { this((O) null); }")));
 
-        String classOnly = "a.Svc#<init>(java.lang.String[],java.util.List,java.util.Map$Entry)";
         assertEdges(ran,
-                "a.Use#run() -> " + classOnly,
-                "a.Svc#<init>() -> a.Util#helper()",
-                classOnly + " -> a.Util#helper()");
+                "a.O#run() -> a.O$I#<init>(a.O,java.lang.String)",
+                "a.O#run() -> a.O$I#<init>(java.lang.String)",
+                "a.O#run() -> a.O$J#<init>(java.lang.String)",
+                "a.O#run() -> a.O$I$X#<init>(java.lang.String)",
+                "a.O#run() -> a.O$G#<init>()",
+                "a.O$I#<init>(int) -> a.Util#helper()",
+                "a.O$I#<init>(a.O,java.lang.String) -> a.Util#helper()",
+                "a.O$I#<init>(java.lang.String) -> a.Util#helper()",
+                "a.O$J#<init>(int) -> a.Util#helper()",
+                "a.O$J#<init>(java.lang.String) -> a.Util#helper()",
+                "a.O$I$X#<init>(int) -> a.Util#helper()",
+                "a.O$I$X#<init>(java.lang.String) -> a.Util#helper()",
+                "a.O$G#<init>(a.O) -> a.Util#helper()",
+                "a.O$G#<init>() -> a.Util#helper()");
     }
 
     @Test
