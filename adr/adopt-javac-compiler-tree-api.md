@@ -63,7 +63,46 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
       - そのクラスで使う継承した field は、後段を止めない。
       - 外側のクラスの field は、「内側のクラスかその supertype に `.class` が無いために、外側のクラスの無修飾の field が生成される field に隠され得る」という規則で止まる。
   - 同じ名前のメソッドがソースに無いときは、引数数が同じ生成メソッドが複数あってもすべてスタブ注入して javac に選ばせる。
-  - ソースに同じ名前で引数数が競合する宣言があり `.class` に別型の宣言があるときは、`.class` 側をスタブにしない。interface や annotation 型を含め、`analyze()` 後の erasure 型の比較で古い `.class` や単純名一致の別型置換を検出し、その呼び出しを不採用にして診断へ残す。
+  - ソースに同じ名前で引数数が競合する宣言があっても、`.class` にだけある別の型の constructor とメソッドはスタブにして javac に選ばせる。
+    - 引数の型がソースの宣言と同じものはスタブにしない。名前に `$` を含む型は入れ子の型と区別できないため、`$` で区切る名前と区切らない名前の両方で比べる。
+    - enum の constructor と、引数の数が record の component の数と同じ record の constructor は、スタブにしない。これらの呼び出しは診断に残る。
+  - javac がスタブを選んだ呼び出しと method reference で、宣言する型のソースに引数数が競合する overload があるときは、ソースの overload が引数を受け取れないと言い切れる場合だけ採用する。言い切れない場合は不採用にする。
+    - 受け取れる overload がソースにあると、`.class` が古いのか生成されたメンバーなのかを区別できない。どれも受け取れなければ、`.class` の宣言が無いとソースをコンパイルできない。
+      - `.class` の宣言が無いとコンパイルできないと言えるのは、判定に使う型がスタブの有無で変わらないときに限る。
+    - 型の代入可否は javac の `Types` で判定する。
+    - 受け取れるとみなす例は次のとおり。
+      - 解決できない型と継承元が欠けた型の引数
+      - switch 式
+      - 型引数を持つメソッドの呼び出しの結果
+      - interface か型変数の仮引数に渡す lambda と method reference
+    - 調べるソースの overload は次のとおり。
+      - constructor は宣言する型だけにする。
+      - メソッドは宣言する型、受け手の型、それらの supertype を調べる。修飾しない呼び出しは、囲むクラスとその supertype、名前が合う static import（`*` を含む）の型とその supertype も調べる。
+    - 宣言する型のソースに引数数が競合する overload が無いスタブは、引数の型を見ずに採用する。
+  - 同じ名前のスタブがソースの overload と引数の数で競合する method reference は、渡し先の型が参照から推論されずに決まらないときに不採用にする。javac がスタブを選んでも、ソースの宣言を選んでも当たる。
+    - メソッドでは宣言する型、受け手の型、それらの supertype のどれかで競合するものを対象にする。constructor では宣言する型で競合するものを対象にする。
+    - ソースの overload が 1 つだけの method reference は、javac が仮引数と戻り値の型を型の推論に使う。スタブが足されると使わなくなり、周りの型が変わる。
+    - 渡し先の型が決まると扱うのは次の場合に限る。括弧と条件式の側は、外側の式をたどる。
+      - 型を明示した変数の初期化、代入、cast、配列の初期化子、メソッドの `return`（lambda の中の `return` は除く）
+      - メソッドと constructor の引数で、次の両方を満たす場合。匿名クラスの constructor は除く。
+        - 同じ名前で引数の数が合う候補（スタブを含む）が 1 つだけである。
+          - override されたメソッドは、override する側と合わせて 1 つに数える。override の関係にないメソッドは、仮引数の型の erasure が同じでも別の候補に数える。
+        - 関数型の仮引数が受け取る引数の型に、推論する型変数（型引数を明示しないメソッドの型変数、diamond のクラスの型変数）が現れない。
+    - 残る形の例は次のとおり。
+      - 型を明示した変数への `Svc::new` の代入
+      - `Stream<String>` の `map(Svc::key)`
+      - 型引数を明示した呼び出し
+    - 不採用になる形の例は次のとおり。
+      - `Comparator.comparing(Svc::key)`
+      - `collect(Collectors.groupingBy(Svc::key))`
+      - lambda が返す method reference
+      - overload があるメソッドの引数
+      - switch 式の側
+  - スタブにできないメンバーは、`analyze()` 後の erasure 型の比較で対象型・名前・引数数を記録し、記録に当たる呼び出しを javac の索引で不採用にする。
+    - 対象は次のとおり。
+      - 型構文を書けないメンバー
+      - 単純名が同じ別の型の overload
+      - interface や annotation 型など、スタブを差し込まない型のメンバー
   - 元ソースの行・列とスタブ境界を保ち、外部 jar からはスタブを注入しない。
 - **不採用の単位**: 欠落か ERROR がある文は、文の全体で javac の結果を使わない。型の推論は 1 つの文の中で式から式へ伝わるためである。
   - 文の単位は、メソッドと初期化子の block の直下の文と、型の直下の field と enum の定数である。`if` や `while` の本体、block の lambda、匿名クラスの中身は、外側の文に含む。
@@ -112,7 +151,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 明示の constructor を持つクラスに `.class` が無い constructor の呼び出しは採用しない。`this(...)`、`super(...)`、匿名クラスの親の constructor、constructor の method reference を含む。
   - 匿名クラスと enum の定数の本体は、自分の `.class` の有無を確認しない。親の型を確認する。
   - field を使う式が当たったときは、呼び出しと同じく、文の全体を不採用にする。
-- **古い `.class` の記録を調べる範囲**: 受け手が型変数か交差型のときは、全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型の記録も調べる。static import した field を使う式は、import した型の書けない field も調べる。
+- **スタブにできないメンバーの記録を調べる範囲**: 受け手が型変数か交差型のときは、全ての上限の型を調べる。囲んでいるクラスのメンバーでない無修飾の static メソッドは、名前が合う static import（`*` を含む）の型の記録も調べる。static import した field を使う式は、import した型の書けない field も調べる。
 - **宣言位置による結び付けと帰属規則**: 呼び出し先が実ソースにあるときは宣言位置で `SourceMethodIndex` と結び付け、`methodId` は `BinaryNames` の規則を維持する。
   - enum の定数の本体から、本体に宣言が無い member を呼ぶときの帰属型は enum にする。
   - 内側のクラスや匿名クラスから、外側のクラスが scope の外の型から継承した method を呼ぶときの帰属型は、javac に合わせて外側のクラスにする。
@@ -181,6 +220,15 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
     - JavaParser が解決できる書き方（`z.f("x")`、条件式の中でない lambda の `z.f(o.s())` など）では、JavaParser の解決が交差型の上限のクラスにあるソースのメソッドへの線を出す。条件式の外に書いた method reference（`return z::f;`、`Function<String, Object> h = z::f;`、`q.map(z::f)`）も、同じくソースのメソッドへの線を出す。
     - `.class` にだけある同じ名前の overload が annotation で生成されるメンバーのときは、ソースのメソッドへの線は誤りになる。消した後の古い `.class` のときは正しい線になり、解析からは区別できない。
     - JavaParser が解決できない書き方では、診断に残る。条件式の中に書いた lambda と method reference（`g != null ? g : o -> z.f(o.s())`、`g != null ? g : z::f`）が当たる。
+  - 引数の型を決める側の `.class` も古いと、ソースの overload が受け取れない型に見え、`.class` にだけある overload への誤った線が出る。
+    - 例は、Lombok の `@Getter` を付けた field の型を `String` から `int` に変えてコンパイルし直していない状態で `new Svc(bean.getX())` を解析する形。
+    - ソースが `Svc(int)` で古い `.class` に `Svc(String)` が残っていると、`Svc(String)` への線が出る。コンパイルし直せば出ない。
+  - ソースの overload も引数を受け取れる呼び出しは、javac の索引では不採用にし、JavaParser の解決とバイトコード救済に進む。
+    - JavaParser がソースの overload への線を出すと、`.class` の overload が生成されたメンバーのときは誤った線になる。`.class` が古いときは正しい線になり、解析からは区別できない。
+    - 例は、ソースに `Svc(Object)`、`.class` にだけ `Svc(String)` があるときの `new Svc("s")` で、`Svc(Object)` への線になる。
+    - 同じ呼び出しを条件式の中の lambda に書くなど、JavaParser が解決できない書き方では診断に残る。
+  - javac の索引が不採用にした呼び出しは JavaParser の解決に進む。JavaParser は、ソースの宣言が引数を受け取れない場合でも、ソースの側への線を出すことがある。
+    - 例は、ソースが `static int key(int s)`、`.class` にだけ `static int key(String s)` があり、`Box<T>` の constructor が `Consumer<T>` を受ける形。`Box<String> b = new Box<>(Svc::key);` は、`key(int)` への線になる。
   - 継承元が欠けたクラスで、欠けた継承元に自身が宣言した入れ子の型と同じ名前の field があると、誤った線が出る。Java は式の先頭の名前を型より先に変数として解決するため。
     - 例は、`T` が自身の `static class H` を持ち、欠けた継承元に field `H` があるときの `H.u(...)` で、自身の `H` の `u` への線が出る。
   - `import static` した field は、生成される field に隠され得るかの規則でも、ローカルクラスの `.class` にだけある field の対象でも対象外で、誤った線が残る。
