@@ -21,32 +21,27 @@ verified_commit: 8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333
 
 このグラフがあると、あるメソッドを変えたときに誰が影響を受けるかに、edge を逆向きにたどるだけで機械的に答えられる。  
 depwalk は Analyzer に解析させてこのグラフを作り、Graph Engine はその保持と読み取りを担う。  
-探索は [Traversal の Design Doc](../traversal/DesignDoc.md) が持ち、全体の構成は [Design Doc](../../../design/DesignDoc.md#components) にある。
+探索は [Traversal の Design Doc](../traversal/DesignDoc.md) に、全体の構成は [Design Doc](../../../design/DesignDoc.md#components) にある。
 
-この文書は、次の 3 つを定める。
-
-- in-memory の呼び出しグラフの node と edge が持つ属性（`Node.Symbol`、`Edge.CallSite`）
-- Analyzer Protocol の wire の record（`methodSymbol`、`callEdge`）から graph の値型への変換
-- staging Graph を公開する条件
-
-変換と公開は `core/internal/protocol` と `core/internal/analyze` が実装するので、この文書の `governs` はその 2 つの package も含む。
+wire の record から graph の値型への変換と、staging Graph の公開は、`core/internal/protocol` と `core/internal/analyze` が実装する。  
+そのため、この文書の `governs` はその 2 つの package も含む。
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - graph の node と edge が持つ表示のための属性（`Node.Symbol`、`Edge.CallSite`）
 - Protocol の wire の record から graph の値型への変換の規則。変換する場所、回数、wire だけの field を除くこと
 - staging Graph への登録と、公開と破棄の条件
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - `MethodSymbol`、`CallEdge`、`SourceLocation` の wire の schema
   - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md) と Analyzer の process SPI の ADR が持つ。
 - 探索の意味
-  - [Traversal の Design Doc](../traversal/DesignDoc.md) が持つ。
+  - [Traversal の Design Doc](../traversal/DesignDoc.md) にある。
 - 出力の形式ごとの表示の規則
-  - 表示の規則と View への変換は [Output の Design Doc](../output/DesignDoc.md) が持つ。
+  - 表示の規則と View への変換は [Output の Design Doc](../output/DesignDoc.md) にある。
 
 ## Design
 
@@ -91,7 +86,7 @@ graph は、node と edge の ID に加えて、表示に要る属性を graph �
 
 Analyze Use Case は、ACL が graph の値型へ変換した正しい `methodSymbol` と `callEdge` を、受け取った順に、request ごとの非公開の staging Graph へ登録する。  
 wire の DTO の全件と、Analyzer の側の graph の全体は、別に buffer しない。  
-staging Graph と diagnostic を公開するのは、次の 3 つがすべて揃ったときだけである。
+staging Graph と diagnostic を公開するのは、次の条件がすべて揃ったときだけである。
 
 - Analyzer が終了コード `0` で終わった。
 - 致命的な record がない。
@@ -125,9 +120,7 @@ flowchart TD
 
 構築は、wire の record の受け取り、値型への変換、非公開の staging Graph への登録を、1 回の走査で行う。  
 公開するのは、プロセスの成功と参照の完全性を確認した後だけである。  
-Protocol の詳しい検証は Analyzer Protocol の Design Doc が持つ。
-
-次の図は、wire の record を受け取ってから Graph を公開するか捨てるかまでの流れを示す。
+Protocol の詳しい検証は Analyzer Protocol の Design Doc にある。
 
 ```mermaid
 flowchart TD

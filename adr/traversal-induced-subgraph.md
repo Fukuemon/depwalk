@@ -3,7 +3,7 @@
 ## Context
 
 - Traversal Engine は、起点のメソッドから caller か callee の方向に呼び出しグラフをたどり、到達 node 集合、到達 edge 集合、`cycle` 注釈、`depthLimit` cutoff を返す。
-  - 探索の設計は [Traversal の Design Doc](../core/internal/traversal/DesignDoc.md) が持つ。
+  - 探索の設計は [Traversal の Design Doc](../core/internal/traversal/DesignDoc.md) にある。
 - 呼び出しグラフでは、共有のメソッドが複数の箇所から呼ばれる合流の構造がふつうにある。
 - 呼び出しは循環しうるので、無限にたどらないための打ち切りが要る。
 - request は探索順序（BFS か DFS）を受け取る。

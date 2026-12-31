@@ -74,7 +74,7 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 - provider は、対応する範囲の最も古い Gradle の API を baseline にして build する。
 - wrapper がない build は、同梱の Tooling API のバージョンで評価する。
   - 意図しないバージョンの Gradle で build を評価したくないときは、wrapper を使うか、`sourceRoots` を明示するよう勧める。
-- 現在のバージョンと範囲と anchor は、ADR ではなく discovery の Design Doc が持つ。
+- 現在のバージョンと範囲と anchor は、ADR ではなく discovery の Design Doc に書く。
 
 ### 6. `sourceRoots` を明示した request は、Gradle を完全に通らない
 

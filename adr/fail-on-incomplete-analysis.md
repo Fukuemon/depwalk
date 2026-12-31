@@ -13,7 +13,7 @@ depwalk は Java / Spring Boot プロジェクトの変更影響調査に使う 
 - SpEL / 文字列参照: 実行時に評価される値から、対象のクラスやメソッドが選ばれる。
 
 実行時にだけ確定する呼び出しの完全追跡は、depwalk の範囲に含めない。  
-範囲は [PRD の Non-Goals](../PRD.md#non-goals) が持つ。
+範囲は [PRD の Non-Goals](../PRD.md#non-goals) にある。
 
 ## Decision
 
@@ -27,7 +27,7 @@ depwalk は Java / Spring Boot プロジェクトの変更影響調査に使う 
 ### 未解決理由の観測粒度
 
 未解決理由は要因のクラスへ機械的に分類できる粒度まで具体化する。  
-具体化した診断の項目、出力先、sanitize の制約は、Java Analyzer の Protocol への写像の Design Doc が持つ。  
+具体化した診断の項目、出力先、sanitize の制約は、Java Analyzer の Protocol への写像の Design Doc にある。  
 Java Analyzer の Protocol への写像: [DesignDoc.md](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/protocol/DesignDoc.md)
 
 ### 成功 Graph の完全性境界
@@ -42,7 +42,7 @@ Java Analyzer の Protocol への写像: [DesignDoc.md](../analyzers/java/src/ma
 根拠のない型推測や実行時の観測は一切追加しない。  
 この緩和は、「候補と未解決理由を観測可能にする」方針を fatal ではなく advisory として運用する選択肢である。  
 未解決を隠して精度を偽装するものではない。  
-緩和時の診断出力と不変条件は、Java Analyzer の解析エンジンの Design Doc が持つ。  
+緩和時の診断出力と不変条件は、Java Analyzer の解析エンジンの Design Doc にある。  
 Java Analyzer の解析エンジン: [DesignDoc.md](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md)
 
 完全性境界とその緩和は、どちらも Runtime Trace を範囲へ追加するものではない。

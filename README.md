@@ -1,6 +1,6 @@
 # depwalk
 
-depwalk は、メソッドの呼び出し元（caller）と呼び出し先（callee）を静的解析で求める CLI である。メソッドを直す前の影響範囲の調査に使い、手元でも CI でも同じように実行できる。
+depwalk は、メソッドの呼び出し元（caller）と呼び出し先（callee）を静的解析で求める CLI である。メソッドを直す前の影響範囲の調査に使い、ローカル環境でも CI でも同じように実行できる。
 
 - 対象は Java と Spring Boot である。interface を経由する呼び出しは、Spring の DI を解いて実装のメソッドまで辿る。
 - 結果は Console か JSON で出力する。

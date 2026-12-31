@@ -75,7 +75,7 @@ JUnit のテストには、日本語の `@DisplayName` を付ける。
 - 外部の制約を書くコメントにも、issue や仕様のリンクを添えない。外部のライブラリの公式の文書の URL も添えない。
   - 今のコードのコメントは URL を持たず、制約の内容をコメントの中に書いている。この書き方に揃える。
 
-この節の規約は、スキル write-comments より優先する。スキルとの違いは次の 3 つ。
+この節の規約は、スキル write-comments より優先する。スキルとの違いは次のとおり。
 
 - write-comments は残してよい実装のコメントを 3 種類に限る。このリポジトリでは、採らなかった方法とその理由、冗長に見える処理が要る理由、破ると動かなくなる不変条件も書いてよい。
 - write-comments は文書コメントの有無を lint で確認するとする。このリポジトリでは、Go は revive の exported で確認するが、Java には Checkstyle を入れていない。
@@ -96,7 +96,7 @@ JUnit のテストには、日本語の `@DisplayName` を付ける。
 - 目次の各行の説明は、その文書の frontmatter の `description` と同じ文にする。frontmatter を持たない ADR は、題を説明にする。
 - 文書を足すか、`description` を変えたときは、同じ変更で目次を直す。
 
-ADR は今有効な決定だけを持ち、決定が変わったら、スキル write-design-docs の手順で本文を書き換えるか、古い ADR を消す。  
+ADR には今有効な決定だけを書き、決定が変わったら、スキル write-design-docs の手順で本文を書き換えるか、古い ADR を消す。  
 対応するバージョンの範囲のように、決定の後に変わる値は、context か Design Doc に書き、ADR からはリンクする。
 
 `context/` の文書、`design/` の文書、コードの隣に置いた Design Doc の frontmatter は、次の規則で書く。

@@ -20,7 +20,7 @@ CLI は、traversal、output、解析のパイプラインを、`analyze` コマ
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - コマンドの構造と flag の体系
 - method selector の書式
@@ -29,14 +29,14 @@ CLI は、traversal、output、解析のパイプラインを、`analyze` コマ
 - 終了コードの体系と出力先の規約
 - E2E の CLI 層で確認する観点
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - `sourceRoots`、`include`、`exclude` の意味
-  - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md#analysisrequest) が持つ。
+  - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md#analysisrequest) にある。
 - 探索の意味
-  - [Traversal の Design Doc](../traversal/DesignDoc.md) が持つ。
+  - [Traversal の Design Doc](../traversal/DesignDoc.md) にある。
 - 出力の形式ごとの表示の規則
-  - [Output の Design Doc](../output/DesignDoc.md) が持つ。
+  - [Output の Design Doc](../output/DesignDoc.md) にある。
 
 ## Design
 

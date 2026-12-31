@@ -35,7 +35,7 @@ Analyzer の起動コマンドを、Core が意味を解釈しない**言語非�
 - 起動コマンドの解決は use case ではなくコンポジションルートの責務とする。
 
 metadata の合成規則は、この ADR では定めない。  
-起動契約と metadata 契約の具体名は、Java Analyzer の Design Doc が持つ。  
+起動契約と metadata 契約の具体名は、Java Analyzer の Design Doc にある。  
 Java Analyzer: [analyzers/java/DesignDoc.md](../analyzers/java/DesignDoc.md)
 
 ## Considered Options

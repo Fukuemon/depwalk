@@ -23,25 +23,25 @@ Output Engine は、探索の結果の呼び出しグラフを、人が読む用
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - Output の package の公開の entry point と、Formatter と View の構造
 - Console の tree の表現（tree を組む規則、標識、行の書式）
 - JSON の出力の schema、バージョンの管理、後方互換の方針、要素の順序の決定性
 - 該当なし、到達なし、未対応の format のエラーの境界
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - グラフのビューワ
   - 作らない理由は [PRD の Non-Goals](../../../PRD.md#non-goals) にある。
 - グラフを図として描く形式（DOT、Mermaid など）
   - 今は持たない。未決の点は [PRD の Open Questions](../../../PRD.md#open-questions) にある。
 - 探索の意味
-  - [Traversal の Design Doc](../traversal/DesignDoc.md) が持つ。
+  - [Traversal の Design Doc](../traversal/DesignDoc.md) にある。
 - graph が持つ属性の定義
-  - node と edge の属性と変換は [Graph の Design Doc](../graph/DesignDoc.md#データ構造) が持つ。
+  - node と edge の属性と変換は [Graph の Design Doc](../graph/DesignDoc.md#データ構造) にある。
 - CLI の引数の名前、終了コード、エラーの表示先。Output は `error` を返すところまでを担う。
-  - flag と終了コードの判別は [CLI の Design Doc の責務の配置](../cli/DesignDoc.md#責務の配置) が持つ。
+  - flag と終了コードの判別は [CLI の Design Doc の責務の配置](../cli/DesignDoc.md#責務の配置) にある。
 
 ## Design
 
@@ -88,7 +88,7 @@ formatter と `View` の規則は次のとおり。
   - `Omissions` は `path`、`startLine`、`kind`（同じときは `startColumn`、`relatedMethodId`、`message`、`endLine`、`endColumn`）の順に固定する。
   - 位置を持たない `Omission` は先頭に並べる。
 - symbol（`QualifiedName`、`Signature`、`Source`、`CallSite`）は、Graph の読み取りの API から解決する。
-  - 属性の定義は Graph の Design Doc が持つ。`NodeView` は、symbol の欠落（ID だけ。`startNotFound` のときの起点など）を許す。
+  - 属性の定義は Graph の Design Doc にある。`NodeView` は、symbol の欠落（ID だけ。`startNotFound` のときの起点など）を許す。
 - `View` は、`Request` の `direction` と `start` を持って Formatter へ運ぶ。
   - `traversal.Result` がこの 2 つを持たないため、`Input` に `traversal.Request` を含める。JSON の `direction` と `start` の field と、Console の子の方向の判定と文言の分岐が必要とする。
 - `NodeView.MinDepth` と `CutoffView.TargetMinDepth` は、`traversal.Result` が公開する `minDepth` を `View` の構築のときに引き継ぐ。

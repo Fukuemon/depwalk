@@ -14,7 +14,7 @@ language の値の追加の ADR は、2 つ目以降の言語の Analyzer を足
 heap を使い切った JVM は、`error` の record を書き出す前に終了することがある。  
 このとき Core が受け取るのは、0 でない終了コードと、`OutOfMemoryError` を含む stderr だけである。
 
-Core の ACL（`core/internal/protocol`）は今、次の 3 つがそろったときに heap の不足と判定する。
+Core の ACL（`core/internal/protocol`）は今、次の条件がそろったときに heap の不足と判定する。
 
 - Analyzer の終了コードが 0 でない。
 - 正しい `error` の record がない。
@@ -25,13 +25,13 @@ Core の ACL（`core/internal/protocol`）は今、次の 3 つがそろった�
 
 ## Decision
 
-Core は、上の 3 つの条件がそろったときに限り、Analyzer の stderr から `java.lang.OutOfMemoryError` を探し、heap の不足を案内する。  
+Core は、上の条件がそろったときに限り、Analyzer の stderr から `java.lang.OutOfMemoryError` を探し、heap の不足を案内する。  
 stderr の確認は、終了した後のエラーの表示だけに使い、解析の結果の解釈と graph の構築には使わない。  
 終了コードは、ほかの Analyzer の異常終了と同じく 1 にする。
 
 stderr の確認は Analyzer の process SPI の ADR と起動コマンドの解決の ADR が決めた「Core は言語のランタイムを知らない」という原則の例外である。
 
-例外にする理由は次の 2 つ。
+例外にする理由は次のとおり。
 
 - heap の不足は、Java Analyzer を大きな workspace に使うときに最も多い失敗で、利用者が自分で直せる。
 - heap を使い切った JVM は自分で `error` の record を出せないことがあるので、Analyzer の側だけでは案内を出せない。

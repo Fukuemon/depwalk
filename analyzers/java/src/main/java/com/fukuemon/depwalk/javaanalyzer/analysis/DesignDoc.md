@@ -29,7 +29,7 @@ Java Analyzer の全体は [Java Analyzer の Design Doc](../../../../../../../.
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - `user.save()` の `user` が何型かを決める方法（型の解決）
 - ソースに現れない Lombok の生成メソッドを解く方法（bytecode member の合成と注入）
@@ -38,18 +38,18 @@ Java Analyzer の全体は [Java Analyzer の Design Doc](../../../../../../../.
   - 救済するか、未解決として結果を失敗にするか。
 - framework が実行時に起動する暗黙の呼び出しの解決
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - source root と classpath の決め方。
-  - [discovery の文書](../discovery/DesignDoc.md) が持つ。
+  - [discovery の文書](../discovery/DesignDoc.md) にある。
 - 解決の結果を Protocol の record へ写す規則（methodId、帰属型、metadata、code）。
-  - [Protocol への写像の文書](../protocol/DesignDoc.md) が持つ。
+  - [Protocol への写像の文書](../protocol/DesignDoc.md) にある。
 
 ## Design
 
 ### 型の解決
 
-JavaParser（AST の解析）と SymbolSolver（型の解決）を使い、次の 4 種類の `TypeSolver` をこの順に登録する。
+JavaParser（AST の解析）と SymbolSolver（型の解決）を使い、次の `TypeSolver` をこの順に登録する。
 
 - `ReflectionTypeSolver`（JDK の標準の型）
   - JDK の型は、Analyzer が動く JVM の型を使う。
@@ -78,18 +78,18 @@ pre-flight のチェック（classpath の key の有無、指定した jar か 
 明示された classpath の entry の欠落と読み取り不能は `JAVA_MISSING_JAR` の fatal にし、`error` record と非ゼロの exit ですぐに止める。  
 明示された入力の欠落を部分的な解析へ落とすと、出力済みの `methodSymbol` と `callEdge` が「一見成功した出力」として観測されうるためである。
 
-`JAVA_SOOTUP_UNAVAILABLE` で続けられる fallback は、pre-flight を通った入力について、次の 4 つに限る。
+`JAVA_SOOTUP_UNAVAILABLE` で続けられる fallback は、pre-flight を通った入力について、次の場合に限る。
 
 - SootUp が class file を解釈できないか、索引にできない。
 - 自動 discovery の model から来た classes output がまだ作られていない。
 - 明示の方式で、自分の project の classes output そのものが classpath に指定されていない。
 - model から来た compile classpath のうち、workspace の中の project の依存の build output が、build されておらず存在しない。
 
-この 4 つでは、対象と原因を diagnostic に出力し、JavaParser の結果だけでソースだけの解析を続ける。  
+これらの場合は、対象と原因を diagnostic に出力し、JavaParser の結果だけでソースだけの解析を続ける。  
 workspace の中の build されていない entry を除いても、依存の project の source root が solver へ入るため、型の解決は依存の context のソースが補う。  
 model の取得は task を実行しないため、fresh checkout ではこの欠落がふつうの状態である。
 
-次の 2 つの欠落と読み取り不能は `JAVA_MISSING_JAR` の fatal にし、fallback しない。
+次の entry の欠落と読み取り不能は `JAVA_MISSING_JAR` の fatal にし、fallback しない。
 
 - 利用者が classpath の entry として明示した classes directory と jar
 - model が解決済みの compile classpath として返した、workspace の外の external の artifact
@@ -482,7 +482,7 @@ call site が駆動する救済（生成 member の索引）だけでは、式�
 ### AST への member の注入
 
 solver を経由する合成は、TypeSolver を通らない解決の流れには働かない。  
-働かないのは次の 2 つ。
+働かないのは次のとおり。
 
 - 同じ compilation unit の中の参照。
   - 自分の class の getter を `this` か暗黙の scope で呼ぶ形、同じ file の local 変数の receiver、switch の selector が当たる。
@@ -565,7 +565,7 @@ pre-flight の AST は file ごとに捨て、成功した後のふつうの解�
 
 solver の前に、resolution と独立した visitor で、call を inventory にする。  
 対象は、各 call expression、method reference、constructor invocation、initializer call である。  
-`CallSiteId` は、次の 2 つを canonical な順で連結した内部の identity で、Protocol へは出力しない。
+`CallSiteId` は、次の値を canonical な順で連結した内部の identity で、Protocol へは出力しない。
 
 - lexical site key: workspace からの相対 path、開始と終了の line、column、AST の call kind からなる。
 - semantic caller method ID
@@ -580,7 +580,7 @@ solver の前に、resolution と独立した visitor で、call を inventory �
 allowlist の外の resolver の failure は、`JAVA_INTERNAL_ERROR` の request fatal にする。  
 1 つの call の symbol、edge、ledger の更新は原子的に行い、中途半端な record を出さない。
 
-call site に属さない次の 2 つの失敗も、outcome ledger とは別の内部の ledger に、call site の外の欠けとして記録する。
+call site に属さない次の失敗も、outcome ledger とは別の内部の ledger に、call site の外の欠けとして記録する。
 
 - メソッドか constructor の宣言の resolve の失敗。その宣言の node を出さず、reason を `unresolved-declaration` にする。
   - 同じ宣言を複数の箇所から記録しても、1 件にまとめる。
@@ -602,7 +602,7 @@ index は、generator に固有の annotation の名前に依存せず、compile
 - bytecode にだけある member は `sourceLocation` を省略する。
   - 代わりに `methodSymbol.metadata` へ、`declarationOrigin: "project-bytecode"`、`sourceAnchor: "owner-type"`、`ownerSourceLocation` を持つ。
   - 対応する edge は `calleeOrigin: "project-bytecode-member"` を持ち、Graph は nested な metadata を deep copy する。
-- 索引の対象の外は 2 つある。
+- 索引の対象の外は次のとおり。
   - owner の source type が scope の中にない生成 type の全体と、source の call site から直接参照されない JVM の内部の member である。
 
 すべての救済の後にも、primary diagnostic outcome か call site の外の欠けが残ることがある。  
@@ -793,7 +793,7 @@ method reference は参照先のメソッドへ、lambda は定義した側の�
 lambda の本体は独立した node にしない。  
 囲みメソッドへの edge は、「invoker はそのメソッドの中で定義されたコードを実行する」の意味である。
 
-静的に追う範囲は、次の 2 つに限る。
+静的に追う範囲は、次のものに限る。
 
 - 使う位置から見える local 変数を経由するもの。
   - 宣言は、使う位置から外へスコープを辿り、囲む member の境界までで最初に見えるものを採る。兄弟の block の宣言と、使う位置より後ろの宣言は採らない。
