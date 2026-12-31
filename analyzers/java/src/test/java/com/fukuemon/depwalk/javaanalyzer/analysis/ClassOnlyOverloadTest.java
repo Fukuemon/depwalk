@@ -32,19 +32,23 @@ class ClassOnlyOverloadTest {
     @MethodSource("callsSourceCannotAccept")
     @DisplayName("ソースの overload が引数を受け取れない呼び出しは、通常の設定で .class の側へ線がつながる")
     void linksClassOnlyOverload(String name, Map<String, String> sources, Map<String, String> generated,
-            String expectedEdge) throws Exception {
+            List<String> expectedSvcEdges) throws Exception {
         AnalysisTestSupport.Ran ran = analyze(sources, generated, true);
 
         assertAll(
                 () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
-                () -> assertTrue(edges(ran).contains(expectedEdge), () -> edges(ran).toString()),
+                () -> assertEquals(expectedSvcEdges, svcEdges(ran), () -> edges(ran).toString()),
                 () -> assertEquals(List.of(), ran.byType("diagnostic"), () -> ran.records().toString()));
     }
 
     static Stream<Arguments> callsSourceCannotAccept() {
         String toString = "a.Use#run() -> a.Svc#<init>(java.lang.String)";
         String method = "a.Use#run() -> a.Svc#m(java.lang.String)";
+        List<String> methodEdges = List.of("a.Use#run() -> a.Svc#<init>()", method);
         String intM = "Svc m(int a) { return this; }";
+        String intKey = "static int key(int a) { return 0; }";
+        String stringKey = "static int key(String s) { return 0; }";
+        String keyEdge = "a.Use#run() -> a.Svc#key(java.lang.String)";
         String stringM = "Svc m(String s) { return this; }";
         return Stream.of(
                 ctor("クラスの外の new", "Svc(int a) {}", "Svc(String s) {}", "new Svc(\"s\");", toString),
@@ -59,33 +63,50 @@ class ClassOnlyOverloadTest {
                 ctor("総称型のクラス", "Svc(int a) {}", "Svc(java.util.List<String> l) {}",
                         "java.util.List<String> l = null; new Svc(l);",
                         "a.Use#run() -> a.Svc#<init>(java.util.List)"),
-                ctor("メソッド", intM, stringM, "new Svc().m(\"s\");", method),
+                Arguments.of("メソッド",
+                        Map.of("Svc", type("Svc", intM), "Use", use("new Svc().m(\"s\");")),
+                        Map.of("Svc", type("Svc", intM, stringM)), methodEdges),
                 Arguments.of("継承した型を受け手にする",
                         Map.of("Svc", type("Svc", intM), "Sub", "package a; public class Sub extends Svc {}",
                                 "Use", use("new Sub().m(\"s\");")),
-                        Map.of("Svc", type("Svc", intM, stringM)), method),
+                        Map.of("Svc", type("Svc", intM, stringM)), List.of(method)),
                 Arguments.of("super(...)",
                         Map.of("Svc", type("Svc", "Svc(int a) {}"),
                                 "Use", "package a; public class Use extends Svc { Use() { super(\"s\"); } }"),
                         Map.of("Svc", type("Svc", "Svc(int a) {}", "Svc(String s) {}")),
-                        "a.Use#<init>() -> a.Svc#<init>(java.lang.String)"),
+                        List.of("a.Use#<init>() -> a.Svc#<init>(java.lang.String)")),
                 Arguments.of("static でない内部クラス",
                         Map.of("Use", type("Use", "class Svc { Svc(int a) {} }", "void run() { new Svc(\"s\"); }")),
                         Map.of("Use", type("Use", "class Svc { Svc(int a) {} Svc(String s) {} }",
                                 "void run() { new Svc(\"s\"); }")),
-                        "a.Use#run() -> a.Use$Svc#<init>(java.lang.String)"));
+                        List.of("a.Use#run() -> a.Use$Svc#<init>(java.lang.String)")),
+                call("Stream の map に渡す method reference", intKey, stringKey,
+                        "java.util.stream.Stream.of(\"s\").map(Svc::key);", keyEdge),
+                call("型引数を明示した呼び出しに渡す method reference", intKey, stringKey,
+                        "Use.<String>take(Svc::key);", keyEdge,
+                        "static <T> void take(java.util.function.Consumer<T> c) {}"),
+                call("return する method reference", intKey, stringKey, "", "a.Use#get() -> a.Svc#key(java.lang.String)",
+                        "java.util.function.Consumer<String> get() { return Svc::key; }"),
+                call("代入する method reference", intKey, stringKey, "sink = Svc::key;", keyEdge,
+                        "java.util.function.Consumer<String> sink;"),
+                call("cast する method reference", intKey, stringKey,
+                        "Object o = (java.util.function.Consumer<String>) (Svc::key);", keyEdge),
+                call("constructor に渡す method reference", intKey, stringKey, "new Use(Svc::key);", keyEdge,
+                        "Use() {}", "Use(java.util.function.Consumer<String> c) {}"),
+                call("可変長引数の仮引数に渡す method reference", intKey, stringKey, "take(Svc::key);", keyEdge,
+                        "@SafeVarargs static void take(java.util.function.Consumer<String>... c) {}"));
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("callsSourceMayAccept")
     @DisplayName("ソースの overload も引数を受け取れる呼び出しは、ソースの側への線のままになる")
     void keepsSourceOverload(String name, Map<String, String> sources, Map<String, String> generated,
-            String expectedEdge) throws Exception {
+            List<String> expectedEdges) throws Exception {
         AnalysisTestSupport.Ran ran = analyze(sources, generated, true);
 
         assertAll(
                 () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
-                () -> assertEquals(List.of(expectedEdge), edges(ran), () -> ran.records().toString()));
+                () -> assertEquals(expectedEdges, edges(ran), () -> ran.records().toString()));
     }
 
     static Stream<Arguments> callsSourceMayAccept() {
@@ -100,7 +121,148 @@ class ClassOnlyOverloadTest {
                                 "Use", "package a; import static a.Svc.*; import static a.Other.*;"
                                         + " public class Use { void run() { m(\"s\"); } }"),
                         Map.of("Svc", type("Svc", "static void m(int a) {}", "static void m(String a) {}")),
-                        "a.Use#run() -> a.Other#m(java.lang.Object)"));
+                        List.of("a.Use#run() -> a.Other#m(java.lang.Object)")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("callsResolvedToSource")
+    @DisplayName("ソースの overload が受け取れるかもしれない呼び出しは、探す型と式の形によらずソースの側への線になる")
+    void keepsSourceEdges(String name, Map<String, String> sources, Map<String, String> generated,
+            List<String> expectedEdges) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(sources, generated, true);
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertEquals(expectedEdges, edges(ran), () -> ran.records().toString()));
+    }
+
+    static Stream<Arguments> callsResolvedToSource() {
+        String intM = "void m(int a) {}";
+        String stringM = "void m(String a) {}";
+        String iface = "package a; public interface I { default void m(Object a) {} }";
+        String sub = "package a; public class Sub extends Svc implements I {}";
+        String stringKey = "static int key(String s) { return 0; }";
+        String objectKey = "static int key(Object s) { return 0; }";
+        String consumer = "static <T> void take(java.util.function.Consumer<T> c) {}";
+        String take = "a.Use#run() -> a.Use#take(java.util.function.Consumer)";
+        String keyEdge = "a.Use#run() -> a.Svc#key(java.lang.String)";
+        return Stream.of(
+                Arguments.of("受け手の型の overload",
+                        Map.of("Svc", type("Svc", intM), "I", iface, "Sub", sub, "Use", use("new Sub().m(\"s\");")),
+                        Map.of("Svc", type("Svc", intM, stringM)),
+                        List.of("a.Use#run() -> a.I#m(java.lang.Object)", "a.Use#run() -> a.Sub#<init>()")),
+                Arguments.of("supertype の overload",
+                        Map.of("Svc", "package a; public class Svc extends P { void m(int a) {} }",
+                                "P", type("P", "void m(Object a) {}"), "Use", use("new Svc().m(\"s\");")),
+                        Map.of("Svc", "package a; public class Svc extends P { void m(int a) {} void m(String a) {} }"),
+                        List.of("a.Use#run() -> a.P#m(java.lang.Object)", "a.Use#run() -> a.Svc#<init>()")),
+                Arguments.of("囲むクラスの overload",
+                        Map.of("Svc", type("Svc", intM), "Use", type("Use",
+                                "void run() { class L extends Svc { void m(Object a) {} void r() { m(\"s\"); } } }")),
+                        Map.of("Svc", type("Svc", intM, stringM)),
+                        List.of("a.Use$1L#r() -> a.Use$1L#m(java.lang.Object)")),
+                Arguments.of("lambda と method reference の引数",
+                        Map.of("Svc", type("Svc", "static void m(java.util.function.Consumer<String> a) {}"),
+                                "C2", "package a; public interface C2 extends java.util.function.Consumer<String> {}",
+                                "Use", type("Use", "static void id(Object o) {}", "void run() { Svc.m(Use::id); }")),
+                        Map.of("Svc", type("Svc", "static void m(java.util.function.Consumer<String> a) {}",
+                                "static void m(C2 a) {}")),
+                        List.of("a.Use#run() -> a.Svc#m(java.util.function.Consumer)",
+                                "a.Use#run() -> a.Use#id(java.lang.Object)")),
+                generic("総称型の仮引数に渡す method reference", stringKey, objectKey, "take(Svc::key);",
+                        List.of(keyEdge, take), consumer),
+                generic("総称型の仮引数に渡す constructor reference", "Svc(String s) {}", "Svc(Object o) {}",
+                        "take(Svc::new);",
+                        List.of("a.Use#run() -> a.Svc#<init>(java.lang.String)",
+                                "a.Use#run() -> a.Use#take(java.util.function.Function)"),
+                        "static <T> void take(java.util.function.Function<T, Svc> f) {}"),
+                generic("総称型の仮引数に渡す、式を受け手にした method reference",
+                        "int key(String s) { return 0; }", "int key(Object s) { return 0; }", "take(new Svc()::key);",
+                        List.of("a.Use#run() -> a.Svc#<init>()", keyEdge, take), consumer),
+                generic("上限のある型引数の仮引数に渡す method reference",
+                        "static int key(Integer s) { return 0; }", "static int key(Number s) { return 0; }",
+                        "take(Svc::key);", List.of("a.Use#run() -> a.Svc#key(java.lang.Integer)", take),
+                        "static <T extends Number> void take(java.util.function.Consumer<T> c) {}"),
+                Arguments.of("diamond の constructor に渡す method reference",
+                        Map.of("Svc", type("Svc", stringKey),
+                                "Box", "package a; public class Box<T> { Box(java.util.function.Consumer<T> c) {} }",
+                                "Use", use("new Box<>(Svc::key);")),
+                        Map.of("Svc", type("Svc", stringKey, objectKey)),
+                        List.of("a.Use#run() -> a.Box#<init>(java.util.function.Consumer)", keyEdge)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("callsLeftUnresolved")
+    @DisplayName("型の推論や外側の呼び出しで結果が変わり得る呼び出しは、.class の側へ線を出さず診断に残す")
+    void keepsDiagnostic(String name, String declared, String generated, String body, String member,
+            String forbiddenCallee) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("Svc", type("Svc", declared), "Util", type("Util", "static <T> T id(T t) { return t; }"),
+                        "Use", type("Use", member, "void run() { " + body + " }")),
+                Map.of("Svc", type("Svc", declared, generated)),
+                false);
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(edges(ran).stream().noneMatch(edge -> edge.endsWith("-> " + forbiddenCallee)
+                        || edge.endsWith("-> a.Use#pr(java.lang.Object)")), () -> ran.records().toString()),
+                () -> assertTrue(ran.byType("diagnostic").stream()
+                        .anyMatch(d -> "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))),
+                        () -> ran.records().toString()));
+    }
+
+    static Stream<Arguments> callsLeftUnresolved() {
+        String stringKey = "static int key(String s) { return 0; }";
+        String objectKey = "static int key(Object s) { return 0; }";
+        String intKey = "static int key(int a) { return 0; }";
+        String byObject = "a.Svc#key(java.lang.Object)";
+        String byString = "a.Svc#key(java.lang.String)";
+        String consumer = "static <T> void take(java.util.function.Consumer<T> c) {}";
+        String first = "static <T> T first(java.util.function.Consumer<T> c) { return null; }"
+                + " static void pr(Object o) {} static void pr(String o) {}";
+        return Stream.of(
+                Arguments.of("型引数を持つメソッドの結果", "Svc(int a) {}", "Svc(String s) {}",
+                        "new Svc(Util.id(\"s\"));", "", "a.Svc#<init>(java.lang.String)"),
+                Arguments.of("comparing の結果をつなぐ", stringKey, objectKey,
+                        "java.util.Comparator.comparing(Svc::key).reversed();", "", byObject),
+                Arguments.of("var に受ける groupingBy", stringKey, objectKey,
+                        "var c = java.util.stream.Collectors.groupingBy(Svc::key);", "", byObject),
+                Arguments.of("lambda が返す", stringKey, objectKey, "sup(() -> Svc::key);",
+                        "static <T> void sup(java.util.function.Supplier<java.util.function.Consumer<T>> c) {}",
+                        byObject),
+                Arguments.of("lambda の block が return する", stringKey, objectKey, "sup(() -> { return Svc::key; });",
+                        "static <T> void sup(java.util.function.Supplier<java.util.function.Consumer<T>> c) {}",
+                        byObject),
+                Arguments.of("括弧で囲む", stringKey, objectKey, "take((Svc::key));", consumer, byObject),
+                Arguments.of("条件式の側", stringKey, objectKey, "take(Math.random() > 1 ? Svc::key : null);",
+                        consumer, byObject),
+                Arguments.of("var に受けた結果を渡す", stringKey, objectKey, "var x = first(Svc::key); pr(x);", first,
+                        byObject),
+                Arguments.of("var を 2 段通す", stringKey, objectKey,
+                        "var x = first(Svc::key); var y = x; pr(y);", first, byObject),
+                Arguments.of("外側のメソッドに overload がある", intKey, stringKey, "take(Svc::key);",
+                        "static void take(java.util.function.Consumer<String> c) {}"
+                                + " static void take(java.util.function.Supplier<String> c) {}", byString),
+                Arguments.of("別の引数が型引数を決める", intKey, stringKey, "take(Svc::key, \"s\");",
+                        "static <T> void take(java.util.function.Consumer<T> c, T t) {}", byString),
+                Arguments.of("switch 式の側", intKey, stringKey,
+                        "java.util.function.Consumer<String> c = switch (1) { default -> Svc::key; };", "", byString));
+    }
+
+    @Test
+    @DisplayName("method reference の最初の引数を受け手にする解釈でソースの overload が受け取れると、.class の側へ線を出さない")
+    void keepsDiagnosticForUnboundReference() throws Exception {
+        String intM = "void m(int a) {}";
+
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("Svc", type("Svc", intM),
+                        "I", "package a; public interface I { default void m(Object a) {} }",
+                        "Sub", "package a; public class Sub extends Svc implements I {}",
+                        "Use", use("java.util.function.BiConsumer<Sub, String> c = Sub::m;")),
+                Map.of("Svc", type("Svc", intM, "void m(String a) {}")),
+                false);
+
+        assertNoSvcEdgeAndDiagnostic(ran);
     }
 
     @Test
@@ -165,9 +327,19 @@ class ClassOnlyOverloadTest {
         Map<String, Object> metadata = AnalysisTestSupport.classesDirMetadata(classes);
         metadata.put("allowIncompleteAnalysis", List.of("true"));
 
+        Map<String, Object> strictMetadata = AnalysisTestSupport.classesDirMetadata(classes);
+        AnalysisTestSupport.Ran strict = AnalysisTestSupport.run(workspace, strictMetadata);
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
 
         assertAll(
+                () -> assertEquals(1, strict.exitCode(), () -> strict.records().toString()),
+                () -> assertTrue(strict.byType("error").stream()
+                        .flatMap(error -> AnalysisTestSupport.<List<Map<String, Object>>>field(error, "details")
+                                .stream())
+                        .anyMatch(detail -> "this".equals(AnalysisTestSupport.metadataOf(detail).get("target"))
+                                && "unresolved-constructor-call".equals(
+                                        AnalysisTestSupport.metadataOf(detail).get("reason"))),
+                        () -> strict.records().toString()),
                 () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
                 () -> assertEquals(List.of("a.Use#run() -> a.Svc#<init>(int)"), edges(ran)),
                 () -> assertTrue(ran.byType("diagnostic").stream()
@@ -265,7 +437,32 @@ class ClassOnlyOverloadTest {
         return Arguments.of(name,
                 Map.of("Svc", type("Svc", declared), "Use", use(body)),
                 Map.of("Svc", type("Svc", declared, generated)),
-                expectedEdge);
+                List.of(expectedEdge));
+    }
+
+    private static Arguments call(
+            String name, String declared, String generated, String body, String expectedEdge, String... members) {
+        List<String> use = new ArrayList<>(List.of(members));
+        use.add("void run() { " + body + " }");
+        return Arguments.of(name,
+                Map.of("Svc", type("Svc", declared), "Use", type("Use", use.toArray(String[]::new))),
+                Map.of("Svc", type("Svc", declared, generated)),
+                Stream.of(expectedEdge).toList());
+    }
+
+    private static Arguments generic(String name, String declared, String generated, String body,
+            List<String> expectedEdges, String member) {
+        return Arguments.of(name,
+                Map.of("Svc", type("Svc", declared),
+                        "Use", type("Use", member, "void run() { " + body + " }")),
+                Map.of("Svc", type("Svc", declared, generated)),
+                expectedEdges);
+    }
+
+    private static List<String> svcEdges(AnalysisTestSupport.Ran ran) {
+        return edges(ran).stream()
+                .filter(edge -> edge.contains("-> a.Svc#") || edge.contains("-> a.Use$Svc#"))
+                .toList();
     }
 
     private static String type(String name, String... members) {
