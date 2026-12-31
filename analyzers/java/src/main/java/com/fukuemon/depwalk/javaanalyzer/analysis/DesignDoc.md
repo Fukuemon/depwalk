@@ -121,6 +121,21 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - `getClassLoader` で対象 classpath のクラスローダーを返さないことで、annotation processor と javac plugin のどちらも実行しない。
   - 生成 member スタブ化のための parse でも同じ起動オプションと file manager を使う。
   - 言語レベルは context の設定から `--release`（および対応時は `--enable-preview`）へ写像する。
+- **module-info.java の扱い**: `module-info.java` は javac に渡さず、context を unnamed module として解析する。
+  - 渡すファイルから外し、`-sourcepath`（依存する context の source root を含む）から javac が参照しても返さない。
+  - 異なる context に同じ相対 path のファイルがあると `JAVA_INVALID_SOURCE_ROOTS` で失敗する確認（source binary name の重複）から、`module-info.java` は除く。`module-info.java` は型を宣言せず、`methodId` が衝突しないため。
+  - javac に渡すファイルが 1 つも残らない context では、javac を起動せず、利用できる空の索引にする。`JAVA_JAVAC_UNAVAILABLE` は出さない。
+  - 理由は次のとおり。
+    - `module-info.java` を渡すと named module になり、classpath の型を読めないため。
+    - 依存の source root の `module-info.java` を javac が見つけると、解析対象のファイルもその module に属する扱いになり、コンパイルエラーになるため。
+    - 解析の目的は呼び出し先の特定で、module の境界は検証しないため。
+  - 制約は次のとおり。
+    - `requires` が足りず javac ではコンパイルできないコードでも、線が出る。
+    - language level が 8 の context に `module-info.java` があると、JavaParser がこのファイルを読めず、解析の全体が `JAVA_PARSE_ERROR` で失敗する。
+    - module の宣言で型の見え方が変わるコードでは、javac が module を使うときと違う型を選び、`JAVA_UNRESOLVED_SYMBOL` などの診断なしで誤った線が出ることがある。
+      - `requires` していない JDK の module と同じ package とクラスを、解析するプロジェクトが持つ形。JDK の側の型として解析し、引数の型だけが違う別のメソッドに線が出ることがある。
+        - 例は、`module a { }` のプロジェクトが `org.w3c.dom.Node` を持ち、`requires` していない `java.xml` にも同じ型がある形。
+      - 2 つの module が同じ完全修飾名の型を持ち、片方だけが package を公開している形。classpath で先にある型として解析し、別のメソッドに線が出ることがある。
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。依存のソースは、javac がパッケージを一覧したときに、そのファイルをまとめてスタブ化する。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。

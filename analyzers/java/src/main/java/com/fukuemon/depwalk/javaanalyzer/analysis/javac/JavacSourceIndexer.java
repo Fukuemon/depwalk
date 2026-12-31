@@ -97,6 +97,9 @@ import static com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex.un
 /** javac (Compiler Tree API) で context のソースを型付けし、{@link JavacCallIndex} を組み立てる。 */
 final class JavacSourceIndexer {
 
+    private static final String MODULE_DECLARATION_FILE = "module-info.java";
+    private static final String MODULE_DECLARATION_NAME = "module-info";
+
     /**
      * 呼び出し先の選択に影響しない javac ERROR 診断コード。
      * checked 例外の未処理 ({@code @SneakyThrows} 等) のみを無条件除外する。
@@ -186,10 +189,18 @@ final class JavacSourceIndexer {
                 List<JavaFileObject> compilationUnits = new ArrayList<>(contextFiles.size());
                 for (Path file : contextFiles) {
                     Path real = normalizeReal(file);
+                    // constraint: module-info.java を javac に渡すと named module になり、classpath の型を読めない。
+                    if (file.endsWith(MODULE_DECLARATION_FILE) || real.endsWith(MODULE_DECLARATION_FILE)) {
+                        continue;
+                    }
                     GeneratedMemberStubber.StubbedSource stubbed = stubbedByPath.get(real);
                     compilationUnits.add(stubbed != null
                             ? stubbed.toJavaFileObject()
                             : fm.getJavaFileObjectForPath(real));
+                }
+                // constraint: javac はソースが 1 つも無いと例外を投げる。
+                if (compilationUnits.isEmpty()) {
+                    return new JavacCallIndex(true, null, Set.of(), Map.of(), Set.of());
                 }
 
                 // 診断リスナーで ERROR 位置だけ収集し、stderr に javac の自由文を出さない (stderr 固定行契約の維持)。
@@ -790,6 +801,11 @@ final class JavacSourceIndexer {
         @Override
         public JavaFileObject getJavaFileForInput(Location location, String className, JavaFileObject.Kind kind)
                 throws IOException {
+            // constraint: 依存の source root の module-info.java を javac が見つけると、解析対象のファイルも
+            // その module に属する扱いになり、コンパイルエラーになる。
+            if (location == StandardLocation.SOURCE_PATH && className.equals(MODULE_DECLARATION_NAME)) {
+                return null;
+            }
             JavaFileObject item = super.getJavaFileForInput(location, className, kind);
             if (item != null && location == StandardLocation.SOURCE_PATH && kind == JavaFileObject.Kind.SOURCE) {
                 return wrapSource(item);
