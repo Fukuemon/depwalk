@@ -392,6 +392,7 @@ class ClassOnlyOverloadTest {
                 () -> assertEquals(List.of(
                         "a.Svc#<init>(int) -> a.Svc#<init>(java.lang.String)",
                         "a.Svc#<init>(int) -> a.Util#helper()",
+                        "a.Svc#<init>(java.lang.String) -> a.Util#helper()",
                         "a.Use#run() -> a.Svc#<init>(int)"), edges(ran), () -> ran.records().toString()));
     }
 
