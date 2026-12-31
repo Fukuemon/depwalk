@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.javac;
 
+import com.sun.source.tree.AssignmentTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.ConditionalExpressionTree;
 import com.sun.source.tree.ExpressionTree;
@@ -8,19 +9,27 @@ import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
+import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.NewArrayTree;
 import com.sun.source.tree.NewClassTree;
+import com.sun.source.tree.ParameterizedTypeTree;
 import com.sun.source.tree.ParenthesizedTree;
+import com.sun.source.tree.ReturnTree;
 import com.sun.source.tree.SwitchExpressionTree;
+import com.sun.source.tree.TypeCastTree;
+import com.sun.source.tree.VariableTree;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.Trees;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -32,6 +41,8 @@ import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.ExecutableType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
+import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 
@@ -87,6 +98,11 @@ final class SourceOverloadAcceptance {
                         source.getParameters().size(), source.isVarArgs(),
                         selected.getParameters().size(), selected.isVarArgs()))) {
             return false;
+        }
+        // ソースに overload が 1 つだけの method reference は、仮引数の型を型の推論に使える。
+        // スタブで 2 つになると使えなくなるので、渡し先の型が推論で決まると、判定に使う型がスタブの有無で変わる。
+        if (call.getLeaf() instanceof MemberReferenceTree && !hasTargetFixedWithoutReference(call)) {
+            return true;
         }
         return candidateOwners(call, declaringType, selected).stream()
                 .flatMap(owner -> sourceOverloads(owner, selected).stream())
@@ -180,19 +196,129 @@ final class SourceOverloadAcceptance {
                 (index, parameter) -> mayAcceptExpression(new TreePath(call, arguments.get(index)), parameter));
     }
 
-    /** method reference は、関数型の引数を順に渡す解釈と、最初の引数を受け手にする解釈の両方を調べる。 */
-    private boolean mayAcceptReference(TreePath reference, ExecutableElement source) {
-        if (!(trees.getTypeMirror(reference) instanceof DeclaredType functional)) {
-            return true;
+    /**
+     * method reference の渡し先の型が、参照自身を使う型の推論をせずに決まるかを返す。
+     * 型を明示した変数、代入、cast、メソッドの {@code return} と、{@link #hasTargetFixedByParameter} の引数が当たる。
+     */
+    private boolean hasTargetFixedWithoutReference(TreePath reference) {
+        TreePath expression = reference;
+        while (expression.getParentPath().getLeaf() instanceof ParenthesizedTree
+                || expression.getParentPath().getLeaf() instanceof ConditionalExpressionTree) {
+            expression = expression.getParentPath();
         }
+        TreePath parent = expression.getParentPath();
+        return switch (parent.getLeaf()) {
+            case VariableTree _, AssignmentTree _, TypeCastTree _, NewArrayTree _ -> true;
+            case ReturnTree _ -> returnsFromMethod(parent);
+            case MethodInvocationTree invocation -> hasTargetFixedByParameter(
+                    parent, invocation.getArguments().indexOf(expression.getLeaf()), invocation.getArguments().size(),
+                    !invocation.getTypeArguments().isEmpty(), false);
+            case NewClassTree creation -> creation.getClassBody() == null && hasTargetFixedByParameter(
+                    parent, creation.getArguments().indexOf(expression.getLeaf()), creation.getArguments().size(),
+                    !creation.getTypeArguments().isEmpty(),
+                    creation.getIdentifier() instanceof ParameterizedTypeTree type && type.getTypeArguments().isEmpty());
+            default -> false;
+        };
+    }
+
+    private static boolean returnsFromMethod(TreePath statement) {
+        for (TreePath path = statement; path != null; path = path.getParentPath()) {
+            if (path.getLeaf() instanceof LambdaExpressionTree) {
+                return false;
+            }
+            if (path.getLeaf() instanceof MethodTree) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 呼び出し先の候補が 1 つだけで、{@code index} 番目の仮引数の関数型が受け取る型に、
+     * 推論する型変数が現れないときに真を返す。
+     */
+    private boolean hasTargetFixedByParameter(
+            TreePath call, int index, int argCount, boolean explicitTypeArguments, boolean diamond) {
+        if (index < 0 || !(trees.getElement(call) instanceof ExecutableElement method)
+                || !(method.getEnclosingElement() instanceof TypeElement declaringType)
+                || !isOnlyCandidate(call, declaringType, method, argCount)) {
+            return false;
+        }
+        List<? extends VariableElement> parameters = method.getParameters();
+        TypeMirror parameter = parameters.get(Math.min(index, parameters.size() - 1)).asType();
+        if (method.isVarArgs() && index >= parameters.size() - 1 && parameter instanceof ArrayType array) {
+            parameter = array.getComponentType();
+        }
+        if (!(parameter instanceof DeclaredType functional)) {
+            return false;
+        }
+        ExecutableType descriptor = descriptorOf(functional);
+        if (descriptor == null) {
+            return false;
+        }
+        Set<Element> inferred = new HashSet<>();
+        if (!explicitTypeArguments) {
+            inferred.addAll(method.getTypeParameters());
+        }
+        if (diamond) {
+            inferred.addAll(declaringType.getTypeParameters());
+        }
+        return descriptor.getParameterTypes().stream().noneMatch(type -> mentions(type, inferred));
+    }
+
+    private boolean isOnlyCandidate(
+            TreePath call, TypeElement declaringType, ExecutableElement selected, int argCount) {
+        Set<String> signatures = new HashSet<>();
+        for (TypeElement owner : candidateOwners(call, declaringType, selected)) {
+            for (Element member : owner.getEnclosedElements()) {
+                if (member instanceof ExecutableElement method && method.getKind() == selected.getKind()
+                        && method.getSimpleName().contentEquals(selected.getSimpleName())
+                        && (method.isVarArgs()
+                                ? argCount >= method.getParameters().size() - 1
+                                : argCount == method.getParameters().size())) {
+                    signatures.add(method.getParameters().stream()
+                            .map(parameter -> types.erasure(parameter.asType()).toString())
+                            .collect(Collectors.joining(",")));
+                }
+            }
+        }
+        return signatures.size() == 1;
+    }
+
+    private static boolean mentions(TypeMirror type, Set<Element> variables) {
+        return switch (type) {
+            case TypeVariable variable -> variables.contains(variable.asElement());
+            case ArrayType array -> mentions(array.getComponentType(), variables);
+            case WildcardType wildcard ->
+                    wildcard.getExtendsBound() != null && mentions(wildcard.getExtendsBound(), variables)
+                            || wildcard.getSuperBound() != null && mentions(wildcard.getSuperBound(), variables);
+            case DeclaredType declared -> mentions(declared.getEnclosingType(), variables)
+                    || declared.getTypeArguments().stream().anyMatch(argument -> mentions(argument, variables));
+            default -> false;
+        };
+    }
+
+    /** 関数型の抽象メソッドの型を返す。抽象メソッドが 1 つに決まらなければ {@code null} を返す。 */
+    private ExecutableType descriptorOf(DeclaredType functional) {
         List<ExecutableElement> abstracts = new ArrayList<>();
         for (Element member : elements.getAllMembers((TypeElement) functional.asElement())) {
             if (member instanceof ExecutableElement method && method.getModifiers().contains(Modifier.ABSTRACT)) {
                 abstracts.add(method);
             }
         }
-        if (abstracts.size() != 1
-                || !(types.asMemberOf(functional, abstracts.get(0)) instanceof ExecutableType descriptor)) {
+        return abstracts.size() == 1
+                && types.asMemberOf(functional, abstracts.get(0)) instanceof ExecutableType descriptor
+                ? descriptor
+                : null;
+    }
+
+    /** method reference は、関数型の引数を順に渡す解釈と、最初の引数を受け手にする解釈の両方を調べる。 */
+    private boolean mayAcceptReference(TreePath reference, ExecutableElement source) {
+        if (!(trees.getTypeMirror(reference) instanceof DeclaredType functional)) {
+            return true;
+        }
+        ExecutableType descriptor = descriptorOf(functional);
+        if (descriptor == null) {
             return true;
         }
         List<? extends TypeMirror> arguments = descriptor.getParameterTypes();
