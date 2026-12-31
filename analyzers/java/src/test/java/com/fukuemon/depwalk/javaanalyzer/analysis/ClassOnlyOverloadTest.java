@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URISyntaxException;
 import java.nio.file.Files;
@@ -89,6 +90,13 @@ class ClassOnlyOverloadTest {
                         "java.util.function.Consumer<String> get() { return Svc::key; }"),
                 call("代入する method reference", intKey, stringKey, "sink = Svc::key;", keyEdge,
                         "java.util.function.Consumer<String> sink;"),
+                Arguments.of("総称型の親のメソッドを override した引数",
+                        Map.of("Svc", type("Svc", intKey), "P",
+                                "package a; public class P<T> { void take(java.util.function.Consumer<T> c) {} }",
+                                "Q", "package a; public class Q extends P<String> {"
+                                        + " @Override void take(java.util.function.Consumer<String> c) {} }",
+                                "Use", use("new Q().take(Svc::key);")),
+                        Map.of("Svc", type("Svc", intKey, stringKey)), List.of(keyEdge)),
                 call("cast する method reference", intKey, stringKey,
                         "Object o = (java.util.function.Consumer<String>) (Svc::key);", keyEdge),
                 call("constructor に渡す method reference", intKey, stringKey, "new Use(Svc::key);", keyEdge,
@@ -247,6 +255,97 @@ class ClassOnlyOverloadTest {
                         "static <T> void take(java.util.function.Consumer<T> c, T t) {}", byString),
                 Arguments.of("switch 式の側", intKey, stringKey,
                         "java.util.function.Consumer<String> c = switch (1) { default -> Svc::key; };", "", byString));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("referencesChoosingSource")
+    @DisplayName("method reference がソースの宣言を選ぶ形でも、型の推論がスタブの有無で変わるなら、周りの線は誤らない")
+    void keepsSurroundingEdges(String name, String use, List<String> forbiddenCallees) throws Exception {
+        String byObject = "static String a(Object o) { return null; }";
+        String key = "static int key(String s) { return 0; }";
+
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("Svc", type("Svc", byObject, key), "Use", use),
+                Map.of("Svc", type("Svc", byObject, key, "static Integer a(Integer o) { return null; }",
+                        "static int key(Object s) { return 0; }")),
+                false);
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(edges(ran).stream()
+                        .noneMatch(edge -> forbiddenCallees.stream().anyMatch(edge::endsWith)),
+                        () -> ran.records().toString()));
+    }
+
+    static Stream<Arguments> referencesChoosingSource() {
+        String first = "static <T> T first(java.util.function.UnaryOperator<T> c) { return null; }";
+        String pr = "static void pr(Object o) {} static void pr(String o) {}";
+        String mk = "static <T> H<T> mk(java.util.function.UnaryOperator<T> c) { return null; }";
+        List<String> wrongPr = List.of("-> a.Use#pr(java.lang.Object)");
+        List<String> wrongKey = List.of("-> a.Svc#key(java.lang.Object)");
+        return Stream.of(
+                Arguments.of("var に受ける", type("Use", first, pr, "void run() { var x = first(Svc::a); pr(x); }"),
+                        wrongPr),
+                Arguments.of("受け手の型が前の method reference で決まるつなぎ",
+                        type("Use", "static class H<T> { void go(java.util.function.Consumer<T> c) {} }", mk,
+                                "void run() { mk(Svc::a).go(Svc::key); }"), wrongKey),
+                Arguments.of("lambda の中の var",
+                        type("Use", first, pr, "void run() { Runnable r = () -> { var x = first(Svc::a); pr(x); }; }"),
+                        wrongPr),
+                Arguments.of("拡張 for の var",
+                        type("Use", "static <T> java.util.List<T> list(java.util.function.Function<T, T> c)"
+                                + " { return null; }", pr, "void run() { for (var x : list(Svc::a)) { pr(x); } }"),
+                        wrongPr),
+                Arguments.of("別の lambda の引数",
+                        type("Use", "static <T> void two(java.util.function.UnaryOperator<T> c,"
+                                + " java.util.function.Consumer<T> d) {}", pr,
+                                "void run() { two(Svc::a, y -> pr(y)); }"), wrongPr),
+                Arguments.of("var に受けた受け手の field への代入",
+                        type("Use", "static class H<T> { java.util.function.Consumer<T> f; }", mk,
+                                "void run() { var h = mk(Svc::a); h.f = Svc::key; }"), wrongKey));
+    }
+
+    @Test
+    @DisplayName("親から継いだソースの宣言を method reference が選んでも、子のスタブで推論が変わるなら、周りの線は誤らない")
+    void keepsSurroundingEdgesOfInheritedSource() throws Exception {
+        String own = "static String a(CharSequence o) { return null; }";
+        String use = type("Use", "static <T> T first(java.util.function.UnaryOperator<T> c) { return null; }",
+                "static void pr(Object o) {}", "static void pr(CharSequence o) {}",
+                "void run() { var x = first(Svc::a); pr(x); }");
+
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("Svc", "package a; public class Svc extends P { " + own + " }",
+                        "P", type("P", "static String a(Object o) { return null; }"), "Use", use),
+                Map.of("Svc", "package a; public class Svc extends P { " + own
+                        + " static Integer a(Integer o) { return null; } }"),
+                false);
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertTrue(edges(ran).stream().noneMatch(edge -> edge.endsWith("-> a.Use#pr(java.lang.Object)")),
+                        () -> ran.records().toString()));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"import static a.A.*; import static a.B.*;",
+            "import static a.A.take; import static a.B.take;"})
+    @DisplayName("仮引数の erasure が同じ別のメソッドは別の候補に数え、外側の呼び出し先と参照先を誤らない")
+    void countsMethodsWithSameErasureSeparately(String imports) throws Exception {
+        String key = "static int key(int s) { return 0; }";
+
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("Svc", type("Svc", key),
+                        "A", type("A", "static <T> void take(java.util.function.Consumer<T> c) {}"),
+                        "B", type("B", "static void take(java.util.function.Consumer<String> c) {}"),
+                        "Use", "package a; " + imports + " public class Use { void run() { take(Svc::key); } }"),
+                Map.of("Svc", type("Svc", key, "static int key(String s) { return 0; }")),
+                true);
+
+        assertAll(
+                () -> assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records()),
+                () -> assertEquals(List.of(
+                        "a.Use#run() -> a.A#take(java.util.function.Consumer)",
+                        "a.Use#run() -> a.Svc#key(int)"), edges(ran), () -> ran.records().toString()));
     }
 
     @Test
