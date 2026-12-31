@@ -438,6 +438,83 @@ class InitializerRunEdgeTest {
     }
 
     @Test
+    @DisplayName("初期化子の中にソースの constructor を持つローカルクラスがあっても、その後の初期化子の呼び出しは .class の constructor からも出る")
+    void keepsCollectingAfterNestedInitializer() throws Exception {
+        String source = """
+                package a;
+                public class Svc {
+                  {
+                    class Local {
+                      int y = Util.helper();
+                      Local() {}
+                    }
+                    new Local();
+                    Util.helper();
+                  }
+                  int x = Util.helper();
+                  Svc() {}
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("a/Util.java", UTIL, "a/Use.java",
+                        "package a; public class Use { void run() { new Svc(\"s\"); } }", "a/Svc.java", source),
+                Map.of("a/Svc.java", source.replace("Svc() {}", "Svc() {}\n  Svc(String s) {}")));
+
+        List<String> fromSource = calls(ran, "a.Svc#<init>()");
+        assertAll(
+                () -> assertEquals(3, fromSource.size(), () -> ran.records().toString()),
+                () -> assertEquals(fromSource, calls(ran, "a.Svc#<init>(java.lang.String)"),
+                        () -> ran.records().toString()));
+    }
+
+    @Test
+    @DisplayName("配列、総称型、入れ子の型を引数に取る .class の constructor からも、初期化子の呼び出し先につながる")
+    void linksClassOnlyConstructorWithArrayGenericAndNestedParameters() throws Exception {
+        String source = "package a; public class Svc { private int x = Util.helper(); Svc() {} }";
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("a/Util.java", UTIL, "a/Use.java", """
+                        package a;
+                        public class Use {
+                          void run() {
+                            new Svc(new String[0], new java.util.ArrayList<String>(), java.util.Map.entry("k", 1));
+                          }
+                        }
+                        """, "a/Svc.java", source),
+                Map.of("a/Svc.java", source.replace("Svc() {}",
+                        "Svc() {} Svc(String[] a, java.util.List<String> b, java.util.Map.Entry<String, Integer> c) {}")));
+
+        String classOnly = "a.Svc#<init>(java.lang.String[],java.util.List,java.util.Map$Entry)";
+        assertEdges(ran,
+                "a.Use#run() -> " + classOnly,
+                "a.Svc#<init>() -> a.Util#helper()",
+                classOnly + " -> a.Util#helper()");
+    }
+
+    @Test
+    @DisplayName("同じ行の同じ呼び出しと、初期化子が自分のクラスの .class の constructor を呼ぶ線も、同じ本数で出る")
+    void copiesRepeatedCallsAndSelfConstruction() throws Exception {
+        String source = """
+                package a;
+                public class Svc {
+                  int x = Util.helper() + Util.helper();
+                  Object again = new Svc("s");
+                  Svc() {}
+                }
+                """;
+        AnalysisTestSupport.Ran ran = analyze(
+                Map.of("a/Util.java", UTIL, "a/Svc.java", source),
+                Map.of("a/Svc.java", source.replace("Svc() {}", "Svc() {}\n  Svc(String s) {}")));
+
+        assertEdges(ran,
+                "a.Svc#<init>() -> a.Util#helper()",
+                "a.Svc#<init>() -> a.Util#helper()",
+                "a.Svc#<init>() -> a.Svc#<init>(java.lang.String)",
+                "a.Svc#<init>(java.lang.String) -> a.Util#helper()",
+                "a.Svc#<init>(java.lang.String) -> a.Util#helper()",
+                "a.Svc#<init>(java.lang.String) -> a.Svc#<init>(java.lang.String)");
+    }
+
+    @Test
     @DisplayName("引数なしと引数ありの constructor が .class にだけあるとき、引数ありの new は両方につながり、引数なしの new の線は 1 本になる")
     void linksBothConstructorsOfGeneratedPair() throws Exception {
         Map<String, String> sources = Map.of(
