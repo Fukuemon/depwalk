@@ -121,6 +121,17 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - `getClassLoader` で対象 classpath のクラスローダーを返さないことで、annotation processor と javac plugin のどちらも実行しない。
   - 生成 member スタブ化のための parse でも同じ起動オプションと file manager を使う。
   - 言語レベルは context の設定から `--release`（および対応時は `--enable-preview`）へ写像する。
+- **module-info.java の扱い**: `module-info.java` は javac に渡さず、context を unnamed module として解析する。
+  - 渡すファイルから外し、`-sourcepath`（依存する context の source root を含む）から javac が参照しても返さない。
+  - 理由は次のとおり。
+    - `module-info.java` を渡すと named module になり、classpath の型を読めないため。
+    - 依存の source root の `module-info.java` を javac が見つけると、解析対象のファイルもその module に属する扱いになり、コンパイルエラーになるため。
+    - 解析の目的は呼び出し先の特定で、module の境界は検証しないため。
+  - 制約は次のとおり。
+    - `requires` が足りず javac ではコンパイルできないコードでも、線が出る。
+    - `jdk.incubator.vector` の型を使う呼び出しは、language level が 17 と 21 では javac の索引で解決できず、`JAVA_UNRESOLVED_SYMBOL` の診断に残る。25 では解決する。
+      - `--add-modules` は渡さない。
+    - language level が 8 以下の context に `module-info.java` があると、JavaParser がこのファイルを読めず、解析の全体が `JAVA_PARSE_ERROR` で失敗する。
 - **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。依存のソースは、javac がパッケージを一覧したときに、そのファイルをまとめてスタブ化する。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
