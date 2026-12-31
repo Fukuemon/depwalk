@@ -75,27 +75,29 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
       - switch 式
       - 型引数を持つメソッドの呼び出しの結果
       - interface か型変数の仮引数に渡す lambda と method reference
-    - method reference は、渡し先の型が参照から推論されずに決まるときだけ引数を受け取れるかを判定する。決まらないときは不採用にする。
-      - ソースの overload が 1 つだけの method reference は、javac がその仮引数の型を型の推論に使う。スタブが足されると使わなくなり、推論される型が変わる。
-      - 渡し先の型が決まると扱うのは次の場合に限る。括弧と条件式の側は、外側の式をたどる。
-        - 型を明示した変数の初期化、代入、cast、配列の初期化子、メソッドの `return`（lambda の中の `return` は除く）
-        - メソッドと constructor の引数で、次の両方を満たす場合。匿名クラスの constructor は除く。
-          - 同じ名前で引数の数が合う候補（スタブを含む）が 1 つだけである。
-          - 関数型の仮引数が受け取る引数の型に、推論する型変数（型引数を明示しないメソッドの型変数、diamond のクラスの型変数）が現れない。
-      - 残る形の例は次のとおり。
-        - 型を明示した変数への `Svc::new` の代入
-        - `Stream<String>` の `map(Svc::key)`
-        - 型引数を明示した呼び出し
-      - 不採用になる形の例は次のとおり。
-        - `Comparator.comparing(Svc::key)`
-        - `collect(Collectors.groupingBy(Svc::key))`
-        - lambda が返す method reference
-        - overload があるメソッドの引数
-        - switch 式の側
     - 調べるソースの overload は次のとおり。
       - constructor は宣言する型だけにする。
       - メソッドは宣言する型、受け手の型、それらの supertype を調べる。修飾しない呼び出しは、囲むクラスとその supertype、名前が合う static import（`*` を含む）の型とその supertype も調べる。
     - 宣言する型のソースに引数数が競合する overload が無いスタブは、引数の型を見ずに採用する。
+  - 同じ名前のスタブがソースの overload と引数の数で競合する method reference は、渡し先の型が参照から推論されずに決まらないときに不採用にする。javac がスタブを選んでも、ソースの宣言を選んでも当たる。
+    - メソッドでは宣言する型、受け手の型、それらの supertype のどれかで競合するものを対象にする。constructor では宣言する型で競合するものを対象にする。
+    - ソースの overload が 1 つだけの method reference は、javac が仮引数と戻り値の型を型の推論に使う。スタブが足されると使わなくなり、周りの型が変わる。
+    - 渡し先の型が決まると扱うのは次の場合に限る。括弧と条件式の側は、外側の式をたどる。
+      - 型を明示した変数の初期化、代入、cast、配列の初期化子、メソッドの `return`（lambda の中の `return` は除く）
+      - メソッドと constructor の引数で、次の両方を満たす場合。匿名クラスの constructor は除く。
+        - 同じ名前で引数の数が合う候補（スタブを含む）が 1 つだけである。
+          - override されたメソッドは、override する側と合わせて 1 つに数える。override の関係にないメソッドは、仮引数の型の erasure が同じでも別の候補に数える。
+        - 関数型の仮引数が受け取る引数の型に、推論する型変数（型引数を明示しないメソッドの型変数、diamond のクラスの型変数）が現れない。
+    - 残る形の例は次のとおり。
+      - 型を明示した変数への `Svc::new` の代入
+      - `Stream<String>` の `map(Svc::key)`
+      - 型引数を明示した呼び出し
+    - 不採用になる形の例は次のとおり。
+      - `Comparator.comparing(Svc::key)`
+      - `collect(Collectors.groupingBy(Svc::key))`
+      - lambda が返す method reference
+      - overload があるメソッドの引数
+      - switch 式の側
   - スタブにできないメンバーは、`analyze()` 後の erasure 型の比較で対象型・名前・引数数を記録し、記録に当たる呼び出しを javac の索引で不採用にする。
     - 対象は次のとおり。
       - 型構文を書けないメンバー
