@@ -232,6 +232,8 @@ final class JavacSourceIndexer {
                 recordUnimplementedAbstractMethods(
                         units, unimplementedAbstractStartsByFile, trees, positions, elements, unresolvableMembersByOwner);
 
+                // 宣言の調査の結果は呼び出し元のファイルに依存しないので、全てのファイルで共有する。
+                Map<ExecutableElement, CallSiteScanner.DeclarationInfo> declarationInfos = new HashMap<>();
                 for (CompilationUnitTree cu : units) {
                     Path cuRealPath = normalizeReal(Path.of(cu.getSourceFile().toUri()));
                     GeneratedMemberStubber.StubbedSource stubbed = stubbedByPath.get(cuRealPath);
@@ -261,7 +263,8 @@ final class JavacSourceIndexer {
                                 indexedSites,
                                 resolvedCalls,
                                 unknownTargetSites,
-                                dependencyJarClassFiles).scan(cu, null);
+                                dependencyJarClassFiles,
+                                declarationInfos).scan(cu, null);
                     }
                 }
             }
@@ -922,7 +925,7 @@ final class JavacSourceIndexer {
         private final Map<TypeElement, Boolean> lacksClassFileCache = new HashMap<>();
         private final Map<TypeElement, Boolean> missingSupertypeCache = new HashMap<>();
         private final Set<Element> untrustedVariables = new HashSet<>();
-        private final Map<ExecutableElement, DeclarationInfo> declarationInfos = new HashMap<>();
+        private final Map<ExecutableElement, DeclarationInfo> declarationInfos;
         private final SourceOverloadAcceptance sourceOverloadAcceptance;
         private boolean inStatement;
         private boolean statementTainted;
@@ -948,7 +951,9 @@ final class JavacSourceIndexer {
                 Set<SiteKey> indexedSites,
                 Map<SiteKey, ResolvedCall> resolvedCalls,
                 Set<SiteKey> unknownTargetSites,
-                Predicate<String> dependencyJarClassFiles) {
+                Predicate<String> dependencyJarClassFiles,
+                Map<ExecutableElement, DeclarationInfo> declarationInfos) {
+            this.declarationInfos = declarationInfos;
             this.unknownTargetSites = unknownTargetSites;
             this.dependencyJarClassFiles = dependencyJarClassFiles;
             this.stubber = stubber;
