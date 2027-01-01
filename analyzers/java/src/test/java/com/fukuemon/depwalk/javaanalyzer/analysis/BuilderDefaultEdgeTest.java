@@ -457,6 +457,25 @@ class BuilderDefaultEdgeTest {
     }
 
     @Test
+    @DisplayName("prefix を除いた名前が重なっても、1 対 1 の組が 1 つなら対応させる")
+    void pairsDefaultNamesThatOverlapAfterRemovingPrefix() throws Exception {
+        AnalysisTestSupport.Ran ran = built("25", sources(
+                "@lombok.experimental.Accessors(prefix = \"m\") @lombok.Builder"
+                        + " @lombok.NoArgsConstructor @lombok.AllArgsConstructor public class Svc {"
+                        + " @lombok.Builder.Default int mXOffset = Util.helper();"
+                        + " @lombok.Builder.Default int mOffset = Util.plain(); }",
+                BUILD));
+
+        assertEdges(ran,
+                "a.Use#build() -> a.Svc#builder()",
+                "a.Use#build() -> a.Svc$SvcBuilder#build()",
+                "a.Svc#<init>() -> a.Util#helper()",
+                "a.Svc#<init>() -> a.Util#plain()",
+                "a.Svc$SvcBuilder#build() -> a.Util#helper()",
+                "a.Svc$SvcBuilder#build() -> a.Util#plain()");
+    }
+
+    @Test
     @DisplayName("$default$ の名前に当たるフィールドが 2 つあるときは、対応を推測しない")
     void doesNotGuessAmbiguousDefaultName() throws Exception {
         Path classes = compile("25", sources(
@@ -481,6 +500,9 @@ class BuilderDefaultEdgeTest {
         "'@lombok.Value' | '' | false",
         "'@lombok.experimental.FieldDefaults(makeFinal = true)' | 'String s;' | false",
         "'@lombok.experimental.FieldDefaults(makeFinal = false)' | 'String s;' | true",
+        "'@lombok.Value @lombok.experimental.FieldDefaults(makeFinal = false)' | 'String s;' | true",
+        "'@lombok.Value @lombok.experimental.FieldDefaults(level = lombok.AccessLevel.PRIVATE)' | 'String s;' | true",
+        "'@lombok.Value @lombok.experimental.FieldDefaults(makeFinal = true)' | 'String s;' | false",
     })
     @DisplayName(".class が無いときの必須の field は、Lombok と同じに数える")
     void countsRequiredFieldsLikeLombok(String annotation, String member, boolean linked) throws Exception {
@@ -524,6 +546,34 @@ class BuilderDefaultEdgeTest {
                         "a.Use#build() -> a.Svc#builder()",
                         "a.Use#build() -> a.Svc$SvcBuilder#build()"),
                 edgesFromJar(workspace, classes));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "import static lombok.Builder.*;",
+        "import static lombok.Builder.*; import static miss.O.Default;",
+    })
+    @DisplayName("Lombok が classpath に無く、static の * の import だけでは Default と判定しない")
+    void ignoresStaticWildcardImportWithoutLombok(String imports) throws Exception {
+        Path workspace = write(starSources(imports)).toRealPath();
+        Path classes = Files.createDirectories(temp.resolve("classes"));
+
+        assertEquals(List.of("a.Svc#<init>() -> a.Util#helper()"), edgesFromJar(workspace, classes));
+    }
+
+    @Test
+    @DisplayName("Lombok が classpath にあっても、static の * の import だけでは Default と判定しない")
+    void ignoresStaticWildcardImportResolvedByLombok() throws Exception {
+        AnalysisTestSupport.Ran ran = unbuilt(temp, starSources("import static lombok.Builder.*;"));
+
+        assertEdges(ran, "a.Svc#<init>() -> a.Util#helper()");
+    }
+
+    private static Map<String, String> starSources(String imports) {
+        return Map.of(
+                "a/Util.java", "package a; " + UTIL,
+                "a/Svc.java", "package a; import lombok.Builder; " + imports
+                        + " @Builder public class Svc { @Default int x = Util.helper(); }");
     }
 
     /** test の JVM には Lombok があるので、Lombok が無い解析は実 jar を子 process で起動する。 */

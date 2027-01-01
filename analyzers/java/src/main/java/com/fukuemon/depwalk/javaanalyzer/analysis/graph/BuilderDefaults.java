@@ -94,6 +94,11 @@ final class BuilderDefaults {
         return Optional.ofNullable(defaultNamesByType.computeIfAbsent(type, this::defaultNames).get(variable));
     }
 
+    /** 型ごとの対応付けの結果を捨てて、走査した compilation unit の AST を参照し続けないようにする。 */
+    void forgetTypes() {
+        defaultNamesByType.clear();
+    }
+
     private static boolean isAnnotatedDefault(Node type, FieldDeclaration declaration) {
         return annotated(declaration, BUILDER_DEFAULT)
                 && type instanceof NodeWithAnnotations<?> annotatedType
@@ -116,6 +121,11 @@ final class BuilderDefaults {
                 .filter(name -> name.startsWith(DEFAULT_PREFIX))
                 .map(name -> name.substring(DEFAULT_PREFIX.length()))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
+        // constraint: classfile がソースと合うときは本当の組も候補に含むので、1 つに決まる組は本当の組である。
+        Optional<Map<VariableDeclarator, String>> paired = onlyPairing(variables, unmatched);
+        if (paired.isPresent()) {
+            return paired.get();
+        }
         for (VariableDeclarator variable : variables) {
             if (unmatched.remove(variable.getNameAsString())) {
                 names.put(variable, variable.getNameAsString());
@@ -134,6 +144,39 @@ final class BuilderDefaults {
             }
         }
         return names;
+    }
+
+    /**
+     * すべての field と名前を 1 対 1 に結ぶ組がちょうど 1 つのときに、その組を返す。field と結べる名前は、
+     * field 名か、prefix を除いた field 名である。組が無いときと 2 つ以上あるときは empty。
+     */
+    private static Optional<Map<VariableDeclarator, String>> onlyPairing(
+            List<VariableDeclarator> variables, Set<String> names) {
+        if (variables.size() != names.size()) {
+            return Optional.empty();
+        }
+        Map<VariableDeclarator, String> pairs = new IdentityHashMap<>();
+        Set<String> open = new LinkedHashSet<>(names);
+        // constraint: 組が 1 つだけなら、残りの中に候補が 1 つの field が常にある。無くなったら決まらない。
+        boolean progressed = true;
+        while (progressed) {
+            progressed = false;
+            for (VariableDeclarator variable : variables) {
+                if (pairs.containsKey(variable)) {
+                    continue;
+                }
+                String field = variable.getNameAsString();
+                List<String> candidates = open.stream()
+                        .filter(name -> name.equals(field) || removesPrefixTo(field, name))
+                        .toList();
+                if (candidates.size() == 1) {
+                    pairs.put(variable, candidates.getFirst());
+                    open.remove(candidates.getFirst());
+                    progressed = true;
+                }
+            }
+        }
+        return pairs.size() == variables.size() ? Optional.of(pairs) : Optional.empty();
     }
 
     /**
@@ -224,9 +267,13 @@ final class BuilderDefaults {
      * 移すので、この annotation がある field は初期化子が無いものとして扱う。{@code $} で始まる名前は数えない。
      */
     private static boolean hasRequiredField(Node type, NodeWithAnnotations<?> annotatedType) {
-        boolean finalByDefault = annotated(annotatedType, VALUE) || annotatedType.getAnnotations().stream()
+        List<AnnotationExpr> fieldDefaults = annotatedType.getAnnotations().stream()
                 .filter(annotation -> names(annotation, FIELD_DEFAULTS))
-                .anyMatch(BuilderDefaults::makesFinal);
+                .toList();
+        // constraint: 型に @FieldDefaults があると、Lombok は @Value によって field を final にしない。
+        boolean finalByDefault = fieldDefaults.isEmpty()
+                ? annotated(annotatedType, VALUE)
+                : fieldDefaults.stream().anyMatch(BuilderDefaults::makesFinal);
         return BinaryNames.membersOf(type).stream().anyMatch(member -> isRequiredField(member, finalByDefault));
     }
 
@@ -341,11 +388,31 @@ final class BuilderDefaults {
 
     private static boolean names(AnnotationExpr annotation, String fqn) {
         try {
-            return annotation.resolve().getQualifiedName().replace('$', '.').equals(fqn);
+            return annotation.resolve().getQualifiedName().replace('$', '.').equals(fqn)
+                    && !importedOnlyByStaticWildcard(annotation, fqn);
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return writtenNames(annotation, fqn);
         }
+    }
+
+    /**
+     * 単純名の annotation を {@code fqn} として取り込むのが、static の {@code *} の import だけか。
+     * javac はこの import で解決するが、Lombok は読まない。
+     */
+    private static boolean importedOnlyByStaticWildcard(AnnotationExpr annotation, String fqn) {
+        String written = annotation.getNameAsString();
+        if (written.indexOf('.') >= 0) {
+            return false;
+        }
+        List<ImportDeclaration> matching = annotation.findCompilationUnit()
+                .map(unit -> unit.getImports().stream()
+                        .filter(i -> i.isAsterisk()
+                                ? (i.getNameAsString() + "." + written).equals(fqn)
+                                : i.getName().getIdentifier().equals(written))
+                        .toList())
+                .orElse(List.of());
+        return !matching.isEmpty() && matching.stream().allMatch(i -> i.isStatic() && i.isAsterisk());
     }
 
     /** 型を解決できない annotation を、書かれた名前と import で判定する。 */
@@ -368,8 +435,9 @@ final class BuilderDefaults {
             return (single.get().getNameAsString() + tail).equals(fqn);
         }
         // constraint: static import は入れ子の型も取り込める。同じ名前の method だけのこともあるので、他を打ち消さない。
+        // constraint: Lombok は static の * の import を読まない。
         return imports.stream().anyMatch(i -> i.isAsterisk()
-                ? (i.getNameAsString() + "." + written).equals(fqn)
+                ? !i.isStatic() && (i.getNameAsString() + "." + written).equals(fqn)
                 : i.isStatic() && i.getName().getIdentifier().equals(head)
                         && (i.getNameAsString() + tail).equals(fqn));
     }

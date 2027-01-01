@@ -191,6 +191,7 @@ public final class CallGraphBuilder {
                 .orElseThrow(() -> new IllegalStateException("compilation unit without storage path"));
         walk(cu, new WalkContext(null, List.of(), false));
         reportedDeclarations.clear();
+        builderDefaults.forgetTypes();
     }
 
     // 呼び出しの種類ごとに処理を分けた class が、walk の文脈をそのまま受け取るため package-private にする。

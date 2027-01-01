@@ -65,8 +65,10 @@ public final class GraphAccumulator {
     private final Set<String> splitInitializerIds = new HashSet<>();
     /** {@code @Builder.Default} の初期化子を実行する builder の method の呼び出し。登録順が線の出力順になる。 */
     private final List<BuildCall> buildCalls = new ArrayList<>();
-    /** 呼び出しの有無によらず {@code @Builder.Default} の初期化子の線を出す、builder の method と、生成される
-     * {@code <init>()}。key は methodId で、登録順が線の出力順になる。 */
+    /**
+     * 呼び出しの有無によらず {@code @Builder.Default} の初期化子の線を出す、builder の method と、生成される
+     * {@code <init>()}。key は methodId で、登録順が線の出力順になる。
+     */
     private final Map<String, RunnerMethod> runnerMethods = new LinkedHashMap<>();
 
     /**
@@ -236,8 +238,8 @@ public final class GraphAccumulator {
     }
 
     /**
-     * {@code fields} の初期化子を実行する builder の method か、生成される {@code <init>()} を登録する。{@link #linkInitializerRuns} が、呼び出しの
-     * 有無によらず、この method から初期化子の呼び出し先への線を足す。
+     * {@code fields} の初期化子を実行する builder の method か、生成される {@code <init>()} を登録する。
+     * {@link #linkInitializerRuns} が、呼び出しの有無によらず、この method から初期化子の呼び出し先への線を足す。
      */
     void addRunnerMethod(MethodSymbol method, String ownerBinaryName, List<String> fields) {
         runnerMethods.putIfAbsent(method.methodId(), new RunnerMethod(method, ownerBinaryName, fields));
