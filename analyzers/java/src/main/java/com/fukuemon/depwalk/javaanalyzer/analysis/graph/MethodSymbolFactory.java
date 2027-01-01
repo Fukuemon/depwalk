@@ -154,16 +154,19 @@ final class MethodSymbolFactory {
     }
 
     String ensureDefaultConstructorNode(Node enclosingType) {
+        MethodSymbol symbol = buildDefaultConstructorSymbol(enclosingType);
+        accumulator.addNode(symbol);
+        return symbol.methodId();
+    }
+
+    /** ソースに書かれていない引数なしの constructor の node を、登録せずに作る。 */
+    MethodSymbol buildDefaultConstructorSymbol(Node enclosingType) {
         String declaringBinaryName = BinaryNames.forTypeLikeNode(enclosingType);
         String signature = MethodIds.signature(declaringBinaryName, MethodIds.CONSTRUCTOR_TOKEN, List.of());
-        String methodId = MethodIds.methodId(signature);
-        if (!accumulator.hasNode(methodId)) {
-            String qualifiedName = declaringBinaryName.replace('$', '.') + "." + MethodIds.CONSTRUCTOR_TOKEN;
-            accumulator.addNode(MethodSymbol.of(
-                    methodId, "java", "constructor", qualifiedName, signature,
-                    sourceLocations.sourceLocationOf(enclosingType), null));
-        }
-        return methodId;
+        String qualifiedName = declaringBinaryName.replace('$', '.') + "." + MethodIds.CONSTRUCTOR_TOKEN;
+        return MethodSymbol.of(
+                MethodIds.methodId(signature), "java", "constructor", qualifiedName, signature,
+                sourceLocations.sourceLocationOf(enclosingType), null);
     }
 
     MethodSymbol buildJavacMethodSymbol(AttributionResult attribution, JavacCallIndex.ResolvedCall resolved) {

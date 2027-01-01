@@ -15,14 +15,18 @@ import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Lombok の {@code @Builder.Default} を付けたフィールドの初期化子を、どの method が実行するかを判定する。
- * Lombok は初期化子を static の {@code $default$<フィールド名>} に移すので、これを呼ぶ method が実行する。
+ * Lombok は初期化子を static の {@code $default$} で始まる method に移すので、これを呼ぶ method が実行する。
+ * {@code $default$} の後ろは、フィールド名か、{@code accessors.prefix} を除いた名前である。
  * {@code @Builder} を constructor か method に付けた形と {@code @SuperBuilder} のクラスは対象にしない。
  */
 final class BuilderDefaults {
@@ -32,9 +36,43 @@ final class BuilderDefaults {
     private static final String BUILDER_DEFAULT = "lombok.Builder.Default";
     private static final String NO_ARGS_CONSTRUCTOR = "lombok.NoArgsConstructor";
     private static final String REQUIRED_ARGS_CONSTRUCTOR = "lombok.RequiredArgsConstructor";
-    private static final String NON_NULL = "lombok.NonNull";
+    private static final String VALUE = "lombok.Value";
+    private static final String FIELD_DEFAULTS = "lombok.experimental.FieldDefaults";
+    private static final String NON_FINAL = "lombok.experimental.NonFinal";
+    // constraint: Lombok 1.18.46 が @RequiredArgsConstructor で非 null とみなす annotation の一覧。
+    private static final List<String> NON_NULL = List.of(
+            "android.annotation.NonNull",
+            "android.support.annotation.NonNull",
+            "android.support.annotation.RecentlyNonNull",
+            "androidx.annotation.NonNull",
+            "androidx.annotation.RecentlyNonNull",
+            "com.android.annotations.NonNull",
+            "com.google.firebase.database.annotations.NotNull",
+            "com.mongodb.lang.NonNull",
+            "com.sun.istack.NotNull",
+            "com.unboundid.util.NotNull",
+            "edu.umd.cs.findbugs.annotations.NonNull",
+            "io.micrometer.core.lang.NonNull",
+            "io.reactivex.annotations.NonNull",
+            "io.reactivex.rxjava3.annotations.NonNull",
+            "jakarta.annotation.Nonnull",
+            "javax.annotation.Nonnull",
+            "libcore.util.NonNull",
+            "lombok.NonNull",
+            "org.checkerframework.checker.nullness.qual.NonNull",
+            "org.checkerframework.checker.nullness.compatqual.NonNullDecl",
+            "org.checkerframework.checker.nullness.compatqual.NonNullType",
+            "org.codehaus.commons.nullanalysis.NotNull",
+            "org.eclipse.jdt.annotation.NonNull",
+            "org.jetbrains.annotations.NotNull",
+            "org.jmlspecs.annotation.NonNull",
+            "org.jspecify.annotations.NonNull",
+            "org.netbeans.api.annotations.common.NonNull",
+            "org.springframework.lang.NonNull",
+            "reactor.util.annotation.NonNull");
 
     private final ProjectBytecodeMemberIndex bytecodeIndex;
+    private final Map<Node, Map<VariableDeclarator, String>> defaultNamesByType = new IdentityHashMap<>();
 
     BuilderDefaults(ProjectBytecodeMemberIndex bytecodeIndex) {
         this.bytecodeIndex = bytecodeIndex;
@@ -45,25 +83,102 @@ final class BuilderDefaults {
             String ownerBinaryName, List<String> fields) {
     }
 
-    /** {@code type} の field {@code declaration} の初期化子を、Lombok が {@code $default$} に移すか。 */
-    boolean isDefault(Node type, FieldDeclaration declaration, VariableDeclarator variable) {
-        if (!annotated(declaration, BUILDER_DEFAULT)
-                || !(type instanceof NodeWithAnnotations<?> annotatedType)
-                || !annotated(annotatedType, BUILDER)) {
-            return false;
+    /**
+     * {@code type} の field {@code variable} の初期化子を Lombok が移す method の、{@code $default$} より後ろの名前。
+     * 移さないときと、名前とフィールドの対応が 1 つに決まらないときは empty。classfile が無いときはフィールド名。
+     */
+    Optional<String> defaultName(Node type, FieldDeclaration declaration, VariableDeclarator variable) {
+        if (!isAnnotatedDefault(type, declaration)) {
+            return Optional.empty();
         }
-        return bytecodeIndex.classfileMethods(BinaryNames.forTypeLikeNode(type))
-                .map(methods -> methods.stream()
-                        .anyMatch(method -> method.name().equals(DEFAULT_PREFIX + variable.getNameAsString())))
-                .orElse(true);
+        return Optional.ofNullable(defaultNamesByType.computeIfAbsent(type, this::defaultNames).get(variable));
+    }
+
+    private static boolean isAnnotatedDefault(Node type, FieldDeclaration declaration) {
+        return annotated(declaration, BUILDER_DEFAULT)
+                && type instanceof NodeWithAnnotations<?> annotatedType
+                && annotated(annotatedType, BUILDER);
+    }
+
+    private Map<VariableDeclarator, String> defaultNames(Node type) {
+        List<VariableDeclarator> variables = BinaryNames.membersOf(type).stream()
+                .filter(member -> member instanceof FieldDeclaration field && isAnnotatedDefault(type, field))
+                .flatMap(member -> ((FieldDeclaration) member).getVariables().stream())
+                .toList();
+        Map<VariableDeclarator, String> names = new IdentityHashMap<>();
+        Optional<List<ClassfileMethod>> methods = bytecodeIndex.classfileMethods(BinaryNames.forTypeLikeNode(type));
+        if (methods.isEmpty()) {
+            variables.forEach(variable -> names.put(variable, variable.getNameAsString()));
+            return names;
+        }
+        Set<String> unmatched = methods.get().stream()
+                .map(ClassfileMethod::name)
+                .filter(name -> name.startsWith(DEFAULT_PREFIX))
+                .map(name -> name.substring(DEFAULT_PREFIX.length()))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        for (VariableDeclarator variable : variables) {
+            if (unmatched.remove(variable.getNameAsString())) {
+                names.put(variable, variable.getNameAsString());
+            }
+        }
+        // constraint: prefix の設定は lombok.config にも書けるので読まず、名前から逆に対応させる。
+        List<VariableDeclarator> rest = variables.stream().filter(variable -> !names.containsKey(variable)).toList();
+        for (String name : unmatched) {
+            List<VariableDeclarator> candidates = rest.stream()
+                    .filter(variable -> removesPrefixTo(variable.getNameAsString(), name))
+                    .toList();
+            if (candidates.size() == 1 && unmatched.stream()
+                    .filter(other -> removesPrefixTo(candidates.getFirst().getNameAsString(), other))
+                    .count() == 1) {
+                names.put(candidates.getFirst(), name);
+            }
+        }
+        return names;
     }
 
     /**
-     * {@code field} の初期化子を実行する constructor の methodId。classfile が無いときは、
+     * Lombok がいずれかの prefix を除くと {@code field} が {@code name} になるか。prefix が文字で終わるときは、
+     * 次の文字が小文字の位置では区切らない。除いた後の先頭の文字は小文字にする。
+     */
+    private static boolean removesPrefixTo(String field, String name) {
+        for (int length = 1; length < field.length(); length++) {
+            char next = field.charAt(length);
+            if (Character.isLetter(field.charAt(length - 1)) && Character.isLowerCase(next)) {
+                continue;
+            }
+            if (name.equals(Character.toLowerCase(next) + field.substring(length + 1))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * classfile が無い {@code type} で、生成される引数なしの constructor が実行する初期化子の名前。
+     * その constructor が生成されないときは空。
+     */
+    List<String> generatedConstructorDefaults(Node type) {
+        if (bytecodeIndex.classfileMethods(BinaryNames.forTypeLikeNode(type)).isPresent()
+                || !generatesDefaultConstructor(type)) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        for (BodyDeclaration<?> member : BinaryNames.membersOf(type)) {
+            if (member instanceof FieldDeclaration declaration) {
+                for (VariableDeclarator variable : declaration.getVariables()) {
+                    defaultName(type, declaration, variable).ifPresent(result::add);
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * {@code defaultName} の初期化子を実行する constructor の methodId。classfile が無いときは、
      * {@code @NoArgsConstructor} か、必須の field が無い {@code @RequiredArgsConstructor} が生成する
      * 引数なしの constructor だけを返す。
      */
-    Set<String> runnerConstructorIds(Node type, String field) {
+    Set<String> runnerConstructorIds(Node type, String defaultName) {
         String owner = BinaryNames.forTypeLikeNode(type);
         Set<String> result = new LinkedHashSet<>();
         Optional<List<ClassfileMethod>> methods = bytecodeIndex.classfileMethods(owner);
@@ -73,7 +188,7 @@ final class BuilderDefaults {
             }
             return result;
         }
-        ClassfileMethod.StaticCall initializer = new ClassfileMethod.StaticCall(owner, DEFAULT_PREFIX + field);
+        ClassfileMethod.StaticCall initializer = new ClassfileMethod.StaticCall(owner, DEFAULT_PREFIX + defaultName);
         for (ClassfileMethod method : methods.get()) {
             if (method.name().equals(MethodIds.CONSTRUCTOR_TOKEN) && method.staticCalls().contains(initializer)) {
                 result.add(constructorId(owner, method.parameterTypes()));
@@ -86,11 +201,14 @@ final class BuilderDefaults {
         if (!(type instanceof NodeWithAnnotations<?> annotatedType)) {
             return false;
         }
-        return annotated(annotatedType, NO_ARGS_CONSTRUCTOR)
-                || annotatedType.getAnnotations().stream()
-                        .filter(annotation -> names(annotation, REQUIRED_ARGS_CONSTRUCTOR))
-                        .anyMatch(annotation -> !deniesAccess(annotation))
-                && BinaryNames.membersOf(type).stream().noneMatch(BuilderDefaults::isRequiredField);
+        return hasAccessible(annotatedType, NO_ARGS_CONSTRUCTOR)
+                || hasAccessible(annotatedType, REQUIRED_ARGS_CONSTRUCTOR) && !hasRequiredField(type, annotatedType);
+    }
+
+    private static boolean hasAccessible(NodeWithAnnotations<?> type, String constructorAnnotation) {
+        return type.getAnnotations().stream()
+                .filter(annotation -> names(annotation, constructorAnnotation))
+                .anyMatch(annotation -> !deniesAccess(annotation));
     }
 
     /** {@code access = AccessLevel.NONE} は constructor を生成しない。 */
@@ -102,16 +220,33 @@ final class BuilderDefaults {
     }
 
     /**
-     * {@code @RequiredArgsConstructor} が引数にする field か。Lombok は {@code @Builder.Default} の初期化子を
-     * 移すので、この annotation がある field は初期化子が無いものとして扱う。
+     * {@code @RequiredArgsConstructor} が引数にする field があるか。Lombok は {@code @Builder.Default} の初期化子を
+     * 移すので、この annotation がある field は初期化子が無いものとして扱う。{@code $} で始まる名前は数えない。
      */
-    private static boolean isRequiredField(BodyDeclaration<?> member) {
-        if (!(member instanceof FieldDeclaration field) || field.isStatic()
-                || !(field.isFinal() || annotated(field, NON_NULL))) {
+    private static boolean hasRequiredField(Node type, NodeWithAnnotations<?> annotatedType) {
+        boolean finalByDefault = annotated(annotatedType, VALUE) || annotatedType.getAnnotations().stream()
+                .filter(annotation -> names(annotation, FIELD_DEFAULTS))
+                .anyMatch(BuilderDefaults::makesFinal);
+        return BinaryNames.membersOf(type).stream().anyMatch(member -> isRequiredField(member, finalByDefault));
+    }
+
+    private static boolean makesFinal(AnnotationExpr annotation) {
+        return annotation.isNormalAnnotationExpr() && annotation.asNormalAnnotationExpr().getPairs().stream()
+                .anyMatch(pair -> pair.getNameAsString().equals("makeFinal")
+                        && pair.getValue().toString().equals("true"));
+    }
+
+    private static boolean isRequiredField(BodyDeclaration<?> member, boolean finalByDefault) {
+        if (!(member instanceof FieldDeclaration field) || field.isStatic()) {
             return false;
         }
-        return annotated(field, BUILDER_DEFAULT)
-                || field.getVariables().stream().anyMatch(variable -> variable.getInitializer().isEmpty());
+        boolean isFinal = field.isFinal() || finalByDefault && !annotated(field, NON_FINAL);
+        if (!isFinal && NON_NULL.stream().noneMatch(nonNull -> annotated(field, nonNull))) {
+            return false;
+        }
+        return field.getVariables().stream()
+                .filter(variable -> !variable.getNameAsString().startsWith("$"))
+                .anyMatch(variable -> annotated(field, BUILDER_DEFAULT) || variable.getInitializer().isEmpty());
     }
 
     /** {@code type} の引数なしの constructor が、いずれかの {@code @Builder.Default} の初期化子を実行するか。 */
@@ -122,13 +257,14 @@ final class BuilderDefaults {
                 continue;
             }
             for (VariableDeclarator variable : declaration.getVariables()) {
-                if (!isDefault(type, declaration, variable)) {
+                Optional<String> name = defaultName(type, declaration, variable);
+                if (name.isEmpty()) {
                     continue;
                 }
                 if (defaultConstructor == null) {
                     defaultConstructor = constructorId(BinaryNames.forTypeLikeNode(type), List.of());
                 }
-                if (runnerConstructorIds(type, variable.getNameAsString()).contains(defaultConstructor)) {
+                if (runnerConstructorIds(type, name.get()).contains(defaultConstructor)) {
                     return true;
                 }
             }
@@ -231,7 +367,10 @@ final class BuilderDefaults {
         if (single.isPresent()) {
             return (single.get().getNameAsString() + tail).equals(fqn);
         }
-        return imports.stream()
-                .anyMatch(i -> !i.isStatic() && i.isAsterisk() && (i.getNameAsString() + "." + written).equals(fqn));
+        // constraint: static import は入れ子の型も取り込める。同じ名前の method だけのこともあるので、他を打ち消さない。
+        return imports.stream().anyMatch(i -> i.isAsterisk()
+                ? (i.getNameAsString() + "." + written).equals(fqn)
+                : i.isStatic() && i.getName().getIdentifier().equals(head)
+                        && (i.getNameAsString() + tail).equals(fqn));
     }
 }

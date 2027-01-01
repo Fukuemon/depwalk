@@ -417,6 +417,115 @@ class BuilderDefaultEdgeTest {
                 ran.byType("callEdge").stream().map(BuilderDefaultEdgeTest::edgeText).toList());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"@lombok.NoArgsConstructor", "@lombok.RequiredArgsConstructor"})
+    @DisplayName(".class が無く、ソースの constructor もあるときは、生成される <init>() から出る")
+    void linksGeneratedConstructorBesideSourceConstructor(String annotation) throws Exception {
+        AnalysisTestSupport.Ran ran = unbuilt(temp, sources(
+                "@lombok.Builder @lombok.AllArgsConstructor " + annotation + " public class Svc { "
+                        + DEFAULT_AND_PLAIN + " Svc(String s) {} }",
+                "void str() { new Svc(\"a\"); }"));
+
+        assertEdges(ran,
+                "a.Use#str() -> a.Svc#<init>(java.lang.String)",
+                "a.Svc#<init>(java.lang.String) -> a.Util#plain()",
+                "a.Svc#<init>() -> a.Util#helper()");
+        assertEquals(1, ran.byType("methodSymbol").stream()
+                .filter(record -> "java:a.Svc#<init>()".equals(record.get("methodId")))
+                .count());
+    }
+
+    @Test
+    @DisplayName("accessors の prefix で $default$ の名前がフィールド名と違っても、build() から出る")
+    void matchesDefaultNameWithoutAccessorPrefix() throws Exception {
+        AnalysisTestSupport.Ran ran = built("25", sources(
+                "@lombok.experimental.Accessors(prefix = {\"m\", \"_\"}) @lombok.Builder public class Svc {"
+                        + " @lombok.Builder.Default int mX = Util.helper();"
+                        + " @lombok.Builder.Default int _y = Util.other();"
+                        + " @lombok.Builder.Default int mlow = Util.plain(); }",
+                BUILD, "void all() { new Svc(1, 2, 3); }"));
+
+        assertEdges(ran,
+                "a.Use#all() -> a.Svc#<init>(int,int,int)",
+                "a.Use#build() -> a.Svc#builder()",
+                "a.Use#build() -> a.Svc$SvcBuilder#build()",
+                "a.Svc$SvcBuilder#build() -> a.Util#helper()",
+                "a.Svc$SvcBuilder#build() -> a.Util#other()",
+                "a.Svc$SvcBuilder#build() -> a.Util#plain()");
+    }
+
+    @Test
+    @DisplayName("$default$ の名前に当たるフィールドが 2 つあるときは、対応を推測しない")
+    void doesNotGuessAmbiguousDefaultName() throws Exception {
+        Path classes = compile("25", sources(
+                "@lombok.Builder public class Svc { @lombok.Builder.Default int x = Util.helper(); }"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                write(sources("@lombok.Builder public class Svc {"
+                        + " @lombok.Builder.Default int mX = Util.helper();"
+                        + " @lombok.Builder.Default int aX = Util.other(); }")),
+                AnalysisTestSupport.classpathMetadata(classes.toString(), lombokJar()));
+
+        assertEdges(ran,
+                "a.Svc#<init>() -> a.Util#helper()",
+                "a.Svc#<init>() -> a.Util#other()");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "'' | '@org.springframework.lang.NonNull String s;' | false",
+        "'' | '@org.jetbrains.annotations.NotNull String s;' | false",
+        "'' | '@lombok.NonNull String $s;' | true",
+        "'' | 'final int $f;' | true",
+        "'@lombok.Value' | '' | false",
+        "'@lombok.experimental.FieldDefaults(makeFinal = true)' | 'String s;' | false",
+        "'@lombok.experimental.FieldDefaults(makeFinal = false)' | 'String s;' | true",
+    })
+    @DisplayName(".class が無いときの必須の field は、Lombok と同じに数える")
+    void countsRequiredFieldsLikeLombok(String annotation, String member, boolean linked) throws Exception {
+        AnalysisTestSupport.Ran ran = unbuilt(temp, Map.of(
+                "a/Util.java", "package a; " + UTIL,
+                "a/Svc.java", "package a; @lombok.Builder @lombok.AllArgsConstructor"
+                        + " @lombok.RequiredArgsConstructor " + annotation + " public class Svc {"
+                        + (annotation.contains("Value") ? " @lombok.Builder.Default int x = Util.helper(); "
+                                : " @lombok.Builder.Default @lombok.experimental.NonFinal int x = Util.helper(); ")
+                        + member + " }"));
+
+        assertEquals(
+                linked ? List.of("a.Svc#<init>() -> a.Util#helper()") : List.of(),
+                ran.byType("callEdge").stream().map(BuilderDefaultEdgeTest::edgeText).toList());
+    }
+
+    @Test
+    @DisplayName(".class が無く、@NoArgsConstructor の access が NONE のときは、<init>() から出ない")
+    void ignoresNoArgsConstructorWithoutAccess() throws Exception {
+        AnalysisTestSupport.Ran ran = unbuilt(temp, sources(
+                "@lombok.Builder @lombok.AllArgsConstructor"
+                        + " @lombok.NoArgsConstructor(access = lombok.AccessLevel.NONE) public class Svc { "
+                        + "@lombok.Builder.Default int x = Util.helper(); }"));
+
+        assertEdges(ran);
+    }
+
+    @Test
+    @DisplayName("Lombok が classpath に無くても、static import した Default を判定する")
+    void readsStaticImportOfDefault() throws Exception {
+        Map<String, String> sources = Map.of(
+                "a/Util.java", "package a; " + UTIL,
+                "a/Svc.java", "package a; import lombok.Builder; import static lombok.Builder.Default;"
+                        + " @Builder public class Svc { @Default int x = Util.helper(); }",
+                "a/Use.java", "package a; public class Use { " + BUILD + " }");
+        Path classes = compile("25", sources);
+        Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata(classes.toString());
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(write(sources), metadata);
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertEdges(ran,
+                "a.Use#build() -> a.Svc#builder()",
+                "a.Use#build() -> a.Svc$SvcBuilder#build()",
+                "a.Svc$SvcBuilder#build() -> a.Util#helper()");
+    }
+
     private static Map<String, String> sources(String svc, String... useMembers) {
         return Map.of(
                 "a/Util.java", "package a; " + UTIL,

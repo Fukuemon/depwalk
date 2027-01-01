@@ -49,6 +49,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -408,20 +409,21 @@ public final class CallGraphBuilder {
     private void walkInitializer(Node node, List<String> callers, WalkContext ctx) {
         Node type = ctx.enclosingTypeNode();
         if (!(node instanceof FieldDeclaration declaration) || declaration.getVariables().stream()
-                .noneMatch(variable -> builderDefaults.isDefault(type, declaration, variable))) {
+                .allMatch(variable -> builderDefaults.defaultName(type, declaration, variable).isEmpty())) {
             recurseChildren(node, ctx);
             return;
         }
         addBuildMethods(BinaryNames.forTypeLikeNode(type));
+        addGeneratedDefaultConstructor(type, callers);
         for (VariableDeclarator variable : declaration.getVariables()) {
-            if (!builderDefaults.isDefault(type, declaration, variable)) {
+            Optional<String> name = builderDefaults.defaultName(type, declaration, variable);
+            if (name.isEmpty()) {
                 walk(variable, ctx);
                 continue;
             }
-            String field = variable.getNameAsString();
             GraphAccumulator.DefaultInitializer previous = accumulator.beginDefaultInitializer(
-                    BinaryNames.forTypeLikeNode(type), field, callers,
-                    builderDefaults.runnerConstructorIds(type, field));
+                    BinaryNames.forTypeLikeNode(type), name.get(), callers,
+                    builderDefaults.runnerConstructorIds(type, name.get()));
             try {
                 walk(variable, ctx);
             } finally {
@@ -437,7 +439,22 @@ public final class CallGraphBuilder {
             return;
         }
         for (BuilderDefaults.BuildMethod build : builderDefaults.buildMethodsOf(ownerBinaryName)) {
-            accumulator.addBuildMethod(buildMethodSymbol(owner, build), ownerBinaryName, build.fields());
+            accumulator.addRunnerMethod(buildMethodSymbol(owner, build), ownerBinaryName, build.fields());
+        }
+    }
+
+    /**
+     * classfile が無く、ソースの constructor と並んで生成される {@code <init>()} がある class では、その
+     * constructor からも {@code @Builder.Default} の初期化子の線を出すように登録する。
+     */
+    private void addGeneratedDefaultConstructor(Node type, List<String> callers) {
+        List<String> names = builderDefaults.generatedConstructorDefaults(type);
+        if (names.isEmpty()) {
+            return;
+        }
+        MethodSymbol constructor = methodSymbols.buildDefaultConstructorSymbol(type);
+        if (!callers.contains(constructor.methodId())) {
+            accumulator.addRunnerMethod(constructor, BinaryNames.forTypeLikeNode(type), names);
         }
     }
 

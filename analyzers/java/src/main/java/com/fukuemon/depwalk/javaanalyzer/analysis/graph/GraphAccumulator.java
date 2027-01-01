@@ -65,8 +65,9 @@ public final class GraphAccumulator {
     private final Set<String> splitInitializerIds = new HashSet<>();
     /** {@code @Builder.Default} の初期化子を実行する builder の method の呼び出し。登録順が線の出力順になる。 */
     private final List<BuildCall> buildCalls = new ArrayList<>();
-    /** {@code @Builder.Default} の初期化子を実行する builder の method。key は methodId で、登録順が線の出力順になる。 */
-    private final Map<String, BuildMethodNode> buildMethods = new LinkedHashMap<>();
+    /** 呼び出しの有無によらず {@code @Builder.Default} の初期化子の線を出す、builder の method と、生成される
+     * {@code <init>()}。key は methodId で、登録順が線の出力順になる。 */
+    private final Map<String, RunnerMethod> runnerMethods = new LinkedHashMap<>();
 
     /**
      * 1 つのクラスのインスタンス初期化子が出した線。どのソースの constructor からも同じ線が出るので、
@@ -110,7 +111,7 @@ public final class GraphAccumulator {
             List<String> fields, boolean addsCallerEdge) {
     }
 
-    private record BuildMethodNode(MethodSymbol symbol, String ownerBinaryName, List<String> fields) {
+    private record RunnerMethod(MethodSymbol symbol, String ownerBinaryName, List<String> fields) {
     }
 
     private record DefaultField(String ownerBinaryName, String field) {
@@ -235,11 +236,11 @@ public final class GraphAccumulator {
     }
 
     /**
-     * {@code fields} の初期化子を実行する builder の method を登録する。{@link #linkInitializerRuns} が、呼び出しの
+     * {@code fields} の初期化子を実行する builder の method か、生成される {@code <init>()} を登録する。{@link #linkInitializerRuns} が、呼び出しの
      * 有無によらず、この method から初期化子の呼び出し先への線を足す。
      */
-    void addBuildMethod(MethodSymbol method, String ownerBinaryName, List<String> fields) {
-        buildMethods.putIfAbsent(method.methodId(), new BuildMethodNode(method, ownerBinaryName, fields));
+    void addRunnerMethod(MethodSymbol method, String ownerBinaryName, List<String> fields) {
+        runnerMethods.putIfAbsent(method.methodId(), new RunnerMethod(method, ownerBinaryName, fields));
     }
 
     private InitializerRun runOf(CallSiteId site, SourceLocation callSite, Map<String, Object> metadata,
@@ -290,7 +291,7 @@ public final class GraphAccumulator {
     /**
      * 登録した呼び出しのうち、初期化子から線が 1 本以上出ているものについて、初期化子の {@code <init>()}
      * への線を足す。同じ呼び出し式が同じ相手に出した線があれば足さない。
-     * builder の method の呼び出しには、呼び出し元からの線を足す。{@link #addBuildMethod} の method からは、
+     * builder の method の呼び出しには、呼び出し元からの線を足す。{@link #addRunnerMethod} の method からは、
      * {@code @Builder.Default} の初期化子の呼び出し先への線を足す。
      * ソースに constructor があるクラスと、{@link #addSplitInitializer} のクラスの初期化子の線は、
      * {@code .class} にだけある constructor からも出す。
@@ -306,7 +307,7 @@ public final class GraphAccumulator {
         linkBuildCalls(queued, queue);
         linkClassOnlyConstructors();
         linkDefaultRunners();
-        linkBuildMethods();
+        linkRunnerMethods();
     }
 
     private void linkQueued(Set<Initializer> queued, Deque<Initializer> queue) {
@@ -380,8 +381,8 @@ public final class GraphAccumulator {
         }
     }
 
-    private void linkBuildMethods() {
-        for (BuildMethodNode method : buildMethods.values()) {
+    private void linkRunnerMethods() {
+        for (RunnerMethod method : runnerMethods.values()) {
             if (!runsCalls(method.ownerBinaryName(), method.fields())) {
                 continue;
             }
