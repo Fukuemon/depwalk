@@ -218,7 +218,21 @@ class RelocatedTypeTest {
         Path jar = AnalysisTestSupport.buildJar(temp, "lib", Map.of(
                 "d/Own0.java", "package d; public class Own0 { public static void h() {} public static void jarOnly() {} }"));
 
-        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT).jar(jar));
+        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT).library(jar));
+
+        assertEdges(List.of(OWN_EDGE, "java:d.Use#u() -> java:d.Own0#jarOnly()"), ran);
+    }
+
+    @Test
+    @DisplayName("依存の classpath のディレクトリに同じ完全修飾名の型があれば、.class の型を呼び出し先にする")
+    void typeAlsoInClasspathDirectory(@TempDir Path temp) throws Exception {
+        Map<String, String> sources = sources(SECONDARY, OWN, "", "Own0.h(); Own0.jarOnly();");
+        Path classes = temp.resolve("lib-classes");
+        AnalysisTestSupport.compileFixture(temp.resolve("lib-src"), classes, AnalysisTestSupport.FIXTURE_RELEASE,
+                List.of(), Map.of("d/Own0.java",
+                        "package d; public class Own0 { public static void h() {} public static void jarOnly() {} }"));
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT).library(classes));
 
         assertEdges(List.of(OWN_EDGE, "java:d.Use#u() -> java:d.Own0#jarOnly()"), ran);
     }
@@ -235,26 +249,6 @@ class RelocatedTypeTest {
         AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT));
 
         assertEdges(List.of("java:d.Use#u() -> java:d.A#a()", "java:d.Use#u() -> java:d.B#b()"), ran);
-    }
-
-    @Test
-    @DisplayName("型を調べる途中で javac が失敗しても、呼び出しの索引を使う")
-    void failureWhileFindingTypes(@TempDir Path temp) throws Exception {
-        // constraint: 条件式の中の lambda の引数の型は javac の索引でだけ解決するので、索引を使えないと線が出ない。
-        Map<String, String> sources = sources("p0/src/d/Own0.java", "public class Own0 { Own0 self() { return this; } }",
-                "", "");
-        sources.put("p1/src/d/Use.java", "package d; public class Use { java.util.function.Function<Own0, Object> run("
-                + "java.util.function.Function<Own0, Object> g) { return g != null ? g : o -> o.self(); } }");
-        String deep = "p0/src/zzz/Deep.java";
-        Path file = temp.resolve("workspace/" + deep);
-        Files.createDirectories(file.getParent());
-        // javac の parser は、この深さの式で例外を投げる。
-        Files.writeString(file, "package zzz; class Deep { int x = " + "(".repeat(50_000) + "1" + ")".repeat(50_000)
-                + "; }");
-
-        AnalysisTestSupport.Ran ran = run(temp, sources, new Layout(NONE_BUILT).exclude(List.of(deep)));
-
-        assertEdges(List.of("java:d.Use#run(java.util.function.Function) -> java:d.Own0#self()"), ran);
     }
 
     private static void assertEdges(List<String> expected, AnalysisTestSupport.Ran ran) {
@@ -288,8 +282,8 @@ class RelocatedTypeTest {
         private Map<String, String> rewritten = Map.of();
         /** build が classes output へコンパイルしないファイル。 */
         private List<String> notCompiled = List.of();
-        /** 全ての project の compile classpath の先頭に置く jar。 */
-        private List<Path> jars = List.of();
+        /** 全ての project の compile classpath の先頭に置く jar かディレクトリ。 */
+        private List<Path> libraries = List.of();
         private List<String> exclude;
 
         Layout(IntPredicate built) {
@@ -311,8 +305,8 @@ class RelocatedTypeTest {
             return this;
         }
 
-        Layout jar(Path jar) {
-            jars = List.of(jar);
+        Layout library(Path library) {
+            libraries = List.of(library);
             return this;
         }
 
@@ -343,7 +337,7 @@ class RelocatedTypeTest {
             });
             List<Integer> visible =
                     layout.dependencies.getOrDefault(i, IntStream.range(0, i).boxed().toList());
-            List<Path> classpath = new ArrayList<>(layout.jars);
+            List<Path> classpath = new ArrayList<>(layout.libraries);
             visible.forEach(dependency -> classpath.add(references.get(dependency)));
             // constraint: 未ビルドの project に依存する project も、ビルド済みの形を作れるように、workspace の外へコンパイルする。
             Path reference = temp.resolve("reference-" + name);
@@ -355,7 +349,7 @@ class RelocatedTypeTest {
                 AnalysisTestSupport.compileFixture(temp.resolve("output-" + name), classes,
                         AnalysisTestSupport.FIXTURE_RELEASE, classpath, compiled);
             }
-            List<Path> compileClasspath = new ArrayList<>(layout.jars);
+            List<Path> compileClasspath = new ArrayList<>(layout.libraries);
             visible.forEach(dependency -> compileClasspath.add(outputs.get(dependency)));
             projects.add(new MultiContextAnalysisTestSupport.Project(":" + name, workspace.resolve(name),
                     List.of(workspace.resolve(name + "/src")), compileClasspath, List.of(classes),

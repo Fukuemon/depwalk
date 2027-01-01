@@ -22,6 +22,7 @@ import java.io.Writer;
 import java.lang.classfile.ClassFile;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +34,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -3133,6 +3135,44 @@ class JavacCallIndexTest {
         } catch (Exception e) {
             return "<unreadable: " + e + ">";
         }
+    }
+
+    @Test
+    @DisplayName("型の名前と違うファイルにある型を調べる処理が失敗しても、呼び出しの索引を作る")
+    void failureWhileFindingRelocatedTypes() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("find-ws")).toRealPath();
+        Path file = write(workspace, "example/Simple.java", """
+                package example;
+                public class Simple {
+                    void a() { b(); }
+                    void b() {}
+                }
+                """);
+        Path dependencyRoot = Files.createDirectories(temp.resolve("find-dependency")).toRealPath();
+        write(dependencyRoot, "zzz/Relocated.java", "package zzz; class Relocated {}");
+        SourceSetAnalysisContext ctx = contextFor(workspace, List.of(), List.of(), "25", false);
+        JavaCompiler delegate = ToolProvider.getSystemJavaCompiler();
+        AtomicBoolean thrown = new AtomicBoolean();
+        JavaCompiler failingFindCompiler = (JavaCompiler) Proxy.newProxyInstance(
+                JavaCompiler.class.getClassLoader(), new Class<?>[] {JavaCompiler.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("getTask")) {
+                        for (Object unit : (Iterable<?>) args[5]) {
+                            if (((JavaFileObject) unit).toUri().getPath().endsWith("/Relocated.java")) {
+                                thrown.set(true);
+                                throw new IllegalStateException("find boom");
+                            }
+                        }
+                    }
+                    return method.invoke(delegate, args);
+                });
+
+        JavacCallIndex index = JavacCallIndex.buildWithCompiler(
+                workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)),
+                List.of(dependencyRoot), List.of(dependencyRoot), List.of(), () -> failingFindCompiler);
+
+        assertTrue(thrown.get());
+        assertTrue(index.isAvailable(), index::unavailableReason);
     }
 
     /** {@code getTask} で返した {@link com.sun.source.util.JavacTask} の {@code analyze()} 時に指定例外を投げるテスト用コンパイラ。 */

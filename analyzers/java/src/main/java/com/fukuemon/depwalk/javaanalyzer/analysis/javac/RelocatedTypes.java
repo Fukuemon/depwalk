@@ -83,7 +83,7 @@ final class RelocatedTypes {
      * <ul>
      * <li>コンパイルの対象のファイルの型</li>
      * <li>型の名前から決まる path のファイルが、どれかの source root にある型</li>
-     * <li>{@code .class} が {@code projectOutputs} か依存の jar にある型</li>
+     * <li>{@code .class} が {@code projectOutputs} か依存の classpath にある型</li>
      * </ul>
      * 読めないファイルは飛ばす。
      */
@@ -94,7 +94,7 @@ final class RelocatedTypes {
             List<Path> scanRoots,
             List<Path> contextFiles,
             List<Path> projectOutputs,
-            Predicate<String> dependencyJarClassFiles) throws IOException {
+            Predicate<String> dependencyClassFiles) throws IOException {
         Set<Path> compiled = contextFiles.stream().map(JavacCallIndex::normalizeReal).collect(Collectors.toSet());
         List<JavaFileObject> fileObjects = new ArrayList<>();
         for (Path root : scanRoots) {
@@ -139,7 +139,7 @@ final class RelocatedTypes {
                     URI uri = cu.getSourceFile().toUri();
                     boolean visible = sourceRoots.stream().anyMatch(r -> Files.isRegularFile(r.resolve(path + ".java")))
                             || projectOutputs.stream().anyMatch(o -> Files.exists(o.resolve(path + ".class")))
-                            || dependencyJarClassFiles.test(path + ".class");
+                            || dependencyClassFiles.test(path + ".class");
                     if (!visible && names.add(path)) {
                         found.add(new RelocatedType(Path.of(uri), packageName, simpleName));
                     }

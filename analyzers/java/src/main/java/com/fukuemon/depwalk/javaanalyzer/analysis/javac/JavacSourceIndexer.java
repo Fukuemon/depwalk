@@ -188,7 +188,8 @@ final class JavacSourceIndexer {
                     compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
                  StubbingFileManager fm = new StubbingFileManager(standardFm, stubber, stubbedByPath,
                          relocatedTypes(compiler, parseOptions, sourcePathEntries(context, dependencySourceRoots),
-                                 relocatedSourceRoots, contextFiles, projectOutputs, dependencyJarClassFiles))) {
+                                 relocatedSourceRoots, contextFiles, projectOutputs,
+                                 dependencyJarClassFiles.or(entry -> inClasspathDirectory(context, entry))))) {
                 List<JavaFileObject> compilationUnits = new ArrayList<>(contextFiles.size());
                 for (Path file : contextFiles) {
                     Path real = normalizeReal(file);
@@ -298,6 +299,10 @@ final class JavacSourceIndexer {
         }
     }
 
+    private static boolean inClasspathDirectory(SourceSetAnalysisContext context, String entry) {
+        return context.classpath().stream().anyMatch(path -> Files.isDirectory(path) && Files.exists(path.resolve(entry)));
+    }
+
     private static List<RelocatedTypes.RelocatedType> relocatedTypes(
             JavaCompiler compiler,
             List<String> parseOptions,
@@ -305,10 +310,10 @@ final class JavacSourceIndexer {
             List<Path> relocatedSourceRoots,
             List<Path> contextFiles,
             List<Path> projectOutputs,
-            Predicate<String> dependencyJarClassFiles) {
+            Predicate<String> dependencyClassFiles) {
         try {
             return RelocatedTypes.find(compiler, parseOptions, sourcePathEntries, relocatedSourceRoots,
-                    contextFiles, projectOutputs, dependencyJarClassFiles);
+                    contextFiles, projectOutputs, dependencyClassFiles);
         } catch (IOException | RuntimeException e) {
             // constraint: 型を調べる処理の失敗で、context の javac の索引を使えなくしない。
             rethrowIfOutOfMemory(e);
