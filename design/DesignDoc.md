@@ -45,7 +45,6 @@ ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライ�
 
 ## Assumptions and Constraints
 
-- 解析は静的解析で行い、実行時の情報には依存しない。
 - 今の設計は、グラフを図にする出力を持たない。製品の範囲に入れるかの検討は [PRD の Lower-Priority Goals](../PRD.md#lower-priority-goals) にある。
 - 対象は JVM の言語を先行させ、まず Java と Spring Boot を扱う。Kotlin、TypeScript、Vue、Go は将来の対象である。
 - 言語ごとの解析は、その言語のランタイムの上で動く独立した Analyzer のプロセスが担う。Core は特定の言語のランタイムに依存しない。
@@ -57,8 +56,7 @@ ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライ�
 
 ## Architecture
 
-誰が何のために使うかの L1 の図は [PRD の System Context](../PRD.md#system-context) にある。  
-次の図は、Core と Analyzer が別のプロセスで動き、STDIN と STDOUT の上の JSONL で通信する構成を示す。
+誰が何のために使うかの L1 の図は [PRD の System Context](../PRD.md#system-context) にある。
 
 ```mermaid
 flowchart TD
@@ -89,7 +87,6 @@ ADR: [Analyzer が error の record を出さずに異常終了したとき、Co
 ## Components
 
 Core は、呼び出しグラフの構築、探索、出力に責務を限り、解析の処理を持たない。  
-言語ごとの差は Analyzer に閉じ込める。  
 表の package は `core/internal` の下にある。  
 依存先の列は、下の生成の依存図と一致する。
 
@@ -118,7 +115,6 @@ Core は、呼び出しグラフの構築、探索、出力に責務を限り、
 
 ### Core の package の依存
 
-Core の `core/internal` の package の間の依存は、次の図のとおり。  
 図は手で描かず、`go list` の実際の import から `scripts/depgraph.sh` が生成して、下の生成の区間を置き換える。  
 図に出るのは本番のコードの import だけで、テストのコードの import は含まない。  
 再生成して差分が出る状態（図を更新し忘れた状態）は、lefthook の pre-commit と CI が drift として検出する。  
@@ -180,8 +176,7 @@ Core と Analyzer をプロセスで分ける判断と、Core を Go で実装�
 
 ### テストの層
 
-テストの層は、実行系のどこを担保するかで分ける。  
-次の図は、各テストが Core のプロセス、JSONL の境界、Analyzer のプロセスのどれを担保するかを示す。
+テストの層は、実行系のどこを担保するかで分ける。
 
 ```mermaid
 flowchart TB

@@ -59,7 +59,7 @@ JSONL の transport streaming と、request 単位での成功結果の公開を
   - Core と CLI は Analyzer 固有の code で分岐せず、汎用の表示に留める。
 
 Protocol と Model の具体的な schema は、この ADR では定めない。  
-record type ごとの field の定義と互換性の規則は、Analyzer Protocol の Design Doc が持つ。  
+record type ごとの field の定義と互換性の規則は、Analyzer Protocol の Design Doc にある。  
 Analyzer Protocol / SPI: [core/internal/protocol/DesignDoc.md](../core/internal/protocol/DesignDoc.md)
 
 ## Considered Options

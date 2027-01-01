@@ -27,19 +27,19 @@ Gradle Tooling API は、外部のプログラムから Gradle に build を評�
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - 利用者が `--source-root` を書かなかったときに、解析の対象のソースを見つける方法
 - 型の解決に要る classpath を得る場所
 - Gradle を呼ぶことで生じる副作用（build logic の評価）の扱い
 - 対応する Gradle と JVM のバージョンの範囲と、範囲の外のときの失敗の分類
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - 得た source root と classpath を使った型の解決。
-  - [解析エンジンの文書](../analysis/DesignDoc.md) が持つ。
+  - [解析エンジンの文書](../analysis/DesignDoc.md) にある。
 - request の metadata の key の一覧。
-  - [Protocol への写像の文書](../protocol/DesignDoc.md#metadata-契約) が持つ。
+  - [Protocol への写像の文書](../protocol/DesignDoc.md#metadata-契約) にある。
 
 ## Design
 
@@ -79,7 +79,7 @@ source language level は、compile の task の `release` を優先し、なけ
 
 ### Gradle と JVM の互換の範囲
 
-Java と Gradle の version は、次の 4 つの軸に分ける。  
+Java と Gradle の version は、次の軸に分ける。  
 **軸をまたいだ推測と代用を禁止する。**
 
 1. Analyzer の runtime の JDK: JDK 25 に固定する。
@@ -172,7 +172,7 @@ Gradle の distribution を取得するときに Tooling API が JVM の標準�
 
 ### discovery の失敗の reason
 
-discovery の失敗は、どれも `JAVA_GRADLE_MODEL_ERROR` の fatal にし、次の 6 つの安定した reason で区別する。  
+discovery の失敗は、どれも `JAVA_GRADLE_MODEL_ERROR` の fatal にし、次の安定した reason で区別する。  
 error record の metadata は、`reason` と、失敗した段階の `phase` を持つ。
 
 | `reason`                     | `phase`         | 出る場面                                                                                       |
@@ -210,7 +210,7 @@ model が source root を返した後に、除外と検証を経て有効な roo
 
 ## Verification
 
-Gradle と daemon の JVM の互換は、`analyzers/java/build.gradle.kts` の `gradleCompatibilityTest` の task が、次の 3 つの anchor で確認する。
+Gradle と daemon の JVM の互換は、`analyzers/java/build.gradle.kts` の `gradleCompatibilityTest` の task が、次の anchor で確認する。
 
 - Gradle `7.6.5` と daemon の JDK 8
   - この anchor は、`gradleJavaHome` の方式で daemon の JVM を固定し、override が `gradle.properties` と同じく働くことを確認する。

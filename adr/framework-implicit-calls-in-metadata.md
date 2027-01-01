@@ -4,7 +4,7 @@
 
 変更の影響の調査は、edge が 1 本欠けると答えが間違う。  
 それに対して、framework が実行時に起動する暗黙の呼び出しは、そのままでは edge にならない。  
-実環境の検証用のプロジェクト（Gradle の multi-project、7 つの project、call site が 52,411 件）を測り、次の 3 つが分かった。
+実環境の検証用のプロジェクト（Gradle の multi-project、7 つの project、call site が 52,411 件）を測り、次のことが分かった。
 
 1. アノテーション駆動の entry point を、未解決と区別できない。
 2. イベントの publish から listener への伝播が途切れる。
@@ -37,7 +37,7 @@ listener の parameter の型が型変数か、型引数の付いた型のとき
 
 ### 3. イベントの edge は、broadcast の意味論の専用の規則で表す
 
-- 曖昧とみなす listener は、次の 2 つにする。
+- 曖昧とみなす listener は、次のとおりにする。
   - 条件つきの listener
   - generics で過剰に一致しうる listener。listener の parameter の型が型変数か、型引数の付いた型のものを指す。
 - どちらにも当たらない listener への edge は、複数でもどれも確定（`resolution: unique`）にする。

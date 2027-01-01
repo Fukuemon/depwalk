@@ -32,7 +32,7 @@ node .claude/hooks/docs/hooks/check-history.mts
 node .claude/hooks/docs/hooks/check-links.mts
 ```
 
-手元では直した文書に掛ける。CI の textlint が見る範囲と、その理由は [context/conventions.md の Check Exclusions](context/conventions.md#check-exclusions) にある。
+ローカル環境では直した文書に掛ける。CI の textlint が見る範囲と、その理由は [context/conventions.md の Check Exclusions](context/conventions.md#check-exclusions) にある。
 
 `prh.yml` か `.textlintrc.json` を変えたときは、全文書に掛ける。
 

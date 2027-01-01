@@ -14,7 +14,7 @@ verified_commit: d44c349300a64279c33deec4daf393184b19e42c
 ## Overview
 
 探索は、[Graph Engine](../graph/DesignDoc.md) が持つ呼び出しグラフを、起点のメソッドから edge をたどって、関係するメソッドを集める処理である。  
-方向は 2 つある。
+方向は次のとおり。
 
 - caller の方向は、このメソッドを呼んでいるのは誰かをさかのぼる。変更の影響の範囲を知りたいときに使う。
 - callee の方向は、このメソッドが何を呼んでいるかを下る。処理の流れを追いたいときに使う。
@@ -23,13 +23,12 @@ verified_commit: d44c349300a64279c33deec4daf393184b19e42c
 ただし呼び出しは循環しうる。  
 A が B を呼び、B が A を呼ぶとき、無限にたどらないための打ち切りが要る。
 
-この文書は、Graph Engine が持つ node と edge を入力に、探索の API、結果のモデル、打ち切りの意味を定める。  
 結果のモデルの契約は、到達 node 集合、到達 edge 集合、`cycle` 注釈、`depthLimit` cutoff の 4 つである。  
 呼び出し元と呼び出し先を網羅的に列挙する成功条件は [PRD の Success Metrics](../../../PRD.md#success-metrics) にあり、全体の構成は [Design Doc](../../../design/DesignDoc.md#components) にある。
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - caller の方向と callee の方向の探索の API
 - 探索の方向、起点のメソッド、深さの上限、探索順序（BFS か DFS）の受け取り
@@ -38,16 +37,16 @@ A が B を呼び、B が A を呼ぶとき、無限にたどらないための�
 - 深さの上限に達したことの検出。打ち切りの情報を結果に含める。
 - Graph Engine が公開する読み取りの API を通した探索。Graph の内部の構造に依存しない。
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - Java のソースの解析、型の解決、DI の解決
-  - [Java Analyzer の Design Doc](../../../analyzers/java/DesignDoc.md) が持つ。
+  - [Java Analyzer の Design Doc](../../../analyzers/java/DesignDoc.md) にある。
 - Analyzer Protocol、SPI、Model の schema
-  - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md) が持つ。
+  - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md) にある。
 - Output Engine の表現の形式
-  - Console と JSON の表示の規則は [Output の Design Doc](../output/DesignDoc.md) が持つ。
+  - Console と JSON の表示の規則は [Output の Design Doc](../output/DesignDoc.md) にある。
 - CLI の `depwalk analyze` の引数、終了コード、エラーの表示
-  - flag と終了コードの判別は [CLI の Design Doc の責務の配置](../cli/DesignDoc.md#責務の配置) が持つ。
+  - flag と終了コードの判別は [CLI の Design Doc の責務の配置](../cli/DesignDoc.md#責務の配置) にある。
 - 永続的なストア、キャッシュ、並列の探索、分散の処理
 
 ## Design

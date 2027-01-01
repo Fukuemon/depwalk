@@ -31,8 +31,7 @@ Java Analyzer は、[PRD の Success Metrics](../../PRD.md#success-metrics) の�
 - Spring の DI を経由する呼び出し先の解決。
 - 2 つ目以降の言語の Analyzer を足すときに、Core の変更を `language` の値の追加に限ること。
 
-この文書は、Java Analyzer の全体（実装の基盤、内部の package 構成と外部ライブラリの隔離、起動の契約、性能の方針）を持つ。  
-個別の規則は次の 3 つの文書にある。
+個別の規則は次の文書にある。
 
 - [discovery](src/main/java/com/fukuemon/depwalk/javaanalyzer/discovery/DesignDoc.md): 解析の対象のソースと classpath を決める（Gradle の build model と安全の境界）。
 - [解析エンジン](src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md): ソースから呼び出し関係を解決する（型の解決、Spring の DI、完全性）。
@@ -42,7 +41,7 @@ Java Analyzer は、[PRD の Success Metrics](../../PRD.md#success-metrics) の�
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - JavaParser による AST の解析と型の解決、および javac の呼び出し先索引による呼び出し先の解決で、静的な呼び出しを抽出する。
 - 抽出の結果を、Analyzer Protocol の JSONL のスキーマ（`methodSymbol`、`callEdge`、`diagnostic`、`error`）で stdout へ出力する。
@@ -55,23 +54,23 @@ Java Analyzer は、[PRD の Success Metrics](../../PRD.md#success-metrics) の�
 - parse、resolution、生成された member を含む call inventory の完全性の gate
 - framework が起動する暗黙の呼び出しの解決（entry point の分類、イベントの edge、callable invocation）
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - 共通の契約（SPI、Protocol、Model のスキーマ）の定義と変更。
-  - [Analyzer Protocol の Design Doc](../../core/internal/protocol/DesignDoc.md) が持つ。
+  - [Analyzer Protocol の Design Doc](../../core/internal/protocol/DesignDoc.md) にある。
 - グラフの探索。
-  - [Traversal の Design Doc](../../core/internal/traversal/DesignDoc.md) が持つ。
+  - [Traversal の Design Doc](../../core/internal/traversal/DesignDoc.md) にある。
 - 出力の整形。
-  - [Output の Design Doc](../../core/internal/output/DesignDoc.md) が持つ。
+  - [Output の Design Doc](../../core/internal/output/DesignDoc.md) にある。
 - SootUp への call graph の生成の委任。
   - SootUp に任せる範囲は「解析の 3 段」の節にある。
 - Reflection、AspectJ Runtime、実行時の Proxy の動的な解析。
   - 全体の Non-Goals に当たる。
   - ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](../../adr/fail-on-incomplete-analysis.md)
 - CLI の引数の完全な仕様（出力の形式、探索の方向、深さの上限などの flag の体系）。
-  - [CLI の Design Doc](../../core/internal/cli/DesignDoc.md) が持つ。
+  - [CLI の Design Doc](../../core/internal/cli/DesignDoc.md) にある。
 - CLI の flag と環境変数による起動のコマンドの解決。
-  - [CLI の Design Doc の「Analyzer の起動コマンドの解決と分割」](../../core/internal/cli/DesignDoc.md#analyzer-の起動コマンドの解決と分割) が持つ。
+  - [CLI の Design Doc の「Analyzer の起動コマンドの解決と分割」](../../core/internal/cli/DesignDoc.md#analyzer-の起動コマンドの解決と分割) にある。
 
 ## Design
 
@@ -155,8 +154,6 @@ classpath が欠けると、型の分からない呼び出しが増え、edge �
 
 ### 内部の package 構成と外部ライブラリの隔離
 
-次の図は、`javaanalyzer` の下の package の構成と、外部のライブラリがどの package に入るかを示す。
-
 ```mermaid
 flowchart TB
     subgraph ja["javaanalyzer"]
@@ -237,8 +234,7 @@ flowchart TB
 
 ### 起動から結果を返すまで
 
-次の図は、Core が Analyzer を 1 回呼んだときの全体の流れを示す。  
-各段の規則は下位の 3 つの文書にある。
+各段の規則は下位の文書にある。
 
 ```mermaid
 sequenceDiagram
@@ -318,8 +314,6 @@ sequenceDiagram
 
 ### Interface Dispatch と Spring DI の解決の流れ
 
-次の図は、call site から実装の候補を絞り込み、候補の edge を統合するまでの流れを示す。
-
 ```mermaid
 flowchart TD
     Parse["JavaParser: call site と宣言型 edge を生成"] --> Form{"static 呼び出しか<br/>super.m() / super::m?"}
@@ -361,7 +355,7 @@ Spring の絞り込みの後に、JavaParser の側で候補の edge を作り�
 
 ### 解析の手段の範囲
 
-呼び出しの抽出は、次の 2 つの手段を重ねて行う。
+呼び出しの抽出は、次の手段を重ねて行う。
 
 - 静的な呼び出しの抽出: 呼び出し先は javac の索引を先に引き、javac の結果を使えないときに JavaParser の SymbolSolver と救済で解決する。型の解決や AST の走査には JavaParser を使う。
 - SootUp と Spring の解析: SootUp が型の階層、Interface Dispatch、Override の候補を補い、Spring の Bean と DI の解決が候補を絞り込む。
@@ -382,7 +376,7 @@ Reflection、AspectJ Runtime、実行時の Proxy のように、実行時の状
 確定できないときは、候補と未解決の理由を観測できるようにする。  
 ADR: [解決できない呼び出しが残る解析は部分の Graph を成功にせず、候補と未解決理由を観測可能にする](../../adr/fail-on-incomplete-analysis.md)
 
-静的に解けない framework の仕組みは、次の 2 つの規則で扱う。
+静的に解けない framework の仕組みは、次の規則で扱う。
 
 - Spring の条件アノテーション: `@Profile`、`@ConditionalOnProperty` などの条件アノテーションは、条件を評価せず、検出と記録だけを行う。
   - 条件付きの Bean も、無条件に候補として列挙し、条件付きである事実と条件の種別を metadata と diagnostic に記録する。
@@ -548,7 +542,7 @@ JUnit で、`analyzers/java/` の中で確認する。
 - **Spring Boot の fixture**: `testdata/fixtures/java/spring-project/` に、単一の source root の Spring の fixture を置く。
   - DI（constructor、field、setter の injection）、stereotype、`@Qualifier`、`@Primary` を含む。
   - 条件付きの Bean（`@Profile`、`@ConditionalOnProperty`）と、Spring Data の Repository を含む。
-- **Lombok と MyBatis の Mapper**: Spring Boot の fixture に、次の 2 つを含める。
+- **Lombok と MyBatis の Mapper**: Spring Boot の fixture に、次のクラスと interface を含める。
   - コンストラクタを Lombok（`@AllArgsConstructor`、`@RequiredArgsConstructor` など）で生成するクラス
   - MyBatis の `@Mapper` の interface
   - 前者は、自分のプロジェクトの compile 済みの class を通じた constructor injection の解決を検証する。

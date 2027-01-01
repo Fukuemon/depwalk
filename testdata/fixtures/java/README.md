@@ -56,7 +56,7 @@ jar --create --file fixture-lib.jar -C /tmp/depwalk-fixture-lib-classes .
 
 ## spring-project/
 
-実際の Spring の jar を classpath に入れて、DI と framework の暗黙の呼び出しを解く。classpath は、fixture の Gradle の task `writeDepwalkClasspath` が `build/depwalk-classpath.txt` に書く。CI は E2E の前にこの task を実行する。手元では次を実行する。
+実際の Spring の jar を classpath に入れて、DI と framework の暗黙の呼び出しを解く。classpath は、fixture の Gradle の task `writeDepwalkClasspath` が `build/depwalk-classpath.txt` に書く。CI は E2E の前にこの task を実行する。ローカル環境では次を実行する。
 
 ```sh
 ./analyzers/java/gradlew -p testdata/fixtures/java/spring-project writeDepwalkClasspath

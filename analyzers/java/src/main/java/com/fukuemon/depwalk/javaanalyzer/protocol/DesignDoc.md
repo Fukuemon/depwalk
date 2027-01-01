@@ -31,7 +31,7 @@ JSONL の wire schema そのものは [Analyzer Protocol の Design Doc](../../.
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - 同じメソッドが常に同じ ID になるための、名前の正規化
 - 継承や interface があるときに、呼び出しを**どの型のメソッド**として記録するか（帰属型）
@@ -39,12 +39,12 @@ JSONL の wire schema そのものは [Analyzer Protocol の Design Doc](../../.
 - 解析の中で起きた問題を報告する code
 - Java に固有の request の metadata の key
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - JSONL の wire schema、SPI、process contract。
-  - [Analyzer Protocol の Design Doc](../../../../../../../../../../core/internal/protocol/DesignDoc.md) が持つ。
+  - [Analyzer Protocol の Design Doc](../../../../../../../../../../core/internal/protocol/DesignDoc.md) にある。
 - どの呼び出しを解決するか（型の解決、Spring DI、暗黙の呼び出し）。
-  - [解析エンジンの文書](../analysis/DesignDoc.md) が持つ。
+  - [解析エンジンの文書](../analysis/DesignDoc.md) にある。
 
 ## Design
 
@@ -225,7 +225,7 @@ Spring のプロジェクトでは呼び出しの大半が interface を越え�
 ADR: [呼び出しの帰属型を宣言サイトで決め、宣言が scope の外のときだけレシーバの型へ引き上げる](../../../../../../../../../../adr/attribution-by-declaration-site.md)
 
 `callEdge.metadata.dispatch` に、呼び出しの種別を持たせる。  
-値は次の 4 つ。
+値は次のとおり。
 
 - `static`: static メソッドの呼び出し
 - `virtual`: 具象クラスの instance メソッド
@@ -355,7 +355,7 @@ sanitize の制約（ソースの本文、絶対 path、classpath の entry、cr
 
 call site に属さない欠けの `error.details` は、`metadata` に次の項目を持ち、`callKind` と診断の残りの 3 項目は持たない。
 
-- `reason`: 次の 2 つのどちらか。
+- `reason`: 次のどちらか。
   - `unresolved-declaration`: メソッドか constructor の宣言を resolve できない。
   - `spring-di-index-failed`: Spring DI の索引で例外が起き、その file の索引を見送った。
 - `target`: `unresolved-declaration` のときだけ、宣言の名前

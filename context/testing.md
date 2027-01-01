@@ -18,7 +18,7 @@ verified_commit: unverified
 テストの種類ごとに、保証することと置き場は次のとおり。  
 機能ごとのテストの観点は、対象のコードの隣の機能ごとの Design Doc にある。一覧は [Design Doc の Components](../design/DesignDoc.md#components) にある。
 
-| 種類                   | 置き場                                                                           | 保証すること                                                                                                                           |
+| 種類                   | ディレクトリ                                                                     | 保証すること                                                                                                                           |
 | ---------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Go の unit             | `core/internal/...`                                                              | Graph、Traversal、Output のロジック。JSONL の parse と validate。循環と深さの上限による探索の打ち切り                                  |
 | Go の process contract | `core/internal/analyzer` と fake analyzer                                        | Core から見た Analyzer のプロセスとの境界。JVM を使わずに確認する                                                                      |
@@ -34,7 +34,7 @@ verified_commit: unverified
   - ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の process SPI で結合する](../adr/analyzer-protocol-jsonl-spi.md)
 - 公開する API だけを検証するテストは、black-box（`package <pkg>_test`）にする。非公開の関数や seam に触る必要があるときだけ、同じ package に置く。
 
-`core/e2e/` のテストは、fixture の作り方で次の 3 つに分かれる。
+`core/e2e/` のテストは、fixture の作り方で次のように分かれる。
 
 | 系統             | fixture                                                                                           | 要るもの                                |
 | ---------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------- |
@@ -47,7 +47,7 @@ verified_commit: unverified
   - `--analyzer-meta classpath=` と `--analyzer-meta javaLanguageLevel=<level>` を渡す。
   - metadata がそのまま出力に出ることを見るときは、`--format json` の `nodes[].metadata` と `edges[].metadata` を比べる。
 
-Gradle の model の取得（Tooling API、daemon、provider の配布）を、実際の Gradle を起動して確認するテストは次の 4 つ。
+Gradle の model の取得（Tooling API、daemon、provider の配布）を、実際の Gradle を起動して確認するテストは次のとおり。
 
 | テスト                                                                                 | 層                               | 確認すること                                                                             | CI                 |
 | -------------------------------------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------- | ------------------ |
@@ -147,7 +147,7 @@ Java の unit テストが `ToolProvider.getSystemJavaCompiler()` で fixture �
   - 最初の Analyzer を入れたときの、言語によらない最初の配線は対象外にする。
 - Gradle の multi-project と、解析の完全性にかかわる変更では、次の Design Doc の Verification の観点を確認する。
   - [Analyzer Protocol](../core/internal/protocol/DesignDoc.md#verification)、[Graph](../core/internal/graph/DesignDoc.md#verification)、[Java Analyzer](../analyzers/java/DesignDoc.md#verification)、[discovery](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/discovery/DesignDoc.md#verification)
-- Gradle の対応範囲、Tooling API、custom model provider を変えるときは、手元で `gradleCompatibilityTest` を通す。CI では動かないためである。
+- Gradle の対応範囲、Tooling API、custom model provider を変えるときは、ローカル環境で `gradleCompatibilityTest` を通す。CI では動かないためである。
   - 確認することは [tech-stack.md の Upgrade Checks](tech-stack.md#upgrade-checks) にある。
 - 性能は、[Java Analyzer の Design Doc の「性能の計測」](../analyzers/java/DesignDoc.md#性能の計測) の方法で測る。SLO は手動のリリースの目標で、テストの合否の条件にしない。
 - ほかの変更ごとに足すテストの種類は未定。

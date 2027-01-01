@@ -3,7 +3,7 @@
 ## Context
 
 - Java Analyzer は、呼び出しの callee をどの型のメソッドとして記録するか（帰属型）を決める必要がある。
-  - 規則の全体は [Protocol への写像の Design Doc](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/protocol/DesignDoc.md) が持つ。
+  - 規則の全体は [Protocol への写像の Design Doc](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/protocol/DesignDoc.md) にある。
 - 継承では、override していないメソッドの宣言は継承元の型にあり、override したメソッドの宣言はその型にある。
 - 宣言が依存の jar の中にあるメソッドは、scope の外なので node にできない。
 - Spring のプロジェクトでは、呼び出しの大半が interface を越える。

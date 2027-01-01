@@ -15,7 +15,7 @@ JavaParser の型解決を無理に拡張するだけでは、source と bytecod
 
 ## Decision
 
-Java Analyzer へ、次の 2 つを 1 つの後続 feature として段階的に導入する。
+Java Analyzer へ、次の解析を 1 つの後続 feature として段階的に導入する。
 
 1. SootUp を用いて、source / bytecode / 依存 jar をまたぐ型階層と、Interface Dispatch / Override の候補を補う。
 2. Spring の Bean 定義と注入規則を解析し、注入点の静的型から得た dispatch 候補を、実際の Bean の候補へ絞り込む。
@@ -36,7 +36,7 @@ Spring DI 側が dispatch 候補の表現と正規化に依存し、両者で sy
 
 SootUp は、型階層・override・interface の実装候補の索引としてのみ使う。  
 call graph の生成と call inventory の完全性の判定は、Java Analyzer が担う。  
-理由は次の 4 つ。
+理由は次のとおり。
 
 - 責務境界と整合する。
   - JavaParser が source AST・呼び出し式・symbol の抽出を担い、SootUp が型階層・override・実装候補の補完を担う分担を保つ。

@@ -23,7 +23,7 @@ ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の p
 
 ## Scope
 
-持つものは次のとおり。
+対象は次のとおり。
 
 - Core から Analyzer へ渡す `analysisRequest` の record
 - Analyzer から Core へ返す `methodSymbol`、`callEdge`、`diagnostic`、`error` の record
@@ -32,13 +32,13 @@ ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の p
 - `schemaVersion`、未知の field、互換性を壊す変更の方針
 - Protocol contract test で確認する観点
 
-持たないものは次のとおり。
+対象外は次のとおり。
 
 - Java に固有の AST の解析、型の解決、DI の解決の方式
-  - [Java Analyzer の Design Doc](../../../analyzers/java/DesignDoc.md) が持つ。
+  - [Java Analyzer の Design Doc](../../../analyzers/java/DesignDoc.md) にある。
 - Graph Engine、Traversal Engine、Output Engine の内部の構造
 - 出力の表現
-  - 表示の規則と View への変換は [Output の Design Doc](../output/DesignDoc.md) が持つ。
+  - 表示の規則と View への変換は [Output の Design Doc](../output/DesignDoc.md) にある。
 - Core の実装の言語、package manager、test framework
 - Reflection、AspectJ の Runtime、実行時の Proxy の動的な解析
 - capability の handshake と negotiation。1 つの request に 1 つのプロセスを起動する形に限る。
@@ -51,8 +51,6 @@ ADR: [Core と Analyzer を別プロセスにし、JSONL over STDIN/STDOUT の p
 Protocol は STDIN と STDOUT の上の JSONL で、1 行を 1 record として扱う。  
 すべての record は `schemaVersion` と `recordType` を必須の field に持つ。  
 現行の `schemaVersion` は `"1"` である。
-
-次の図は、Core と Analyzer の間を流れる record の向きを示す。
 
 ```mermaid
 sequenceDiagram
@@ -270,8 +268,7 @@ Core は、Analyzer の内部のライブラリと言語のランタイムに依
 
 ### 解析の流れ
 
-次の図は、Core が要求を作ってから Graph を公開するか破棄するまでの流れを示す。  
-公開の条件の規則は、Graph の Design Doc が持つ。
+公開の条件の規則は、Graph の Design Doc にある。
 
 ```mermaid
 flowchart TD

@@ -32,7 +32,7 @@ verified_commit: 5dad40d699e6c0eb1c9c50dc3de02dabaa2240b4
 - `package.json`: 文書の整形とチェック、コミットのメッセージのチェック、Git のフックのツールと、`packageManager` の pnpm
 - `.github/workflows/ci.yml`: CI の JDK（setup-java の `java-version`）。Java の job は `mise.toml` を読まないので、`mise.toml` と揃える。
 
-Core の実装の基盤は ADR が持つ。  
+Core の実装の基盤は ADR にある。  
 ADR: [Core を Go と Go modules で実装し、依存を Cobra と標準ライブラリに絞る](../adr/core-implementation-foundation.md)
 
 Core（`core/`）のツールの役割は次のとおり。
@@ -102,7 +102,7 @@ Java Analyzer（`analyzers/java/`）のツールの役割は次のとおり。
 - `cd analyzers/java && ./gradlew shadowJar`: Java Analyzer の fat jar を `analyzers/java/build/libs/java-analyzer.jar` に作る。
 - `pnpm exec lefthook run pre-commit`: コミットの前のチェックをまとめて実行する。lefthook は `package.json` の devDependencies で入る。
 
-手元で Java のプロジェクトを解析するコマンドは次のとおり。  
+ローカル環境で Java のプロジェクトを解析するコマンドは次のとおり。  
 リポジトリのルートで、上の `go build -o` で作った `dist/depwalk` を使う。  
 flag の体系は [CLI の Design Doc](../core/internal/cli/DesignDoc.md) にある。
 
@@ -128,7 +128,7 @@ Gradle の対応範囲、Tooling API、custom model provider のバージョン�
   - `GradleVersionSupportTest` の `@CsvSource`（対象の範囲の境界と、daemon の JVM との互換の判定表）
   - `analyzers/java/build.gradle.kts` の `gradleCompatibilityTest` の `matrixJdkMajors` と `description`
   - `analyzers/java/build.gradle.kts` の `gradle-tooling-api` のバージョン。`BUNDLED_GRADLE_VERSION` と同じ値にする。
-- 現在の対象の範囲は、ADR ではなく Design Doc が持つ。
+- 現在の対象の範囲は、ADR ではなく Design Doc に書く。
 - `cd analyzers/java && ./gradlew gradleCompatibilityTest` で、anchor ごとの Gradle と daemon の JVM の組み合わせを確認する。
   - 確認する観点は、provider が読み込めること、model のフィールド、task を実行しないこと、出力の隔離、固定した Graph である。
 - provider が呼んでよい Gradle API は、対応範囲の下限の Gradle に存在し、上限までの Gradle で削除されていないものに限る。
