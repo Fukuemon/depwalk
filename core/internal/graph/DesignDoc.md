@@ -37,7 +37,7 @@ wire の record から graph の値型への変換と、staging Graph の公開�
 対象外は次のとおり。
 
 - `MethodSymbol`、`CallEdge`、`SourceLocation` の wire の schema
-  - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md) と Analyzer の process SPI の ADR が持つ。
+  - [Analyzer Protocol の Design Doc](../protocol/DesignDoc.md) と Analyzer の process SPI の ADR にある。
 - 探索の意味
   - [Traversal の Design Doc](../traversal/DesignDoc.md) にある。
 - 出力の形式ごとの表示の規則
