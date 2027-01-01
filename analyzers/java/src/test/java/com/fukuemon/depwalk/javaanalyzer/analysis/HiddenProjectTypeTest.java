@@ -227,10 +227,13 @@ class HiddenProjectTypeTest {
         assertTrue(edges(ran).contains("d.Use#u(a.A) -> " + callee), ran.records().toString());
     }
 
-    @ParameterizedTest(name = "argument={0}")
-    @ValueSource(strings = {"Own0.x()", "Own0.F", "new Own0()", "(Own0) null", "Own0.class"})
+    @ParameterizedTest(name = "argument={0}, built={1}")
+    @org.junit.jupiter.params.provider.CsvSource({
+            "Own0.x(), false", "Own0.F, false", "new Own0(), false", "(Own0) null, false", "Own0.class, false",
+            "Own0.x(), true", "Own0.F, true", "new Own0(), true", "(Own0) null, true", "Own0.class, true",
+    })
     @DisplayName("解決し直す呼び出しの引数が見えない型を直接指すときは、線を出さずに解決できない呼び出しにする")
-    void retryDropsCallReadingHiddenType(String argument) throws Exception {
+    void retryDropsCallReadingHiddenType(String argument, boolean built) throws Exception {
         Build build = library(
                 "public int m(Foo f, int n) { return 0; } public int m(Object o, int n) { return 0; }", "",
                 "void u(A a) { int k = a.m(" + argument + ", 1) + Gen.V; }",
@@ -242,9 +245,47 @@ class HiddenProjectTypeTest {
                 Map.of("a/A.java", build.p1().get("a/A.java")),
                 build.p2());
 
-        AnalysisTestSupport.Ran ran = analyze(hidden, false);
+        AnalysisTestSupport.Ran ran = analyze(hidden, built);
 
         assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("a.A#m(")), ran.records().toString());
+        assertEquals(1, ran.exitCode(), ran.records().toString());
+    }
+
+    // constraint: super(...) の文に javac が解決できない式を置きつつ、parser には引数の型が分かるように cast する。
+    @Test
+    @DisplayName("super(...) も、見えない型の overload があるときに解決し直して線を出す")
+    void retriesSuperInvocation() throws Exception {
+        Build build = library(
+                "public A(Foo f, int n) {} public A(int i, int j) {}", "",
+                "", Map.of());
+        Build subclass = new Build(build.p0(), build.p1(), Map.of("d/Use.java",
+                "package d; import a.*; public class Use extends A { Use() { super(1, (int) Gen.V); } }"));
+
+        AnalysisTestSupport.Ran ran = analyze(subclass, false);
+
+        assertTrue(edges(ran).contains("d.Use#<init>() -> a.A#<init>(int,int)"), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "public class Use extends A { Use() { super(Own0.x(), (int) Gen.V); } }",
+            "public class Use { Use(int i, int j) {} Use(Object o, int j) {}"
+                    + " Use() { this(Own0.x(), (int) Gen.V); } }",
+            "public class Use { void u() { new Own0((int) Gen.V); } }",
+    })
+    @DisplayName("constructor の解決し直しで見えない型を指すときは、線を出さずに解決できない呼び出しにする")
+    void retryDropsHiddenConstructorCall(String declaration) throws Exception {
+        String own = "package d; public class Own0 { public Own0(int n) {} public static int x() { return 0; } }";
+        Build build = new Build(
+                Map.of("q/Base.java", BASE, "q/Foo.java", FOO, "d/Own0.java", own),
+                Map.of("a/A.java", "package a; public class A {"
+                        + " public A(q.Foo f, int n) {} public A(Object o, int n) {} }"),
+                Map.of("d/Use.java", "package d; import a.*; " + declaration));
+
+        AnalysisTestSupport.Ran ran = analyze(build, false);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("-> a.A#<init>")
+                || edge.contains("-> d.Own0#<init>") || edge.contains("-> d.Use#<init>")), ran.records().toString());
         assertEquals(1, ran.exitCode(), ran.records().toString());
     }
 
