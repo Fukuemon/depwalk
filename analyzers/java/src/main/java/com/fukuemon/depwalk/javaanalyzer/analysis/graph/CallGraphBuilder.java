@@ -158,6 +158,8 @@ public final class CallGraphBuilder {
                 eventListenerIndex,
                 reachableOwners,
                 diagnostics,
+                wide,
+                () -> currentPath,
                 this::edgeCallers);
         this.dispatchCandidates = new DispatchCandidateEdgeEmitter(
                 accumulator,

@@ -11,7 +11,6 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
 import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.github.javaparser.resolution.types.ResolvedType;
 
@@ -21,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 /**
  * publish → listener の candidate edge を生成する (broadcast 意味論)。
@@ -40,6 +40,8 @@ final class EventEdgeEmitter {
     private final EventListenerIndex eventListenerIndex;
     private final ReachableOwners reachableOwners;
     private final UnresolvedDiagnostics diagnostics;
+    private final WideResolution wide;
+    private final Supplier<String> currentPath;
     /**
      * edge 出力に使える caller の解決 ({@link CallGraphBuilder} の edgeCallers)。
      * caller 不在時に {@code <clinit>} node を保証する副作用を含む。評価は突合結果の判定より
@@ -54,6 +56,8 @@ final class EventEdgeEmitter {
             EventListenerIndex eventListenerIndex,
             ReachableOwners reachableOwners,
             UnresolvedDiagnostics diagnostics,
+            WideResolution wide,
+            Supplier<String> currentPath,
             BiFunction<MethodCallExpr, CallGraphBuilder.WalkContext, List<String>> edgeCallers) {
         this.accumulator = accumulator;
         this.methodSymbols = methodSymbols;
@@ -61,6 +65,8 @@ final class EventEdgeEmitter {
         this.eventListenerIndex = eventListenerIndex;
         this.reachableOwners = reachableOwners;
         this.diagnostics = diagnostics;
+        this.wide = wide;
+        this.currentPath = currentPath;
         this.edgeCallers = edgeCallers;
     }
 
@@ -88,7 +94,7 @@ final class EventEdgeEmitter {
         try {
             ResolvedType argType = mce.getArgument(0).calculateResolvedType();
             if (argType.isReferenceType()) {
-                eventTypes = typeAndAncestors(argType.asReferenceType());
+                eventTypes = typeAndAncestors(mce.getArgument(0), argType.asReferenceType());
             }
             // 解決できた非 reference 引数 (null literal / primitive) はイベントではない。
             // 解決自体は成功しているため、診断は出さず黙って対象外にする。
@@ -145,9 +151,9 @@ final class EventEdgeEmitter {
     }
 
     /** receiver の静的型が {@code ApplicationEventPublisher} またはその subtype かを判定する。 */
-    private static boolean isEventPublisher(Expression scope) {
+    private boolean isEventPublisher(Expression scope) {
         try {
-            return isEventPublisherType(scope.calculateResolvedType());
+            return isEventPublisherType(scope, scope.calculateResolvedType());
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return false;
@@ -155,13 +161,12 @@ final class EventEdgeEmitter {
     }
 
     /** 暗黙 this receiver: 囲み型が publisher subtype なら対象とする。 */
-    private static boolean enclosingTypeIsEventPublisher(Node enclosingTypeNode) {
+    private boolean enclosingTypeIsEventPublisher(Node enclosingTypeNode) {
         if (!(enclosingTypeNode instanceof TypeDeclaration<?> td)) {
             return false;
         }
         try {
-            ResolvedReferenceTypeDeclaration resolved = td.resolve();
-            for (ResolvedReferenceType ancestor : resolved.getAllAncestors()) {
+            for (ResolvedReferenceType ancestor : ancestorsOf(td)) {
                 if (EVENT_PUBLISHER_TYPE.equals(ancestor.getQualifiedName())) {
                     return true;
                 }
@@ -173,7 +178,7 @@ final class EventEdgeEmitter {
         }
     }
 
-    private static boolean isEventPublisherType(ResolvedType type) {
+    private boolean isEventPublisherType(Expression scope, ResolvedType type) {
         if (!type.isReferenceType()) {
             return false;
         }
@@ -182,7 +187,7 @@ final class EventEdgeEmitter {
             return true;
         }
         try {
-            for (ResolvedReferenceType ancestor : reference.getAllAncestors()) {
+            for (ResolvedReferenceType ancestor : ancestorsOf(scope, reference)) {
                 if (EVENT_PUBLISHER_TYPE.equals(ancestor.getQualifiedName())) {
                     return true;
                 }
@@ -195,11 +200,11 @@ final class EventEdgeEmitter {
     }
 
     /** 引数の静的型とその型階層の raw binary name 列 (解決できた ancestor のみの best effort)。 */
-    private static List<String> typeAndAncestors(ResolvedReferenceType reference) {
+    private List<String> typeAndAncestors(Expression argument, ResolvedReferenceType reference) {
         Set<String> types = new LinkedHashSet<>();
         types.add(BinaryNames.erasureOf(reference));
         try {
-            for (ResolvedReferenceType ancestor : reference.getAllAncestors()) {
+            for (ResolvedReferenceType ancestor : ancestorsOf(argument, reference)) {
                 types.add(BinaryNames.erasureOf(ancestor));
             }
         } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
@@ -207,5 +212,44 @@ final class EventEdgeEmitter {
             // 部分的にしか解決できない階層は、解決できた prefix だけを保持する (raw 近似)。
         }
         return List.copyOf(types);
+    }
+
+    /**
+     * {@code expression} の型の親を返す。見える範囲で辿れないときは、依存をたどった範囲の同じ型で調べる。
+     * 実行時の候補は、見えない project の親を経ても届くため。どちらでも辿れないときは、見える範囲の例外を投げる。
+     */
+    private List<ResolvedReferenceType> ancestorsOf(Expression expression, ResolvedReferenceType type) {
+        try {
+            return type.getAllAncestors();
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            String name = BinaryNames.erasureOf(type);
+            List<ResolvedReferenceType> reachable = wide.inReachable(currentPath.get(), expression, node -> {
+                ResolvedType resolved = node.calculateResolvedType();
+                return resolved.isReferenceType()
+                                && BinaryNames.erasureOf(resolved.asReferenceType()).equals(name)
+                        ? resolved.asReferenceType().getAllAncestors()
+                        : null;
+            });
+            if (reachable == null) {
+                throw e;
+            }
+            return reachable;
+        }
+    }
+
+    /** {@link #ancestorsOf(Expression, ResolvedReferenceType)} の型宣言版。 */
+    private List<ResolvedReferenceType> ancestorsOf(TypeDeclaration<?> declaration) {
+        try {
+            return declaration.resolve().getAllAncestors();
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            List<ResolvedReferenceType> reachable = wide.inReachable(
+                    currentPath.get(), declaration, node -> node.resolve().getAllAncestors());
+            if (reachable == null) {
+                throw e;
+            }
+            return reachable;
+        }
     }
 }

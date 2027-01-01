@@ -65,14 +65,22 @@ public final class WideResolution {
      *
      * @return 解決し直せないか、{@code attempt} が {@code null} を返したとき {@code null}
      */
-    @SuppressWarnings("unchecked")
     <N extends Node, R> R retry(String path, N node, Function<N, R> attempt) {
+        return inReachable(path, node, counterpart -> readsHidden(counterpart) ? null : attempt.apply(counterpart));
+    }
+
+    /**
+     * {@link #retry} と同じく node を引くが、見えない型を読むかは調べない。型を決めた後に、その型の親だけを
+     * 依存をたどった範囲で調べる用途に使う。
+     */
+    @SuppressWarnings("unchecked")
+    <N extends Node, R> R inReachable(String path, N node, Function<N, R> attempt) {
         if (hidden.isEmpty() || node.getRange().isEmpty()) {
             return null;
         }
         try {
             Node counterpart = nodesOf(path).get(new NodeKey(node.getClass(), node.getRange().get()));
-            return counterpart == null || readsHidden(counterpart) ? null : attempt.apply((N) counterpart);
+            return counterpart == null ? null : attempt.apply((N) counterpart);
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
             return null;
