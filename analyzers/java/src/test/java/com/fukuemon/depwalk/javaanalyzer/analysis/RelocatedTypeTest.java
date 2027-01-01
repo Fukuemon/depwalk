@@ -178,18 +178,19 @@ class RelocatedTypeTest {
 
     static Stream<Arguments> nonUtf8Dependency() {
         return Stream.of(
-                Arguments.of("型の名前と違うファイル", SECONDARY, new Layout(NONE_BUILT)),
-                Arguments.of("型の名前のファイル", "p0/src/d/Own0.java", new Layout(NONE_BUILT)),
+                Arguments.of("型の名前と違うファイル", SECONDARY, new Layout(NONE_BUILT), List.of(OWN_EDGE)),
+                Arguments.of("型の名前のファイル", "p0/src/d/Own0.java", new Layout(NONE_BUILT), List.of(OWN_EDGE)),
                 Arguments.of("exclude した型の名前と違うファイル", SECONDARY,
-                        new Layout(NONE_BUILT).exclude(List.of(SECONDARY))),
+                        new Layout(NONE_BUILT).exclude(List.of(SECONDARY)), List.of()),
                 Arguments.of("exclude した workspace の外への symlink", SECONDARY,
-                        new Layout(NONE_BUILT).exclude(List.of(SECONDARY)).linkedOutside(SECONDARY)));
+                        new Layout(NONE_BUILT).exclude(List.of(SECONDARY)).linkedOutside(SECONDARY), List.of()));
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("nonUtf8Dependency")
-    @DisplayName("依存の UTF-8 でないファイルの型へ線を出し、複数の context が読んでも warning は 1 件にする")
-    void nonUtf8DependencyFile(String name, String file, Layout layout, @TempDir Path temp) throws Exception {
+    @DisplayName("依存のファイルが UTF-8 でないときは、同じ単純名の別の型へ線を出さず、warning を 1 件出す")
+    void nonUtf8DependencyFile(
+            String name, String file, Layout layout, List<String> edges, @TempDir Path temp) throws Exception {
         Map<String, String> sources = sources(file, "// café\n" + OWN, "import ext.*;", CALL);
 
         AnalysisTestSupport.Ran ran = run(temp, sources, layout.latin1(file));
@@ -199,9 +200,12 @@ class RelocatedTypeTest {
                 .map(d -> AnalysisTestSupport.<Map<String, Object>>field(d, "sourceLocation").get("path"))
                 .toList();
         assertAll(
-                () -> assertTrue(
+                // constraint: exclude した型は解析の対象の外になるので、線を出さない。
+                () -> assertEquals(edges,
                         ran.byType("callEdge").stream()
-                                .noneMatch(edge -> "java:ext.Own0#h()".equals(edge.get("calleeMethodId"))),
+                                .map(edge -> edge.get("callerMethodId") + " -> " + edge.get("calleeMethodId"))
+                                .distinct()
+                                .toList(),
                         () -> ran.records().toString()),
                 () -> assertEquals(List.of(file), warned, () -> ran.records().toString()),
                 () -> assertEquals(0, ran.exitCode()));

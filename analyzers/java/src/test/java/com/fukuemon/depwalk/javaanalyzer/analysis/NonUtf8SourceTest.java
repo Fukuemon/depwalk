@@ -122,22 +122,17 @@ class NonUtf8SourceTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("utf8")
-    @DisplayName("UTF-8 のファイルは、BOM があっても warning を出さない")
+    @DisplayName("ソースが全て UTF-8 のときは、BOM があっても warning を出さず線を出す")
     void utf8Source(String name, String prefix, @TempDir Path temp) throws Exception {
-        String caller = "package a;\n// café 表\npublic class T {\n  String run(Opt o) { return o.s(); }\n}\n";
-        Fixture fixture = new Fixture(temp).file("a/Opt.java", prefix + OPT).file("a/T.java", prefix + caller)
+        String local = "package a;\n// café 表\npublic class U {\n  static void g() {}\n  void run() { g(); }\n}\n";
+        Fixture fixture = new Fixture(temp).file("a/Opt.java", OPT).file("a/T.java", T)
+                .file("a/U.java", prefix + local)
                 // constraint: javac は BOM のあるソースをコンパイルできないので、classes は BOM の無い内容から作る。
-                .compiledAs("a/Opt.java", OPT)
-                .compiledAs("a/T.java", caller);
+                .compiledAs("a/U.java", local);
 
         AnalysisTestSupport.Ran ran = fixture.run();
 
-        // constraint: BOM のあるファイルは javac の索引を引けず、JavaParser の解決に進むので、線と UTF-8 の warning だけを確かめる。
-        assertAll(
-                () -> assertEquals(List.of("java:a.T#run(a.Opt) -> java:a.Opt#s()"), edges(ran),
-                        () -> ran.records().toString()),
-                () -> assertEquals(List.of(), warnedPaths(ran), () -> ran.records().toString()),
-                () -> assertEquals(0, ran.exitCode()));
+        assertReplaced(ran, List.of(T_EDGE, "java:a.U#run() -> java:a.U#g()"));
     }
 
     static Stream<Arguments> utf8() {
