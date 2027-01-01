@@ -322,6 +322,7 @@ Core は `code` を不透明な文字列として扱うため、code を増や�
 | `JAVA_MISSING_CLASSPATH`    | 明示の `sourceRoots` の request の `metadata` に classpath の key がない（空の配列は正当な入力）                                                         |
 | `JAVA_MISSING_JAR`          | classpath に指定された jar か classes directory が存在しないか、読めない                                                                                 |
 | `JAVA_INVALID_REQUEST`      | `analysisRequest` を Java Analyzer として処理できない（対応しない `language` など）                                                                      |
+| `JAVA_STACK_OVERFLOW`       | 式か構文の入れ子が深く、解析の stack が足りない。`allowIncompleteAnalysis=true` でも fatal にする                                                        |
 | `JAVA_INTERNAL_ERROR`       | 上のどれでもない、続けられない内部のエラー                                                                                                               |
 | `JAVA_PARSE_ERROR`          | parse の pre-flight で 1 件以上の file が失敗した                                                                                                        |
 | `JAVA_INCOMPLETE_ANALYSIS`  | すべての救済の後も primary diagnostic outcome が残るか、resolve できない宣言か Spring DI の索引を見送った file があり、完全な成功の graph を保証できない |

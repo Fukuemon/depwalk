@@ -399,7 +399,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - 内側のクラスや匿名クラスから、外側のクラスが scope の外の型から継承した method を呼ぶときは、javac の結果を使うと外側のクラスに帰属する。
   - 解決した呼び出しに対しても、`DispatchCandidateEdgeEmitter`（SootUp と Spring DI の実装候補）と `CallableInvocationEdgeEmitter` を同じ規則で適用する。
   - symlink の `.java` では、javac が実体のパスを読むので、解析対象のパスに直してから索引を引く。同じ実体を 2 つのパスが指すとき、node のパスは解析対象をパスの順に並べて最初に来るものになる。
-- **フォールバックと観測性**: javac の索引を構築できない環境（JRE、非対応 release、構築時の実行例外）では fatal にしない。
+- **フォールバックと観測性**: javac の索引を構築できない環境（JRE、非対応 release、構築時の実行例外と `StackOverflowError`）では fatal にしない。
   - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して JavaParser の解決と救済で継続する。
   - `OutOfMemoryError` が実行例外に包まれて返った場合は、ラップを外して再送出する。
   - 位置が一致しない call site は JavaParser の解決へフォールバックする。stderr の `callSites=` 行に `javacMismatch=<N>`（全 context 利用不可時は `unavailable`）を出力する。
@@ -407,7 +407,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - javac の索引に使うソースが UTF-8 として読めないときは、不正なバイトを `U+FFFD` に置き換えて読む。厳密な UTF-8 で読めるファイルは置き換えない。
     - 対象は、解析の対象と、javac が読むほかのソース（依存の context のソース、`exclude` で外したファイル）とする。
     - 権限などの I/O の失敗は対象にしない。
-    - 依存として読むファイルのうち、置き換えて読み、かつ parse で ERROR が出たものは、スタブの差し込みと `.class` との突き合わせをせず、置き換えた文字列をそのまま javac に渡す。parser の回復で消えた宣言が `.class` にだけある宣言に見えて、呼び出しの線が消えるのを防ぐため。
+    - 依存として読むファイルのうち、置き換えて読み、かつ parse で ERROR が出たものは、スタブの差し込みと `.class` との突き合わせをせず、置き換えた文字列をそのまま javac に渡す。parser の回復で消えた宣言が `.class` にだけある宣言に見えて、呼び出しの線が消えるのを防ぐため。このファイルに生成されるメンバーがあると、そのメンバーへの呼び出しは解決できず、`JAVA_INCOMPLETE_ANALYSIS` で失敗することがある。
     - 理由は次のとおり。
       - 1 つのファイルで context の javac の索引を使えなくしないため。
       - JavaParser も同じ置き換えで読むので、呼び出しの位置が一致する。
@@ -672,6 +672,34 @@ index は、generator に固有の annotation の名前に依存せず、compile
   - `code`、`details`、`metadata` は変えず、絶対パスや workspace 外のディレクトリ名を含めない。
   - 自分の classpath、自分の classes の出力、自分または到達できる依存先のソースのどれかを読めなかった context では、package 不足の案内を出さない。ほかの context の案内と classes の案内は残る。
   - 案内の生成で実行時の例外が起きたときは、すべての案内を省いて元の `JAVA_INCOMPLETE_ANALYSIS` を送出する。解析の失敗を `diagnostic` や `JAVA_INTERNAL_ERROR` へ変えない。
+
+### 解析の stack が足りないとき
+
+`StackOverflowError` が解析の外へ出たときは、`JAVA_STACK_OVERFLOW` の `error` の record を 1 件だけ出し、終了コード 1 で失敗する。  
+`allowIncompleteAnalysis=true` でも失敗する。  
+深いファイルだけを飛ばして続ける動きは無い。  
+飛ばしたファイルへの呼び出しが、診断なしで欠けることがあるため。
+
+`error` の record の `message` には、式か構文の入れ子が深すぎて解析の stack が足りないことと、stack の大きさを書く。  
+1 つのファイルだけを parse するか走査している間に起きたときは、`message` に workspace からの相対パスを付ける。  
+対象は pre-flight、1 周目と 2 周目の parse、call site の一覧づくりとする。  
+ほかの段では原因のファイルが確かでないので、相対パスを付けない。  
+stderr には何も足さず、stack trace も出さない。  
+そのため、どこで stack が足りなくなったかは分からない。
+
+javac の索引の構築中に起きた `StackOverflowError` は、`JAVA_JAVAC_UNAVAILABLE` の warning にし、JavaParser の解決で解析を続ける。  
+javac の中で起きたものは `IllegalStateException` に包まれて届き、索引の側の走査で起きたものは包まれずに届く。  
+どちらも同じ扱いにする。  
+型の名前と違うファイルにある型を調べる処理に包まれて届いたものは、その項のとおり、別名なしで索引を作る。  
+`OutOfMemoryError` などのほかの `Error` は捕まえない。
+
+制約は次のとおり。
+
+- 落ちる境目は無くならず、深い方へ動く。
+- 境目の近くでは、`JAVA_STACK_OVERFLOW` より先に次の扱いになることがある。境目の近くの結果は、実行ごとに変わることがある。
+  - 呼び出しごとの `StackOverflowError` の隔離（未解決の診断と `JAVA_INCOMPLETE_ANALYSIS`）
+  - javac の索引の失敗（`JAVA_JAVAC_UNAVAILABLE` の warning）
+- 型の解決が無限に再帰する入力では、stack が大きい分、時間と使うメモリが増える。
 
 ### 未解決を許して結果を返す（opt-in）
 
