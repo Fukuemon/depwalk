@@ -149,9 +149,11 @@ root は、`/` で区切る workspace からの相対 path へ正規化する。
 - 最終の source file は、絶対の realpath で重複を除く。
 - `include` と `exclude` と全 location は、常に `workspaceRoot` の座標で評価し、module と root の ID は graph に持ち込まない。
 
-各自動の context は、model の project dependency で到達できる context と、自身の classpath だけを solver につなぐ。  
+各自動の context は、compile classpath の project の context と、自身の classpath だけを solver につなぐ。  
+javac の索引を使えない context だけは、model の project dependency をたどって届く context まで solver につなぐ。  
+2 つの範囲の違いは、[解析エンジンの Design Doc](../analysis/DesignDoc.md#見える範囲と依存をたどった範囲) にある。  
 明示の方式は、synthetic な context の global の classpath を使う。  
-location は source index から取り、solver の origin と dependency の到達性が一致するときだけ、別の context の source へ対応付ける。
+location は source index から取り、solver の origin と、project dependency をたどった到達性が一致するときだけ、別の context の source へ対応付ける。
 
 ### Gradle の runtime と安全の境界
 

@@ -46,7 +46,9 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 - 出典: [GradleModelDiscovery.java の validateModel](https://github.com/Fukuemon/depwalk/blob/8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333/analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/discovery/GradleModelDiscovery.java#L134-L154)
 - Gradle の task と source の生成は実行しない。
 - `test` と名前付きの source set は、自動 discovery の対象にしない。
-- 各 project の `main` ごとに解析 context を作り、project の依存で到達できる context と classpath だけを型解決へつなぐ。
+- 各 project の `main` ごとに解析 context を作り、compile classpath の project の context と classpath だけを型解決へつなぐ。
+  - javac の索引を使えない context だけは、project の依存をたどって届く context まで型解決へつなぐ。
+  - 呼び出し先の javac の索引と、実行時の候補が使う範囲は、[解析エンジンの Design Doc](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#見える範囲と依存をたどった範囲) にある。
 
 ### 3. 解析するのは root build の project 階層だけにし、除外を観測できるようにする
 
