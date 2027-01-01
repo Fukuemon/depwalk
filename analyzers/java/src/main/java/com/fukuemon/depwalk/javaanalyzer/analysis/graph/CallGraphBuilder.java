@@ -32,6 +32,7 @@ import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -48,6 +49,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -92,6 +94,7 @@ public final class CallGraphBuilder {
     private final AnalysisGapLedger gapLedger;
     private final SourceMethodIndex sourceMethodIndex;
     private final JavacCallIndex javacCallIndex;
+    private final BuilderDefaults builderDefaults;
     /** 現在処理中 CU の workspace 相対 path ({@link #process} が設定する)。 */
     private String currentPath;
     /**
@@ -141,6 +144,7 @@ public final class CallGraphBuilder {
         this.gapLedger = gapLedger;
         this.sourceMethodIndex = sourceMethodIndex;
         this.javacCallIndex = javacCallIndex;
+        this.builderDefaults = new BuilderDefaults(bytecodeIndex);
         this.unresolvedCallClassifier = new UnresolvedCallClassifier(bytecodeRescue);
         this.diagnostics = new UnresolvedDiagnostics(accumulator, sourceLocations);
         this.eventEdges = new EventEdgeEmitter(
@@ -187,6 +191,7 @@ public final class CallGraphBuilder {
                 .orElseThrow(() -> new IllegalStateException("compilation unit without storage path"));
         walk(cu, new WalkContext(null, List.of(), false));
         reportedDeclarations.clear();
+        builderDefaults.forgetTypes();
     }
 
     // 呼び出しの種類ごとに処理を分けた class が、walk の文脈をそのまま受け取るため package-private にする。
@@ -374,7 +379,12 @@ public final class CallGraphBuilder {
         List<String> callers = constructorCallerIdsFor(ctx.enclosingTypeNode());
         WalkContext initializerContext = ctx.withCaller(callers);
         if (sourceConstructorsOf(ctx.enclosingTypeNode()).isEmpty()) {
-            recurseChildren(node, initializerContext);
+            if (builderDefaults.runsInDefaultConstructor(ctx.enclosingTypeNode())) {
+                accumulator.addSplitInitializer(callers.getFirst());
+                collectInitializerCalls(node, callers, initializerContext);
+            } else {
+                walkInitializer(node, callers, initializerContext);
+            }
             return;
         }
         List<String> resolvedCallers = callers.stream()
@@ -384,12 +394,75 @@ public final class CallGraphBuilder {
             recurseChildren(node, initializerContext);
             return;
         }
-        GraphAccumulator.InitializerCalls previous = accumulator.beginInitializerCalls(resolvedCallers);
+        collectInitializerCalls(node, resolvedCallers, initializerContext);
+    }
+
+    private void collectInitializerCalls(Node node, List<String> callers, WalkContext ctx) {
+        GraphAccumulator.InitializerCalls previous = accumulator.beginInitializerCalls(callers);
         try {
-            recurseChildren(node, initializerContext);
+            walkInitializer(node, callers, ctx);
         } finally {
             accumulator.endInitializerCalls(previous);
         }
+    }
+
+    /** {@code @Builder.Default} の field は、初期化子を実行する constructor だけから線が出るように走査する。 */
+    private void walkInitializer(Node node, List<String> callers, WalkContext ctx) {
+        Node type = ctx.enclosingTypeNode();
+        if (!(node instanceof FieldDeclaration declaration) || declaration.getVariables().stream()
+                .allMatch(variable -> builderDefaults.defaultName(type, declaration, variable).isEmpty())) {
+            recurseChildren(node, ctx);
+            return;
+        }
+        addBuildMethods(BinaryNames.forTypeLikeNode(type));
+        addGeneratedDefaultConstructor(type, callers);
+        for (VariableDeclarator variable : declaration.getVariables()) {
+            Optional<String> name = builderDefaults.defaultName(type, declaration, variable);
+            if (name.isEmpty()) {
+                walk(variable, ctx);
+                continue;
+            }
+            GraphAccumulator.DefaultInitializer previous = accumulator.beginDefaultInitializer(
+                    BinaryNames.forTypeLikeNode(type), name.get(), callers,
+                    builderDefaults.runnerConstructorIds(type, name.get()));
+            try {
+                walk(variable, ctx);
+            } finally {
+                accumulator.endDefaultInitializer(previous);
+            }
+        }
+    }
+
+    /** {@code @Builder.Default} の初期化子を実行する builder の method を、呼び出しの有無によらず登録する。 */
+    private void addBuildMethods(String ownerBinaryName) {
+        WorkspaceSourceDeclarationIndex.TypeLocation owner = reachableOwners.find(ownerBinaryName).orElse(null);
+        if (owner == null) {
+            return;
+        }
+        for (BuilderDefaults.BuildMethod build : builderDefaults.buildMethodsOf(ownerBinaryName)) {
+            accumulator.addRunnerMethod(buildMethodSymbol(owner, build), ownerBinaryName, build.fields());
+        }
+    }
+
+    /**
+     * classfile が無く、ソースの constructor と並んで生成される {@code <init>()} がある class では、その
+     * constructor からも {@code @Builder.Default} の初期化子の線を出すように登録する。
+     */
+    private void addGeneratedDefaultConstructor(Node type, List<String> callers) {
+        List<String> names = builderDefaults.generatedConstructorDefaults(type);
+        if (names.isEmpty()) {
+            return;
+        }
+        MethodSymbol constructor = methodSymbols.buildDefaultConstructorSymbol(type);
+        if (!callers.contains(constructor.methodId())) {
+            accumulator.addRunnerMethod(constructor, BinaryNames.forTypeLikeNode(type), names);
+        }
+    }
+
+    private MethodSymbol buildMethodSymbol(
+            WorkspaceSourceDeclarationIndex.TypeLocation owner, BuilderDefaults.BuildMethod build) {
+        return bytecodeOnlySymbol(new BytecodeRescue.Rescue(
+                owner, build.builderBinaryName(), build.name(), build.parameterTypes(), "method"));
     }
 
     private void recurseChildren(Node node, WalkContext ctx) {
@@ -839,6 +912,9 @@ public final class CallGraphBuilder {
             commitExcludedExternal(callNode, kind, ctx);
             return true;
         }
+        if (!resolved.constructor()) {
+            recordBuildCall(callNode, kind, ctx, resolved);
+        }
         if (resolved.generatedStub()) {
             String nameToken = resolved.constructor() ? MethodIds.CONSTRUCTOR_TOKEN : resolved.methodName();
             String symbolKind = resolved.constructor() ? "constructor" : "method";
@@ -905,6 +981,41 @@ public final class CallGraphBuilder {
                 callSite,
                 calleeSymbol.methodId());
         return true;
+    }
+
+    /**
+     * {@code @Builder.Default} の初期化子を実行する builder の method の呼び出しを、線を足す候補に控える。
+     * 台帳の区分は変えない。
+     */
+    private void recordBuildCall(
+            Node callNode, CallSiteId.CallKind kind, WalkContext ctx, JavacCallIndex.ResolvedCall resolved) {
+        String builder = resolved.declaringTypeBinaryName();
+        BuilderDefaults.BuildMethod build = builderDefaults
+                .buildMethod(builder, resolved.methodName(), resolved.erasedParameterTypes())
+                .orElse(null);
+        if (build == null) {
+            return;
+        }
+        WorkspaceSourceDeclarationIndex.TypeLocation owner =
+                reachableOwners.find(build.ownerBinaryName()).orElse(null);
+        if (owner == null) {
+            return;
+        }
+        MethodSymbol callee = buildMethodSymbol(owner, build);
+        // constraint: builder をソースに書いた形は、生成 member の経路が呼び出し元からの線を出す。
+        boolean addsCallerEdge = reachableOwners.find(builder).isEmpty();
+        SourceLocation callSite = sourceLocations.sourceLocationOf(callNode);
+        Map<String, Object> metadata = bytecodeOnlyEdgeMetadata(kind, ctx);
+        MethodSymbol staticInitializer = ctx.callerMethodIds().isEmpty() && ctx.enclosingTypeNode() != null
+                ? methodSymbols.buildStaticInitializerSymbol(ctx.enclosingTypeNode())
+                : null;
+        for (String callerId : ledgerCallers(callNode, ctx)) {
+            if (!CallSiteInventory.CallerIdentities.isPlaceholder(callerId)) {
+                accumulator.addBuildCall(
+                        CallSiteInventory.of(callNode, currentPath, kind, callerId), callSite, metadata,
+                        staticInitializer, callee, build.ownerBinaryName(), build.fields(), addsCallerEdge);
+            }
+        }
     }
 
     /** JavaParser の解決と救済に渡すと誤った呼び出し先になり得る呼び出しを、診断に残す。 */
@@ -1025,6 +1136,24 @@ public final class CallGraphBuilder {
     /** bytecode だけにある member を node と edge として出力し、emitted を記録する。 */
     private void emitBytecodeOnlyCall(
             Node callNode, CallSiteId.CallKind kind, WalkContext ctx, BytecodeRescue.Rescue rescue) {
+        MethodSymbol symbol = bytecodeOnlySymbol(rescue);
+        String methodId = symbol.methodId();
+        accumulator.addNode(symbol);
+
+        Map<String, Object> metadata = bytecodeOnlyEdgeMetadata(kind, ctx);
+        SourceLocation callSite = sourceLocations.sourceLocationOf(callNode);
+        if (MethodIds.CONSTRUCTOR_TOKEN.equals(rescue.methodNameToken())) {
+            accumulator.addClassOnlyConstructor(methodId);
+        }
+        for (String callerId : edgeCallers(callNode, ctx)) {
+            accumulator.addEdge(callerId, methodId, callSite, metadata);
+            addInitializerRun(CallSiteInventory.of(callNode, currentPath, kind, callerId),
+                    methodId, callSite, metadata);
+        }
+        commitEmitted(callNode, kind, ctx);
+    }
+
+    private MethodSymbol bytecodeOnlySymbol(BytecodeRescue.Rescue rescue) {
         String signature = MethodIds.signature(
                 rescue.declaringType(), rescue.methodNameToken(), rescue.parameterTypes());
         String methodId = MethodIds.methodId(signature);
@@ -1042,9 +1171,11 @@ public final class CallGraphBuilder {
         ownerLocation.put("startLine", owner.beginLine());
         symbolMetadata.put("ownerSourceLocation", ownerLocation);
         // 定義位置を偽装しない: sourceLocation は省略し、owner 位置は metadata へ分離する。
-        accumulator.addNode(MethodSymbol.of(
-                methodId, "java", rescue.symbolKind(), qualifiedName, signature, null, symbolMetadata));
+        return MethodSymbol.of(
+                methodId, "java", rescue.symbolKind(), qualifiedName, signature, null, symbolMetadata);
+    }
 
+    private static Map<String, Object> bytecodeOnlyEdgeMetadata(CallSiteId.CallKind kind, WalkContext ctx) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("calleeOrigin", "project-bytecode-member");
         if (ctx.viaLambda()) {
@@ -1053,16 +1184,7 @@ public final class CallGraphBuilder {
         if (kind == CallSiteId.CallKind.METHOD_REFERENCE) {
             metadata.put("viaMethodReference", true);
         }
-        SourceLocation callSite = sourceLocations.sourceLocationOf(callNode);
-        if (MethodIds.CONSTRUCTOR_TOKEN.equals(rescue.methodNameToken())) {
-            accumulator.addClassOnlyConstructor(methodId);
-        }
-        for (String callerId : edgeCallers(callNode, ctx)) {
-            accumulator.addEdge(callerId, methodId, callSite, metadata);
-            addInitializerRun(CallSiteInventory.of(callNode, currentPath, kind, callerId),
-                    methodId, callSite, metadata);
-        }
-        commitEmitted(callNode, kind, ctx);
+        return metadata;
     }
 
     /**

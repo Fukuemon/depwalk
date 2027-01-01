@@ -461,7 +461,9 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
 `.class` に引数なしの constructor と引数のある constructor があるクラスでは、引数のある `new` から `<init>()` への線も出る。  
 Lombok の `@NoArgsConstructor` と `@AllArgsConstructor` を併用するクラスが当たる。  
 引数なしの constructor は呼ばれないが、同じ `methodId` の `<init>()` に初期化子を置くため、この線は認める。  
-Lombok の `@Builder.Default` を付けたフィールドを除き、初期化子は実行される。
+Lombok の `@Builder.Default` を付けたフィールドを除き、初期化子は実行される。  
+`<init>()` が `@Builder.Default` の初期化子を実行するクラスは、この線の対象から外す。  
+そのクラスの線の出し方は、[Lombok の `@Builder.Default` の初期化子の線](#lombok-の-builderdefault-の初期化子の線)にある。
 
 制約は次のとおり。
 
@@ -475,16 +477,19 @@ Lombok の `@Builder.Default` を付けたフィールドを除き、初期化�
 
 ### `.class` にだけある constructor から初期化子の呼び出し先への線
 
-ソースに constructor があるクラスでは、条件を満たす `.class` にだけある constructor から、インスタンスのフィールド初期化子と初期化ブロックの呼び出し先へ直接線を足す。  
-初期化子のつなぎ方は、ソースに constructor があるかで分かれる。  
-ソースに constructor が無いクラスは[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)でつなぎ、あるクラスは `.class` の constructor から初期化子の呼び出し先へ直接つなぐ。
+条件を満たすクラスでは、`.class` にだけある constructor から、インスタンスのフィールド初期化子と初期化ブロックの呼び出し先へ直接線を足す。  
+初期化子のつなぎ方は、ソースに constructor があるかと、`<init>()` が Lombok の `@Builder.Default` の初期化子を実行するかで分かれる。  
+ソースに constructor が無く、`<init>()` が `@Builder.Default` の初期化子を実行しないクラスは、[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)でつなぐ。  
+ソースに constructor があるクラスと、`<init>()` が `@Builder.Default` の初期化子を実行するクラスは、`.class` の constructor から初期化子の呼び出し先へ直接つなぐ。
 
-呼び出し先へ直接つなぐのは、`<init>()` への線で表すと、ソースの引数なしの constructor の本体が呼ぶメソッドまで `.class` の constructor を呼んだメソッドにつながるため。  
-引数なしの constructor は実行されない。
+ソースに constructor があるクラスで `<init>()` への線で表すと、ソースの引数なしの constructor の本体が呼ぶメソッドまで、`.class` の constructor の呼び出し元につながる。  
+`this()` で移る場合を除き、引数なしの constructor は実行されないため、初期化子の呼び出し先へ直接つなぐ。
 
 線を足す条件は次のとおり。
 
-- ソースに constructor が 1 つ以上あるクラスである。
+- 次のどちらかのクラスである。
+  - ソースに constructor が 1 つ以上あるクラス
+  - ソースに constructor が無く、`<init>()` が `@Builder.Default` の初期化子を実行するクラス
 - `.class` にだけある constructor が、呼び出し先になっている。
 
 `this(...)` で始まる constructor も区別せず、classfile の本体を読まずに線を足す。  
@@ -505,13 +510,111 @@ Lombok の `@Builder.Default` を付けたフィールドを除き、初期化�
   - そのため、初期化子の呼び出しを除き、移り先の constructor の本体の呼び出しには呼び出し元からたどれない。
 - `.class` の constructor からは `super(...)` の線が出ないので、親クラスの初期化子の呼び出し先はたどれない。
   - ソースの constructor が `super()` を書かないときの、暗黙の `super()` と同じ動きである。
-- Lombok の `@Builder.Default` を付けたフィールドの初期化子は、ソースに書いた constructor と、生成された全引数の constructor では実行されない。
-  - 値を指定しないときの builder の `build()` と、`@NoArgsConstructor`、`@RequiredArgsConstructor`、`@SuperBuilder` が生成した constructor が実行する。
-  - 解析は区別しないため、次の誤った線が出る。
-    - ソースの constructor から、初期化子の呼び出し先への線
-    - ソースに constructor が無いクラスで、全引数の `new` から `<init>()` への線
-    - `.class` の全引数の constructor から、初期化子の呼び出し先への線
-  - 同じフィールドで、`build()` を呼ぶメソッドから初期化子の呼び出し先へは、線が出ない。
+- Lombok の `@Builder.Default` を付けたフィールドの初期化子の線は、[Lombok の `@Builder.Default` の初期化子の線](#lombok-の-builderdefault-の初期化子の線)の規則に従う。
+
+### Lombok の `@Builder.Default` の初期化子の線
+
+対象は、型に `lombok.Builder` を付けたクラスの、`lombok.Builder.Default` を付けたフィールドとする。  
+annotation の判定は型の解決で確認し、解決できないときは書かれた名前と import で判定する。
+
+対象外は次のとおり。
+
+- `@Builder` を constructor かメソッドに付けた形
+  - Lombok が `@Builder.Default` を無視し、すべての constructor が初期化子を実行するため。
+- `@SuperBuilder` を付けたクラス
+  - 線の出し方は、`@Builder.Default` の無いフィールドと同じにする。
+
+Lombok は `@Builder.Default` の初期化子を、名前が `$default$` で始まる static メソッドへ移す。  
+`$default$` の後ろは、フィールド名か、`accessors.prefix`（`@Accessors(prefix)` と `lombok.config`）を除いた名前である。  
+プロジェクトの classes output の `.class` で、このメソッドを呼ぶ constructor を、初期化子を実行する constructor とみなす。  
+`.class` はあるがフィールドに対応する `$default$` メソッドが無いときは、そのフィールドを対象外として扱う。  
+`import static lombok.Builder.*;` だけで取り込んだ `Default` は、Lombok が読まないので `@Builder.Default` とみなさない。
+
+フィールドに結べる `$default$` の後ろの名前は、フィールド名と、prefix を除いた名前である。prefix の設定は読まない。  
+prefix の除き方は Lombok に合わせる。prefix が文字で終わるときは、次の文字が小文字の位置では区切らず、除いた後の先頭の文字は小文字にする。  
+メソッドとフィールドは、次のように対応させる。
+
+- すべてのフィールドとメソッドを 1 対 1 に結ぶ組がちょうど 1 つのときは、その組にする。
+- それ以外のときは、次の順で対応させる。
+  - `$default$` の後ろがフィールド名と同じものを対応させる。
+  - 残ったものは、prefix を除くと一致する相手が互いに 1 つだけのものを対応させる。
+
+constructor からの線の出し方は次のとおり。
+
+- 初期化子の呼び出し先への線は、初期化子を実行する constructor だけから出す。
+  - ソースに書いた constructor と、生成された全引数の constructor からは出ない。
+- `.class` にだけある実行する constructor からは、その constructor が呼び出し先になっているときに線を出す。
+- ソースに constructor が無く、`<init>()` が `@Builder.Default` の初期化子を実行するクラスでは、引数のある呼び出しから `<init>()` への線を足さない。
+  - 代わりに、普通の初期化子の呼び出し先へは、`.class` の constructor から直接線を足す。
+  - 引数のある `new` からは、`@Builder.Default` の初期化子の呼び出し先に届かず、普通の初期化子の呼び出し先には届く。
+
+builder の `build()` を通る線は、`呼び出し元 -> builder の build() -> 初期化子の呼び出し先` の形で出す。  
+`build()` から初期化子の呼び出し先への線は、呼び出しが見つかったかに関係なく足す。  
+呼び出し元から `build()` への線は、見つかった呼び出しだけに足す。  
+全ファイルの走査の後に足し、`$default$` の付く名前は出力に出さない。  
+規則は次のとおり。
+
+- builder のメソッドは、クラスの `.class` が持つ member class のメソッドのうち、本体が `$default$` を呼ぶものとする。
+  - メソッド名は `build` に限らず、`buildMethodName` で指定した名前も含む。
+  - Java 10 以前向けの `.class` では、synthetic の accessor を経由して `$default$` を呼ぶ 1 段をたどる。
+- 呼び出し元からの線の対象は、javac の索引が解決した呼び出し先がこのメソッドである呼び出しとする。
+- builder の `build()` の node は `project-bytecode` の node とし、`ownerSourceLocation` は `@Builder` のクラスを指す。
+- 呼び出し元から `build()` への線の `metadata` は、`calleeOrigin: "project-bytecode-member"` と、呼び出し元の `viaLambda` と `viaMethodReference` を持つ。
+- `build()` から初期化子の呼び出し先への線は、初期化子の線と同じ `callSite` と `metadata` を持つ。
+- 初期化子に呼び出しが無いときは、`build()` の node も線も足さない。
+- builder のクラスをソースに書いた形では、呼び出し元からの線は生成 member の経路が出すため、重ねて足さない。
+
+値を指定した `build()` と `toBuilder().build()` は、実行時には初期化子を実行しないが、線を出す。  
+どの呼び出しが値を指定するかは静的に決められないことがあるため、この形でも線を出し、`diagnostic` は出さない。
+
+`.class` が無いときと読めないときは、annotation で決める。  
+ソースに書いた constructor からは線を出さない。  
+`<init>()` からは、次のどちらかのときだけ線を出す。
+
+- `@NoArgsConstructor` があり、`access = AccessLevel.NONE` でない。
+- `@RequiredArgsConstructor` があり、必須の field が無く、`access = AccessLevel.NONE` でもない。
+  - 必須の field は、static でない field のうち、`final` か非 null のもので、初期化子の無いものと `@Builder.Default` を付けたものである。
+  - `final` には、型の annotation で `final` になる field を含む。`@NonFinal` を付けた field は除く。
+    - 型に `@FieldDefaults` があるときは、`makeFinal = true` のときだけ `final` になる。
+    - 型に `@FieldDefaults` が無いときは、`@Value` で `final` になる。
+  - 非 null は、Lombok 1.18.46 が非 null とみなす annotation で判定する。
+    - `lombok.NonNull` のほかに、`org.springframework.lang.NonNull` と `org.jetbrains.annotations.NotNull` などを含む。
+  - 名前が `$` で始まる field は数えない。
+
+ソースに constructor があるクラスでも、この `<init>()` が生成されるときは、`<init>()` の node を足し、`@Builder.Default` の初期化子の呼び出し先への線を出す。
+
+`build()` からの線は出ない。
+
+終了コード、`diagnostic`、`callSiteSummary` の件数は、この規則で変わらない。  
+線と台帳の区分には合わない箇所がある。  
+ソースの constructor に帰属した初期化子の呼び出しは、線を出さなくても `emitted` のままになる。  
+builder のクラスがソースに無いとき、`build()` の呼び出しは `external-target` の除外のままになるが、線を出す。
+
+制約は次のとおり。
+
+- `.class` がソースより古いと、`.class` の内容で判定するため、線が誤るか欠ける。
+  - 線の誤りや欠けを知らせる診断は出ない。
+- ビルド済みでも、次の形では、診断なしで初期化子の呼び出し先の呼び出し元が 0 件になる。
+  - `@SuperBuilder` を `@Builder` に変えて、ビルドし直していない。
+  - builder のクラスの `.class` だけが無いか読めず、ソースに `build()` の呼び出しが無い。
+  - 手で書いた `build()` をソースから消して、ビルドし直していない。
+- `$default$` のメソッドとフィールドの対応が 1 つに決まらないフィールドは、`@Builder.Default` の無いフィールドと同じ扱いになる。
+  - 例は、`.class` が `$default$x` を持ち、ビルドし直していないソースに `@Builder.Default` の `mX` と `aX` がある形である。
+- prefix を使うクラスでは、新しい `.class` でも対応が 1 つに決まらず、2 つのフィールドの対応が入れ替わることがある。
+  - 例は、`@Accessors(prefix = "m")` のクラスの `@Builder.Default` の `mMX` と `mX` である。`.class` の名前は `$default$mX` と `$default$x` になり、prefix が `mM` の場合と区別できない。
+  - この例では、`mX` が `mMX` のメソッドに対応するため、constructor からの線が誤ることがある。`build()` からの線は、両方の初期化子の呼び出し先に出る。
+- javac の索引が使えないとき（`JAVA_JAVAC_UNAVAILABLE`）と、javac の結果を使わない呼び出しでは、呼び出し元から `build()` への線が出ない。
+- 呼び出し元の無い `build()` は、呼ぶコードが無いのか、解析が呼び出しを見つけられなかったのかを、多くの形で区別できない。
+- `.class` が無いと、`build()` からの線は出ない。
+  - 引数なしの constructor が初期化子を実行しない `@Builder` のクラスで、`build()` を呼ぶコードが無いと、診断なしで初期化子の呼び出し先の呼び出し元が 0 件になる。`@Value`、`@Data`、`@AllArgsConstructor` を併用したクラスも、この形に当たる。
+- `.class` が無く、ソースの constructor もあるクラスでは、生成される `<init>()` から普通の初期化子の呼び出し先への線は出ない。
+- `.class` が無いと、`@RequiredArgsConstructor` などが生成する引数のある constructor からの線は欠ける。
+- `lombok.config` の `lombok.fieldDefaults.defaultFinal` は読まない。`.class` が無いと、この設定で `final` になる field を必須に数えず、生成されない `<init>()` から線が出ることがある。
+- `@SuperBuilder` のクラスでは、`build()` から初期化子の呼び出し先に届かず、初期化子を実行しない constructor から線が出る。
+- `$` を含む名前のクラスでは、呼び出し元の `build()` の呼び出しを解決できないことがある。
+- 普通の初期化子のフィールドの呼び出し先には、`build()` から届かない。
+
+手で書いた `build()` が `$default$` のメソッドを呼ばない形では、その `build()` は初期化子を実行しないので、呼び出し元が 0 件になるのが正しい。
 
 ### solver の層での bytecode member の合成
 
@@ -702,6 +805,7 @@ javac の中で起きたものは `IllegalStateException` に包まれて届き�
   - javac の索引の失敗（`JAVA_JAVAC_UNAVAILABLE` の warning）
   - 1 周目と 2 周目で隔離の有無が変わり、呼び出し元の id が食い違うことによる `JAVA_INTERNAL_ERROR`
 - 型の解決が無限に再帰する入力では、stack が大きい分、時間と使うメモリが増える。
+- `JAVA_INTERNAL_ERROR` は、`exclude` した深いファイルの型を参照するときにも起きる。
 
 ### 未解決を許して結果を返す（opt-in）
 

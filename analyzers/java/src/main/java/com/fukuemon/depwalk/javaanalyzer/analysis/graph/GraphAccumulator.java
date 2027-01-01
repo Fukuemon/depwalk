@@ -57,6 +57,19 @@ public final class GraphAccumulator {
     private InitializerCalls collecting;
     /** 呼び出し先になった、{@code .class} にだけある constructor。登録順が線の出力順になる。 */
     private final Set<String> classOnlyConstructors = new LinkedHashSet<>();
+    /** {@code @Builder.Default} の field ごとの初期化子の線。登録順が線の出力順になる。 */
+    private final Map<DefaultField, DefaultInitializer> defaultInitializers = new LinkedHashMap<>();
+    /** 走査中の {@code @Builder.Default} の初期化子。その外では null。 */
+    private DefaultInitializer currentDefault;
+    /** 呼び出し元からの線を足さず、{@code .class} の constructor から直接つなぐ {@code <init>()}。 */
+    private final Set<String> splitInitializerIds = new HashSet<>();
+    /** {@code @Builder.Default} の初期化子を実行する builder の method の呼び出し。登録順が線の出力順になる。 */
+    private final List<BuildCall> buildCalls = new ArrayList<>();
+    /**
+     * 呼び出しの有無によらず {@code @Builder.Default} の初期化子の線を出す、builder の method と、生成される
+     * {@code <init>()}。key は methodId で、登録順が線の出力順になる。
+     */
+    private final Map<String, RunnerMethod> runnerMethods = new LinkedHashMap<>();
 
     /**
      * 1 つのクラスのインスタンス初期化子が出した線。どのソースの constructor からも同じ線が出るので、
@@ -82,8 +95,48 @@ public final class GraphAccumulator {
     record Initializer(String methodId, String anonymousPath) {
     }
 
+    /**
+     * 走査の後に足す呼び出し 1 件。
+     *
+     * @param defaultInitializer この呼び出しを書いた {@code @Builder.Default} の初期化子。その外では null
+     */
     private record InitializerRun(CallSiteId site, SourceLocation callSite, Map<String, Object> metadata,
-            MethodSymbol callerSymbol, InitializerCalls collectedBy) {
+            MethodSymbol callerSymbol, InitializerCalls collectedBy, DefaultInitializer defaultInitializer) {
+    }
+
+    /**
+     * builder の method の呼び出し。
+     *
+     * @param addsCallerEdge 呼び出し元から {@code callee} への線を、通常の経路が出していないか
+     */
+    private record BuildCall(InitializerRun run, MethodSymbol callee, String ownerBinaryName,
+            List<String> fields, boolean addsCallerEdge) {
+    }
+
+    private record RunnerMethod(MethodSymbol symbol, String ownerBinaryName, List<String> fields) {
+    }
+
+    private record DefaultField(String ownerBinaryName, String field) {
+    }
+
+    private record EdgeTemplate(String calleeId, SourceLocation callSite, Map<String, Object> metadata) {
+    }
+
+    /**
+     * 1 つの {@code @Builder.Default} の初期化子。線は {@code runnerIds} の呼び出し元からだけ出し、
+     * {@code representativeId} の分を控えて、ほかの実行元に写す。
+     */
+    static final class DefaultInitializer {
+        private final String representativeId;
+        private final Set<String> callerIds;
+        private final Set<String> runnerIds;
+        private final List<EdgeTemplate> edges = new ArrayList<>();
+
+        private DefaultInitializer(List<String> callerIds, Set<String> runnerIds) {
+            this.representativeId = callerIds.getFirst();
+            this.callerIds = new HashSet<>(callerIds);
+            this.runnerIds = runnerIds;
+        }
     }
 
     private record InitializerEdge(CallSiteId site, String calleeId) {
@@ -106,6 +159,15 @@ public final class GraphAccumulator {
     /** 呼び出し関係を追加し、解析実行内で一意な edge ID ({@code java-edge-<連番>}) を採番する。 */
     public void addEdge(String callerMethodId, String calleeMethodId, SourceLocation callSite,
             Map<String, Object> metadata) {
+        boolean fromDefault = currentDefault != null && currentDefault.callerIds.contains(callerMethodId);
+        if (fromDefault) {
+            if (currentDefault.representativeId.equals(callerMethodId)) {
+                currentDefault.edges.add(new EdgeTemplate(calleeMethodId, callSite, metadata));
+            }
+            if (!currentDefault.runnerIds.contains(callerMethodId)) {
+                return;
+            }
+        }
         callersWithEdges.add(new Initializer(callerMethodId, null));
         if (callSite != null) {
             callersWithEdges.add(new Initializer(callerMethodId, callSite.path()));
@@ -114,7 +176,7 @@ public final class GraphAccumulator {
         String edgeId = "java-edge-" + edgeSequence;
         CallEdge edge = CallEdge.of(edgeId, callerMethodId, calleeMethodId, callSite, metadata);
         edges.add(edge);
-        if (collecting != null && collecting.representativeId.equals(callerMethodId)) {
+        if (!fromDefault && collecting != null && collecting.representativeId.equals(callerMethodId)) {
             collecting.edges.add(edge);
         }
     }
@@ -135,6 +197,63 @@ public final class GraphAccumulator {
 
     void endInitializerCalls(InitializerCalls previous) {
         collecting = previous;
+    }
+
+    /**
+     * {@code @Builder.Default} の field の初期化子の走査を始める。戻り値を
+     * {@link #endDefaultInitializer} に渡して元に戻す。
+     *
+     * @param callerIds 初期化子の呼び出し元になる constructor。空でないこと
+     * @param runnerIds 初期化子を実行する constructor
+     */
+    DefaultInitializer beginDefaultInitializer(
+            String ownerBinaryName, String field, List<String> callerIds, Set<String> runnerIds) {
+        DefaultInitializer previous = currentDefault;
+        currentDefault = defaultInitializers.computeIfAbsent(
+                new DefaultField(ownerBinaryName, field), key -> new DefaultInitializer(callerIds, runnerIds));
+        return previous;
+    }
+
+    void endDefaultInitializer(DefaultInitializer previous) {
+        currentDefault = previous;
+    }
+
+    /**
+     * 引数のある constructor の呼び出しから {@code initializerId} への線を足さないようにする。
+     * 呼び出し側は、この {@code <init>()} の初期化子も {@link #beginInitializerCalls} で控えること。
+     */
+    void addSplitInitializer(String initializerId) {
+        splitInitializerIds.add(initializerId);
+    }
+
+    /**
+     * builder の method の呼び出しを登録する。線は {@link #linkInitializerRuns} が、{@code fields} の
+     * 初期化子に呼び出しがあるときだけ足す。
+     */
+    void addBuildCall(CallSiteId site, SourceLocation callSite, Map<String, Object> metadata,
+            MethodSymbol callerSymbol, MethodSymbol callee, String ownerBinaryName, List<String> fields,
+            boolean addsCallerEdge) {
+        buildCalls.add(new BuildCall(runOf(site, callSite, metadata, callerSymbol), callee, ownerBinaryName,
+                fields, addsCallerEdge));
+    }
+
+    /**
+     * {@code fields} の初期化子を実行する builder の method か、生成される {@code <init>()} を登録する。
+     * {@link #linkInitializerRuns} が、呼び出しの有無によらず、この method から初期化子の呼び出し先への線を足す。
+     */
+    void addRunnerMethod(MethodSymbol method, String ownerBinaryName, List<String> fields) {
+        runnerMethods.putIfAbsent(method.methodId(), new RunnerMethod(method, ownerBinaryName, fields));
+    }
+
+    private InitializerRun runOf(CallSiteId site, SourceLocation callSite, Map<String, Object> metadata,
+            MethodSymbol callerSymbol) {
+        InitializerCalls collectedBy =
+                collecting != null && collecting.representativeId.equals(site.callerMethodId()) ? collecting : null;
+        DefaultInitializer defaultInitializer =
+                currentDefault != null && currentDefault.callerIds.contains(site.callerMethodId())
+                        ? currentDefault
+                        : null;
+        return new InitializerRun(site, callSite, metadata, callerSymbol, collectedBy, defaultInitializer);
     }
 
     /**
@@ -167,16 +286,17 @@ public final class GraphAccumulator {
      */
     void addInitializerRun(CallSiteId site, Initializer initializer, SourceLocation callSite,
             Map<String, Object> metadata, MethodSymbol callerSymbol) {
-        InitializerCalls collectedBy =
-                collecting != null && collecting.representativeId.equals(site.callerMethodId()) ? collecting : null;
         initializerRuns.computeIfAbsent(initializer, key -> new ArrayList<>())
-                .add(new InitializerRun(site, callSite, metadata, callerSymbol, collectedBy));
+                .add(runOf(site, callSite, metadata, callerSymbol));
     }
 
     /**
      * 登録した呼び出しのうち、初期化子から線が 1 本以上出ているものについて、初期化子の {@code <init>()}
      * への線を足す。同じ呼び出し式が同じ相手に出した線があれば足さない。
-     * 次に、ソースに constructor があるクラスの初期化子の線を、{@code .class} にだけある constructor からも出す。
+     * builder の method の呼び出しには、呼び出し元からの線を足す。{@link #addRunnerMethod} の method からは、
+     * {@code @Builder.Default} の初期化子の呼び出し先への線を足す。
+     * ソースに constructor があるクラスと、{@link #addSplitInitializer} のクラスの初期化子の線は、
+     * {@code .class} にだけある constructor からも出す。
      * すべての file の走査の後に 1 回だけ呼ぶ。
      */
     public void linkInitializerRuns() {
@@ -185,26 +305,104 @@ public final class GraphAccumulator {
         for (Initializer initializer : initializerRuns.keySet()) {
             enqueueIfLinkable(initializer, queued, queue);
         }
+        linkQueued(queued, queue);
+        linkBuildCalls(queued, queue);
+        linkClassOnlyConstructors();
+        linkDefaultRunners();
+        linkRunnerMethods();
+    }
+
+    private void linkQueued(Set<Initializer> queued, Deque<Initializer> queue) {
         while (!queue.isEmpty()) {
             Initializer initializer = queue.remove();
+            if (splitInitializerIds.contains(initializer.methodId())) {
+                continue;
+            }
             for (InitializerRun run : initializerRuns.get(initializer)) {
-                if (!initializerEdges.add(new InitializerEdge(run.site(), initializer.methodId()))) {
-                    continue;
+                if (initializerEdges.add(new InitializerEdge(run.site(), initializer.methodId()))) {
+                    linkRun(run, initializer.methodId(), queued, queue);
                 }
-                if (run.callerSymbol() != null) {
-                    addNode(run.callerSymbol());
-                }
-                String callerId = run.site().callerMethodId();
-                addEdge(callerId, initializer.methodId(), run.callSite(), run.metadata());
-                if (run.collectedBy() != null) {
-                    run.collectedBy().edges.add(edges.getLast());
-                }
-                // constraint: 呼び出し元も初期化子のときは、この線で条件を満たすようになる。
-                enqueueIfLinkable(new Initializer(callerId, null), queued, queue);
-                enqueueIfLinkable(new Initializer(callerId, run.site().path()), queued, queue);
             }
         }
-        linkClassOnlyConstructors();
+    }
+
+    private void linkRun(
+            InitializerRun run, String calleeId, Set<Initializer> queued, Deque<Initializer> queue) {
+        if (run.callerSymbol() != null) {
+            addNode(run.callerSymbol());
+        }
+        String callerId = run.site().callerMethodId();
+        currentDefault = run.defaultInitializer();
+        addEdge(callerId, calleeId, run.callSite(), run.metadata());
+        currentDefault = null;
+        if (run.collectedBy() != null && run.defaultInitializer() == null) {
+            run.collectedBy().edges.add(edges.getLast());
+        }
+        // constraint: 呼び出し元も初期化子のときは、この線で条件を満たすようになる。
+        enqueueIfLinkable(new Initializer(callerId, null), queued, queue);
+        enqueueIfLinkable(new Initializer(callerId, run.site().path()), queued, queue);
+    }
+
+    /**
+     * {@code build()} を別の {@code @Builder.Default} の初期化子に書くと、足した線でその初期化子に
+     * 呼び出しが現れるので、足せる呼び出しが無くなるまで繰り返す。
+     */
+    private void linkBuildCalls(Set<Initializer> queued, Deque<Initializer> queue) {
+        List<BuildCall> pending = new ArrayList<>(buildCalls);
+        boolean progressed = true;
+        while (progressed) {
+            List<BuildCall> ready = pending.stream()
+                    .filter(call -> runsCalls(call.ownerBinaryName(), call.fields()))
+                    .toList();
+            progressed = !ready.isEmpty();
+            for (BuildCall call : ready) {
+                pending.remove(call);
+                if (call.addsCallerEdge()) {
+                    addNode(call.callee());
+                    linkRun(call.run(), call.callee().methodId(), queued, queue);
+                }
+            }
+            linkQueued(queued, queue);
+        }
+    }
+
+    private boolean runsCalls(String ownerBinaryName, List<String> fields) {
+        return fields.stream()
+                .map(field -> defaultInitializers.get(new DefaultField(ownerBinaryName, field)))
+                .anyMatch(initializer -> initializer != null && !initializer.edges.isEmpty());
+    }
+
+    /** {@code .class} にだけある、{@code @Builder.Default} の初期化子を実行する constructor からの線を足す。 */
+    private void linkDefaultRunners() {
+        for (String constructorId : classOnlyConstructors) {
+            for (DefaultInitializer initializer : defaultInitializers.values()) {
+                if (initializer.runnerIds.contains(constructorId) && !initializer.callerIds.contains(constructorId)) {
+                    addTemplates(constructorId, initializer);
+                }
+            }
+        }
+    }
+
+    private void linkRunnerMethods() {
+        for (RunnerMethod method : runnerMethods.values()) {
+            if (!runsCalls(method.ownerBinaryName(), method.fields())) {
+                continue;
+            }
+            addNode(method.symbol());
+            for (String field : method.fields()) {
+                DefaultInitializer initializer =
+                        defaultInitializers.get(new DefaultField(method.ownerBinaryName(), field));
+                if (initializer != null) {
+                    addTemplates(method.symbol().methodId(), initializer);
+                }
+            }
+        }
+    }
+
+    private void addTemplates(String callerId, DefaultInitializer initializer) {
+        for (EdgeTemplate edge : List.copyOf(initializer.edges)) {
+            addEdge(callerId, edge.calleeId(), edge.callSite(), edge.metadata());
+        }
     }
 
     /** constraint: {@code <init>()} への線も写すので、その線を足した後に呼ぶ。 */

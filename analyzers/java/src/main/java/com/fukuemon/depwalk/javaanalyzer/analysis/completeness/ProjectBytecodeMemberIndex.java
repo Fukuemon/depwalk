@@ -24,6 +24,7 @@ public final class ProjectBytecodeMemberIndex {
     private final List<Path> projectOutputDirs;
     private final Map<String, Boolean> projectOutputCache = new HashMap<>();
     private final Map<String, List<SootUpTypeHierarchyIndex.MethodCandidate>> declaredCache = new HashMap<>();
+    private final Map<String, Optional<List<ClassfileMethod>>> classfileCache = new HashMap<>();
 
     /**
      * @param classesOutputDirs この context から見える project 所有の classes
@@ -52,6 +53,30 @@ public final class ProjectBytecodeMemberIndex {
             }
             return false;
         });
+    }
+
+    /** project 所有の classfile が宣言する全 method。classfile が無いか読めないときは empty。 */
+    public Optional<List<ClassfileMethod>> classfileMethods(String ownerBinaryName) {
+        return classfileCache.computeIfAbsent(ownerBinaryName, name -> {
+            String relative = name.replace('.', '/') + ".class";
+            for (Path dir : projectOutputDirs) {
+                if (Files.isRegularFile(dir.resolve(relative))) {
+                    return ClassfileMethod.read(dir.resolve(relative));
+                }
+            }
+            return Optional.empty();
+        });
+    }
+
+    /** project 所有の classfile が member として持つ class の binary name。名前順。 */
+    public List<String> memberClasses(String ownerBinaryName) {
+        String relative = ownerBinaryName.replace('.', '/') + ".class";
+        for (Path dir : projectOutputDirs) {
+            if (Files.isRegularFile(dir.resolve(relative))) {
+                return ClassfileMethod.memberClasses(dir.resolve(relative));
+            }
+        }
+        return List.of();
     }
 
     /** 合成 member の generic 戻り値型 (Signature 属性が無ければ empty)。 */
