@@ -486,6 +486,94 @@ class HiddenProjectTypeTest {
         assertTrue(edges(ran).contains("d.Use#u(a.A) -> ext.Own0#size()"), ran.records().toString());
     }
 
+    private static final Map<String, String> SPRING = Map.of(
+            "org/springframework/beans/factory/annotation/Autowired.java",
+            "package org.springframework.beans.factory.annotation; public @interface Autowired {}",
+            "org/springframework/context/annotation/Bean.java",
+            "package org.springframework.context.annotation; public @interface Bean {}",
+            "org/springframework/context/annotation/Configuration.java",
+            "package org.springframework.context.annotation; public @interface Configuration {}",
+            "org/springframework/stereotype/Service.java",
+            "package org.springframework.stereotype; public @interface Service {}");
+
+    /** {@code p1} の {@code a.Mid} が、{@code p2} から見えない {@code q.Hid} を経て {@code i.I} を実装する。 */
+    private static Build beans(Map<String, String> p2) {
+        Map<String, String> p1 = new LinkedHashMap<>(SPRING);
+        String injected = "package i; public interface I { void run(); }";
+        p1.put("i/I.java", injected);
+        p1.put("a/Mid.java", "package a; public class Mid implements q.Hid { public void run() {} }");
+        Map<String, String> use = new LinkedHashMap<>(p2);
+        use.put("d/Use.java", "package d; import a.*; public class Use {"
+                + " @org.springframework.beans.factory.annotation.Autowired i.I i; void u() { i.run(); } }");
+        String hid = "package q; public interface Hid extends i.I {}";
+        return new Build(Map.of("q/Hid.java", hid), p1, use, Map.of("q/Hid.java", hid, "i/I.java", injected));
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("@Bean の戻り値の型の親が見えない project を経るとき、Spring の Bean の候補に残る")
+    void beanMethodTypeWithHiddenAncestorStaysCandidate(boolean built) throws Exception {
+        Build build = beans(Map.of("d/Conf.java", "package d;"
+                + " @org.springframework.context.annotation.Configuration public class Conf {"
+                + " @org.springframework.context.annotation.Bean a.Mid mid() { return new a.Mid(); } }"));
+
+        AnalysisTestSupport.Ran ran = analyze(build, built);
+
+        assertNoMissingBean(ran);
+        if (built) {
+            assertSpringEdge(ran, "a.Mid#run()");
+        }
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("stereotype のクラスの親が見えない project を経るとき、Spring の Bean の候補に残る")
+    void stereotypeWithHiddenAncestorStaysCandidate(boolean built) throws Exception {
+        Build build = beans(Map.of("d/Im.java",
+                "package d; @org.springframework.stereotype.Service public class Im extends a.Mid {"
+                        + " public void run() {} }"));
+
+        assertNoMissingBean(analyze(build, built));
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("注入する型の親が見えない project を経て Repository を継ぐとき、実行時に用意する型のままにする")
+    void injectedTypeWithHiddenAncestorStaysRuntimeProvided(boolean built) throws Exception {
+        Build build = new Build(
+                Map.of("org/springframework/data/repository/Repository.java",
+                        "package org.springframework.data.repository; public interface Repository {}",
+                        "q/Hid.java", "package q; public interface Hid"
+                                + " extends org.springframework.data.repository.Repository {}"),
+                Map.of("a/Repo.java", "package a; public interface Repo extends q.Hid {}",
+                        "org/springframework/beans/factory/annotation/Autowired.java",
+                        SPRING.get("org/springframework/beans/factory/annotation/Autowired.java")),
+                Map.of("d/Own.java", "package d; public interface Own extends a.Repo {}",
+                        "d/Use.java", "package d; import a.*; public class Use {"
+                                + " @org.springframework.beans.factory.annotation.Autowired Own own; }"));
+
+        AnalysisTestSupport.Ran ran = analyze(build, built);
+
+        assertNoMissingBean(ran);
+    }
+
+    private static void assertSpringEdge(AnalysisTestSupport.Ran ran, String callee) {
+        assertNoMissingBean(ran);
+        assertTrue(ran.byType("callEdge").stream()
+                        .filter(edge -> edge.get("calleeMethodId").equals("java:" + callee))
+                        .anyMatch(edge -> edge.get("metadata") instanceof Map<?, ?> metadata
+                                && metadata.get("provenance") instanceof List<?> provenance
+                                && provenance.contains("spring-di")),
+                ran.records().toString());
+    }
+
+    private static void assertNoMissingBean(AnalysisTestSupport.Ran ran) {
+        assertTrue(ran.byType("diagnostic").stream()
+                        .noneMatch(diagnostic -> String.valueOf(diagnostic.get("message"))
+                                .startsWith("no Spring Bean candidate")),
+                ran.records().toString());
+    }
+
     // constraint: overload の戻り値に見えない型を置くと、見える範囲の javac は文を不採用にする。
     private static Build widened(Map<String, String> p0, String visibleOwn, String argument) {
         Map<String, String> hidden = new LinkedHashMap<>(p0);
