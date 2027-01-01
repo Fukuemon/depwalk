@@ -67,7 +67,8 @@ public final class JavacCallIndex {
      *
      * @param constructor constructor 呼び出しか ({@code <init>})
      * @param declaringTypeBinaryName 宣言型の JVM binary name
-     * @param declaringSourceFile 宣言型が実ソースファイルにある場合はその正規化済みパス。外部型や注入スタブ型は {@code null}
+     * @param declaringSourceFile 宣言型が実ソースファイルにある場合はその正規化済みパス。外部型は {@code null}。生成 member
+     *     スタブへの解決では、member を所有する型を囲む型のうち、実ソースにある最も内側の型のファイル
      * @param methodName メソッド名 (constructor は {@code <init>})
      * @param erasedParameterTypes erasure 済み引数の binary name 列
      * @param generatedStub {@link GeneratedMemberStubber} が注入した生成 member スタブへの解決か
@@ -311,7 +312,8 @@ public final class JavacCallIndex {
                 ? visible
                 : new JavacCallIndex(true, null, Set.of(), Map.of(), Set.of());
         Map<SiteKey, ResolvedCall> calls = new LinkedHashMap<>(wide.resolvedCalls);
-        calls.values().removeIf(call -> hidden.contains(call.declaringSourceFile()));
+        calls.values().removeIf(call ->
+                hidden.contains(call.declaringSourceFile()) || hidden.contains(call.receiverSourceFile()));
         calls.putAll(preferred.resolvedCalls);
         Set<SiteKey> sites = new HashSet<>(wide.indexedSites);
         sites.addAll(preferred.indexedSites);
