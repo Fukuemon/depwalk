@@ -765,6 +765,31 @@ class IncompleteAnalysisHintsTest {
         assertFalse(message.contains(workspace.toString()), () -> "absolute path leaked in message: " + message);
     }
 
+    @Test
+    @DisplayName("exclude した深いファイルの parse で stack が足りないとき、構文の誤りと同じに扱い、元の失敗と無い package の案内を返す")
+    void deeplyNestedExcludedFileKeepsIncompleteAnalysisAndMissingPackageHint() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("deep-excluded")).toRealPath();
+        write(workspace.resolve("a/Deep.java"), "package a;\npublic class Deep { int s() { return "
+                + "(".repeat(200_000) + "1" + ")".repeat(200_000) + "; } }\n");
+        write(workspace.resolve("a/Normal.java"), """
+                package a;
+                import org.zed.Missing;
+                public class Normal {
+                    void run() { new Missing().go(); }
+                }
+                """);
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(
+                workspace, AnalysisTestSupport.classpathMetadata(), null, List.of("a/Deep.java"), null, null);
+
+        assertEquals(1, ran.exitCode(), ran.stderr());
+        Map<String, Object> error = singleIncompleteError(ran);
+        String message = (String) error.get("message");
+        assertTrue(message.contains("No class was found for these imported packages: org.zed"),
+                () -> "unexpected message: " + message);
+        assertEquals(2, ((List<?>) error.get("details")).size(), () -> "unexpected details: " + error);
+    }
+
     private static void write(Path path, String content) throws IOException {
         Files.createDirectories(path.getParent());
         Files.writeString(path, content);

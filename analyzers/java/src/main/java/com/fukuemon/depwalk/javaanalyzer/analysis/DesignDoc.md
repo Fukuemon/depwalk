@@ -671,6 +671,7 @@ index は、generator に固有の annotation の名前に依存せず、compile
   - 該当する項目があれば、不足した入力と次の操作の案内を `error.message` の末尾へ追加する。
   - `code`、`details`、`metadata` は変えず、絶対パスや workspace 外のディレクトリ名を含めない。
   - 自分の classpath、自分の classes の出力、自分または到達できる依存先のソースのどれかを読めなかった context では、package 不足の案内を出さない。ほかの context の案内と classes の案内は残る。
+  - 解析の対象から外した source root のファイルが構文の誤りか、parse で stack が足りないときは、ディレクトリ名を package として補う。package の宣言とディレクトリが合わないファイルでは、ある package を「無い」と誤って案内することがある。
   - 案内の生成で実行時の例外が起きたときは、すべての案内を省いて元の `JAVA_INCOMPLETE_ANALYSIS` を送出する。解析の失敗を `diagnostic` や `JAVA_INTERNAL_ERROR` へ変えない。
 
 ### 解析の stack が足りないとき
