@@ -544,9 +544,9 @@ builder の `build()` を通る線は、`呼び出し元 -> builder の build() 
 規則は次のとおり。
 
 - builder のメソッドは、クラスの `.class` が持つ member class のメソッドのうち、本体が `$default$` を呼ぶものとする。
-- 呼び出し元からの線の対象は、javac の索引が解決した呼び出し先がこのメソッドである呼び出しとする。
   - メソッド名は `build` に限らず、`buildMethodName` で指定した名前も含む。
   - Java 10 以前向けの `.class` では、synthetic の accessor を経由して `$default$` を呼ぶ 1 段をたどる。
+- 呼び出し元からの線の対象は、javac の索引が解決した呼び出し先がこのメソッドである呼び出しとする。
 - builder の `build()` の node は `project-bytecode` の node とし、`ownerSourceLocation` は `@Builder` のクラスを指す。
 - 呼び出し元から `build()` への線の `metadata` は、`calleeOrigin: "project-bytecode-member"` と、呼び出し元の `viaLambda` と `viaMethodReference` を持つ。
 - `build()` から初期化子の呼び出し先への線は、初期化子の線と同じ `callSite` と `metadata` を持つ。
@@ -580,6 +580,7 @@ builder のクラスがソースに無いとき、`build()` の呼び出しは `
 - 呼び出し元の無い `build()` は、呼ぶコードが無いのか、解析が呼び出しを見つけられなかったのかを、多くの形で区別できない。
 - `.class` が無いと、`build()` からの線は出ない。
   - `@Builder` だけのクラスに `build()` を呼ぶコードが無いと、診断なしで初期化子の呼び出し先の呼び出し元が 0 件になる。
+- `.class` が無いと、`@RequiredArgsConstructor` などが生成する引数のある constructor からの線は欠ける。
 - `@SuperBuilder` のクラスでは、`build()` から初期化子の呼び出し先に届かず、初期化子を実行しない constructor から線が出る。
 - `$` を含む名前のクラスでは、呼び出し元の `build()` の呼び出しを解決できないことがある。
 - 普通の初期化子のフィールドの呼び出し先には、`build()` から届かない。
