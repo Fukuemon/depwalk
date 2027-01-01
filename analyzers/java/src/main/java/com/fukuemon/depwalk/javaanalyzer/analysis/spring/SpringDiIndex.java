@@ -20,6 +20,7 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
 import com.github.javaparser.resolution.types.ResolvedType;
 
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Java source と project bytecode から Spring Bean と注入点を収集し、静的な候補解決結果を構築する。
@@ -203,14 +205,24 @@ public final class SpringDiIndex {
      * 例外が発生した場合は呼び出し元へ伝播し、解析実行単位の diagnostic へ変換させる。
      */
     public void accept(CompilationUnit unit) {
+        accept(unit, node -> null);
+    }
+
+    /**
+     * {@link #accept(CompilationUnit)} と同じく収集する。型の親を {@code unit} の範囲で辿りきれないときは、
+     * {@code reachable} が返す依存をたどった範囲の同じ位置の node からも親を集める。
+     *
+     * @param reachable 同じ位置の node を返す。引けないときは {@code null}
+     */
+    public void accept(CompilationUnit unit, UnaryOperator<Node> reachable) {
         List<ClassOrInterfaceDeclaration> types = unit.findAll(ClassOrInterfaceDeclaration.class);
         for (ClassOrInterfaceDeclaration type : types) {
             String binaryName = BinaryNames.forTypeLikeNode(type);
             typeInfoByBinaryName.put(binaryName, new TypeInfo(
-                    assignableTypesOf(type),
+                    assignableTypesOf(type, reachable),
                     annotationTypesOf(type)));
         }
-        List<BeanEntry> collectedBeans = collectBeans(types);
+        List<BeanEntry> collectedBeans = collectBeans(types, reachable);
         List<InjectionPoint> collectedInjections = collectInjections(types);
         beanEntries.addAll(collectedBeans);
         injectionPoints.addAll(collectedInjections);
@@ -235,7 +247,8 @@ public final class SpringDiIndex {
                 resolutions);
     }
 
-    private List<BeanEntry> collectBeans(List<ClassOrInterfaceDeclaration> types) {
+    private List<BeanEntry> collectBeans(
+            List<ClassOrInterfaceDeclaration> types, UnaryOperator<Node> reachable) {
         List<BeanEntry> beans = new ArrayList<>();
         for (ClassOrInterfaceDeclaration type : types) {
             AnnotationExpr stereotype = SpringAnnotations.findAny(type, SpringAnnotations.STEREOTYPES);
@@ -248,7 +261,7 @@ public final class SpringDiIndex {
                 for (MethodDeclaration method : type.getMethods()) {
                     AnnotationExpr beanAnnotation = SpringAnnotations.find(method, SpringAnnotations.BEAN);
                     if (beanAnnotation != null) {
-                        beans.add(factoryMethodBean(type, method, beanAnnotation));
+                        beans.add(factoryMethodBean(type, method, beanAnnotation, reachable));
                     }
                 }
             }
@@ -279,7 +292,8 @@ public final class SpringDiIndex {
     private BeanEntry factoryMethodBean(
             ClassOrInterfaceDeclaration configuration,
             MethodDeclaration method,
-            AnnotationExpr beanAnnotation) {
+            AnnotationExpr beanAnnotation,
+            UnaryOperator<Node> reachable) {
         List<String> names = SpringAnnotations.stringValues(beanAnnotation, "name", "value");
         if (names.isEmpty()) {
             names = List.of(method.getNameAsString());
@@ -298,7 +312,7 @@ public final class SpringDiIndex {
                 BeanKind.FACTORY_METHOD,
                 BinaryNames.forTypeLikeNode(configuration),
                 method.getNameAsString());
-        return new BeanEntry(definition, assignableTypesOf(returnType));
+        return new BeanEntry(definition, assignableTypesOf(method.getType(), returnType, reachable));
     }
 
     /**
@@ -648,33 +662,57 @@ public final class SpringDiIndex {
         return bean.qualifiers().contains(qualifier) || bean.names().contains(qualifier);
     }
 
-    private static Set<String> assignableTypesOf(ClassOrInterfaceDeclaration type) {
+    private static Set<String> assignableTypesOf(
+            ClassOrInterfaceDeclaration type, UnaryOperator<Node> reachable) {
         Set<String> types = new LinkedHashSet<>();
         types.add(BinaryNames.forTypeLikeNode(type));
+        boolean complete = false;
         try {
-            addAncestorTypes(type.resolve(), types);
+            complete = addAncestorTypes(type.resolve(), types);
         } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
             // 未解決 ancestor は候補にせず、解決できた型だけを中間索引へ保持する。
         }
-        return Set.copyOf(types);
-    }
-
-    private static Set<String> assignableTypesOf(ResolvedType type) {
-        Set<String> types = new LinkedHashSet<>();
-        types.add(BinaryNames.erasureOf(type));
-        if (type.isReferenceType()) {
+        if (!complete && reachable.apply(type) instanceof ClassOrInterfaceDeclaration same) {
             try {
-                ResolvedReferenceTypeDeclaration declaration = type.asReferenceType().getTypeDeclaration().orElse(null);
-                if (declaration != null) {
-                    addAncestorTypes(declaration, types);
-                }
+                addAncestorTypes(same.resolve(), types);
             } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
                 ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
-                // return type 自体は保持済み。未解決 ancestor だけを除外する。
             }
         }
         return Set.copyOf(types);
+    }
+
+    private static Set<String> assignableTypesOf(Type node, ResolvedType type, UnaryOperator<Node> reachable) {
+        String name = BinaryNames.erasureOf(type);
+        Set<String> types = new LinkedHashSet<>();
+        types.add(name);
+        if (!addDeclaredAncestorTypes(type, types) && reachable.apply(node) instanceof Type same) {
+            try {
+                ResolvedType resolved = same.resolve();
+                if (BinaryNames.erasureOf(resolved).equals(name)) {
+                    addDeclaredAncestorTypes(resolved, types);
+                }
+            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
+            }
+        }
+        return Set.copyOf(types);
+    }
+
+    /** {@code type} の ancestor を {@code types} に足し、全て辿れたかを返す。 */
+    private static boolean addDeclaredAncestorTypes(ResolvedType type, Set<String> types) {
+        if (!type.isReferenceType()) {
+            return true;
+        }
+        try {
+            ResolvedReferenceTypeDeclaration declaration = type.asReferenceType().getTypeDeclaration().orElse(null);
+            return declaration != null && addAncestorTypes(declaration, types);
+        } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
+            // return type 自体は保持済み。未解決 ancestor だけを除外する。
+            return false;
+        }
     }
 
     /**
@@ -683,19 +721,28 @@ public final class SpringDiIndex {
      * する。getAllAncestors による一括取得は採らない。理由は、外部基底 1 つの解決に
      * 失敗すると workspace interface への代入可能性まで失われ、「Bean 候補なし」と
      * 誤って診断するため。
+     *
+     * @return 全ての ancestor を辿れたとき {@code true}
      */
-    private static void addAncestorTypes(ResolvedReferenceTypeDeclaration declaration, Set<String> types) {
+    private static boolean addAncestorTypes(ResolvedReferenceTypeDeclaration declaration, Set<String> types) {
         java.util.ArrayDeque<ResolvedReferenceTypeDeclaration> queue = new java.util.ArrayDeque<>();
         queue.add(declaration);
         Set<String> visited = new LinkedHashSet<>();
+        boolean complete = true;
         while (!queue.isEmpty()) {
             ResolvedReferenceTypeDeclaration current = queue.poll();
             List<com.github.javaparser.resolution.types.ResolvedReferenceType> direct;
             try {
-                direct = current.getAncestors(true);
+                direct = current.getAncestors(false);
             } catch (RuntimeException | LinkageError | StackOverflowError e) {
                 ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
-                continue;
+                complete = false;
+                try {
+                    direct = current.getAncestors(true);
+                } catch (RuntimeException | LinkageError | StackOverflowError lenient) {
+                    ResolutionFailures.rethrowIfUnisolableStackOverflow(lenient);
+                    continue;
+                }
             }
             for (var ancestor : direct) {
                 ResolvedReferenceTypeDeclaration ancestorDeclaration;
@@ -703,9 +750,11 @@ public final class SpringDiIndex {
                     ancestorDeclaration = ancestor.getTypeDeclaration().orElse(null);
                 } catch (RuntimeException | LinkageError | StackOverflowError e) {
                     ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+                    complete = false;
                     continue;
                 }
                 if (ancestorDeclaration == null) {
+                    complete = false;
                     continue;
                 }
                 String binaryName = BinaryNames.forResolvedDeclaration(ancestorDeclaration);
@@ -715,6 +764,7 @@ public final class SpringDiIndex {
                 }
             }
         }
+        return complete;
     }
 
     private static Set<String> annotationTypesOf(ClassOrInterfaceDeclaration type) {

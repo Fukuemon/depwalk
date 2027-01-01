@@ -70,6 +70,16 @@ public final class WideResolution {
     }
 
     /**
+     * {@code node} と同じ位置の、依存をたどった範囲の AST の node を返す。見える範囲で親を辿れない型の親を
+     * 調べる用途に使う。
+     *
+     * @return 見えない project が無いか、引けないとき {@code null}
+     */
+    public Node counterpartOf(String path, Node node) {
+        return inReachable(path, node, counterpart -> counterpart);
+    }
+
+    /**
      * {@link #retry} と同じく node を引くが、見えない型を読むかは調べない。型を決めた後に、その型の親だけを
      * 依存をたどった範囲で調べる用途に使う。
      */

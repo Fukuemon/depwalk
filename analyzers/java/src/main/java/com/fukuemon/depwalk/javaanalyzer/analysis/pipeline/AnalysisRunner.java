@@ -287,6 +287,16 @@ public final class AnalysisRunner {
         CallSiteOutcomeLedger ledger = new CallSiteOutcomeLedger(inventory);
         AnalysisGapLedger gapLedger = new AnalysisGapLedger();
 
+        Map<String, WideResolution> wideByContext = new LinkedHashMap<>();
+        for (SourceSetAnalysisContext context : contexts) {
+            if (!scope.filesByContext().get(context.id()).isEmpty()) {
+                wideByContext.put(context.id(), wideResolution(
+                        workspaceRoot, context, contextById, reachableDependencies,
+                        hiddenByContext.get(context.id()), javacIndexByContext.get(context.id()),
+                        bytecodeIndexByContext));
+            }
+        }
+
         // Spring Bean/注入点と候補 method の source location は compact な first-pass index に落とす。
         // CompilationUnit は各 iteration で破棄し、fullGraph の AST 逐次破棄契約を維持する。
         for (Path file : scope.allFiles()) {
@@ -307,7 +317,9 @@ public final class AnalysisRunner {
             eventListenerIndex.accept(unit);
             callablePassIndex.accept(unit);
             try {
-                springDiIndex.accept(unit);
+                WideResolution wide = wideByContext.get(contextByFile.get(file).id());
+                String widePath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
+                springDiIndex.accept(unit, node -> wide.counterpartOf(widePath, node));
             } catch (RuntimeException | LinkageError | StackOverflowError e) {
                 ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 String recordPath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
@@ -369,10 +381,7 @@ public final class AnalysisRunner {
                     eventListenerIndex,
                     callablePassIndex,
                     javacIndexByContext.get(context.id()),
-                    wideResolution(
-                            workspaceRoot, context, contextById, reachableDependencies,
-                            hiddenByContext.get(context.id()), javacIndexByContext.get(context.id()),
-                            bytecodeIndexByContext)));
+                    wideByContext.get(context.id())));
         }
 
         boolean reachableMode = ANALYSIS_MODE_REACHABLE.equals(request.analysisMode()) && hasEntrypoints(request);
