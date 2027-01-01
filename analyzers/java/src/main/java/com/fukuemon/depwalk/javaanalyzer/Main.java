@@ -190,7 +190,7 @@ public final class Main {
             // stderr へ理由を残す。
             return reportOutputFailure(errStream, e);
         } catch (StackOverflowError e) {
-            // stack trace は stderr に出さない。原因の分かる失敗は record だけで伝える。
+            // constraint: Analyzer の stderr には depwalk の決まった行だけを出すので、stack trace は書かない。
             try {
                 writer.write(stackOverflowRecord(e, stackBytes));
             } catch (IOException writeFailure) {

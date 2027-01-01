@@ -67,7 +67,6 @@ class QualifiedAnonymousCreationTest {
     void qualifiedAnonymousCreationIsIsolatedOnAnalysisThread(@TempDir Path workspace) throws Exception {
         AnalysisTestSupport.writeSource(workspace, "example/Outer.java", QUALIFIED_ANONYMOUS);
         Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classpathMetadata());
-        // javac の --release が対応しない level にして、javac の索引を使えなくする。
         metadata.put("javaLanguageLevel", List.of("7"));
         metadata.put("allowIncompleteAnalysis", List.of("true"));
 

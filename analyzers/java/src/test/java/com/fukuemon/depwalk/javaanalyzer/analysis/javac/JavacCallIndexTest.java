@@ -321,7 +321,6 @@ class JavacCallIndexTest {
         JavaCompiler overflowing = (JavaCompiler) Proxy.newProxyInstance(
                 JavaCompiler.class.getClassLoader(), new Class<?>[] {JavaCompiler.class}, (proxy, method, args) -> {
                     if (method.getName().equals("getTask")) {
-                        // 包んだ形は、javac の API が自分の中の StackOverflowError を返す形と同じである。
                         if (wrapped) {
                             throw new IllegalStateException(new StackOverflowError());
                         }

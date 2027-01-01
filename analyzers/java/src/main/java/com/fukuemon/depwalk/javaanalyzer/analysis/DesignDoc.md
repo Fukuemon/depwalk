@@ -690,7 +690,7 @@ stderr には何も足さず、stack trace も出さない。
 javac の索引の構築中に起きた `StackOverflowError` は、`JAVA_JAVAC_UNAVAILABLE` の warning にし、JavaParser の解決で解析を続ける。  
 javac の中で起きたものは `IllegalStateException` に包まれて届き、索引の側の走査で起きたものは包まれずに届く。  
 どちらも同じ扱いにする。  
-型の名前と違うファイルにある型を調べる処理に包まれて届いたものは、その項のとおり、別名なしで索引を作る。  
+型の名前と違うファイルにある型を調べる処理で、包まれて届いたものは、その項のとおり、別名なしで索引を作る。  
 `OutOfMemoryError` などのほかの `Error` は捕まえない。
 
 制約は次のとおり。

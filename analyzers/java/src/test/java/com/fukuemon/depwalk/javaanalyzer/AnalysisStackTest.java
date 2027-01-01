@@ -50,7 +50,7 @@ class AnalysisStackTest {
     @ValueSource(strings = {"false", "true"})
     @DisplayName("stack が足りないとき、JAVA_STACK_OVERFLOW の error record を 1 件だけ出し、stack trace を出さずに失敗する")
     void stackOverflowProducesSingleErrorRecord(String allowIncomplete, @TempDir Path workspace) throws Exception {
-        AnalysisTestSupport.writeSource(workspace, "a/Deep.java", concatSource(20000));
+        AnalysisTestSupport.writeSource(workspace, "a/Deep.java", parensSource(20000));
         Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata();
         metadata.put("allowIncompleteAnalysis", List.of(allowIncomplete));
         String request = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
@@ -94,6 +94,11 @@ class AnalysisStackTest {
                 () -> Main.run(in, new ByteArrayOutputStream(), new ByteArrayOutputStream()));
 
         assertSame(expected, actual);
+    }
+
+    private static String parensSource(int depth) {
+        return "package a;\npublic class Deep {\n  int s() {\n    return "
+                + "(".repeat(depth) + "1" + ")".repeat(depth) + ";\n  }\n}\n";
     }
 
     private static String concatSource(int terms) {
