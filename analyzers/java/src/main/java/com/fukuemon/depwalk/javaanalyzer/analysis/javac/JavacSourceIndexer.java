@@ -819,6 +819,8 @@ final class JavacSourceIndexer {
         private final GeneratedMemberStubber stubber;
         private final Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath;
         private final Map<URI, JavaFileObject> delegateByUri = new HashMap<>();
+        /** スタブを差し込まず、読んだ文字列をそのまま javac に渡す依存のファイル。key は実体の path。 */
+        private final Map<Path, String> unstubbed = new HashMap<>();
         private final List<RelocatedTypes.RelocatedType> relocatedTypes;
 
         StubbingFileManager(
@@ -893,13 +895,14 @@ final class JavacSourceIndexer {
                 if (item.getKind() == JavaFileObject.Kind.SOURCE && "file".equals(item.toUri().getScheme())) {
                     // constraint: 置き換えて読んだファイルを workspace の中の path で示すため、実体の path に直さずに渡す。
                     Path listedPath = Path.of(item.toUri());
-                    if (!stubbedByPath.containsKey(normalizeReal(listedPath))) {
+                    Path real = normalizeReal(listedPath);
+                    if (!stubbedByPath.containsKey(real) && !unstubbed.containsKey(real)) {
                         pending.add(listedPath);
                     }
                 }
             }
             try {
-                stubbedByPath.putAll(stubber.stubFiles(pending));
+                stubbedByPath.putAll(stubber.stubDependencyFiles(pending, unstubbed));
             } catch (IOException | RuntimeException e) {
                 // 読めないファイルが 1 つあるとまとめての処理が失敗するので、残りは wrapSource で 1 つずつ作る。
                 rethrowIfOutOfMemory(e);
@@ -913,14 +916,18 @@ final class JavacSourceIndexer {
             }
             Path real = normalizeReal(Path.of(uri));
             GeneratedMemberStubber.StubbedSource stubbed = stubbedByPath.get(real);
-            if (stubbed == null) {
+            if (stubbed == null && !unstubbed.containsKey(real)) {
                 try {
-                    stubbed = stubber.stubSingleFile(Path.of(uri));
-                    stubbedByPath.put(real, stubbed);
+                    stubbedByPath.putAll(stubber.stubDependencyFiles(List.of(Path.of(uri)), unstubbed));
+                    stubbed = stubbedByPath.get(real);
                 } catch (IOException | RuntimeException e) {
                     rethrowIfOutOfMemory(e);
                     return original;
                 }
+            }
+            if (stubbed == null) {
+                delegateByUri.putIfAbsent(real.toUri(), original);
+                return new GeneratedMemberStubber.InMemoryJavaFileObject(real.toUri(), unstubbed.get(real));
             }
             delegateByUri.putIfAbsent(stubbed.realPath().toUri(), original);
             return stubbed.toJavaFileObject();

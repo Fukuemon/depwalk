@@ -152,6 +152,36 @@ class NonUtf8SourceTest {
                 ran.byType("error").stream().map(e -> e.get("code")).toList(), () -> ran.records().toString());
     }
 
+    static Stream<Arguments> brokenAfterReplacing() {
+        return Stream.of(
+                Arguments.of("char のリテラルが閉じない",
+                        "public A get(String s) { return null; }\n  char c = 'あ';\n"
+                                + "  public B get(Object o) { return null; }",
+                        "get(\"x\")"),
+                Arguments.of("record の要素の名前が識別子にならない",
+                        "public A a() { return null; }\n  public record R(String 名, int 数) {}", "a()"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("brokenAfterReplacing")
+    @DisplayName("exclude したビルド済みのファイルが、置き換えると構文の誤りになるときは、呼び出しの線を残す")
+    void brokenExcludedDependency(String name, String members, String call, @TempDir Path temp) throws Exception {
+        String dependency = "package a;\npublic class Dep {\n  " + members + "\n}\n";
+        Fixture fixture = new Fixture(temp)
+                .file("a/A.java", "package a;\npublic class A { public void foo() {} }\n")
+                .file("a/B.java", "package a;\npublic class B { public void foo() {} }\n")
+                .file("a/Dep.java", dependency, Charset.forName("windows-31j"))
+                .file("a/T.java", "package a;\npublic class T { void run() { new Dep()." + call + ".foo(); } }\n");
+
+        AnalysisTestSupport.Ran ran = fixture.run(List.of("a/Dep.java"));
+
+        assertAll(
+                () -> assertTrue(edges(ran).contains("java:a.T#run() -> java:a.A#foo()"),
+                        () -> ran.records().toString()),
+                () -> assertEquals(List.of("a/Dep.java"), warnedPaths(ran), () -> ran.records().toString()),
+                () -> assertEquals(0, ran.exitCode()));
+    }
+
     private static List<String> edges(AnalysisTestSupport.Ran ran) {
         return ran.byType("callEdge").stream()
                 .map(edge -> edge.get("callerMethodId") + " -> " + edge.get("calleeMethodId"))
@@ -223,12 +253,16 @@ class NonUtf8SourceTest {
         }
 
         AnalysisTestSupport.Ran run() throws Exception {
+            return run(null);
+        }
+
+        AnalysisTestSupport.Ran run(List<String> exclude) throws Exception {
             Path classes = temp.resolve("classes");
             AnalysisTestSupport.compileFixture(temp.resolve("build"), classes, AnalysisTestSupport.FIXTURE_RELEASE,
                     List.of(), compiled);
             Map<String, Object> metadata = AnalysisTestSupport.classesDirMetadata(classes);
             // constraint: classes があると SootUp の warning は出ないので、診断は UTF-8 の warning だけになる。
-            return AnalysisTestSupport.run(temp.resolve("workspace"), metadata);
+            return AnalysisTestSupport.run(temp.resolve("workspace"), metadata, null, exclude, null, null);
         }
     }
 }

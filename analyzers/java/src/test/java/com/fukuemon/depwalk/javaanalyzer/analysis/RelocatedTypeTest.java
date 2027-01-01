@@ -211,6 +211,29 @@ class RelocatedTypeTest {
                 () -> assertEquals(0, ran.exitCode()));
     }
 
+    @Test
+    @DisplayName("ビルド済みの依存の UTF-8 でないファイルに生成されるメンバーがあるときは、そのメソッドへ線を出す")
+    void generatedMemberInNonUtf8Dependency(@TempDir Path temp) throws Exception {
+        String file = "p0/src/d/Opt.java";
+        Map<String, String> sources = new LinkedHashMap<>();
+        sources.put(file, "package d;\n// café\npublic class Opt { public String s() { return \"\"; } }");
+        sources.put("p1/src/d/Use.java", "package d; public class Use {"
+                + " java.util.function.Function<Opt, Object> run(java.util.function.Function<Opt, Object> g) {"
+                + " return g != null ? g : o -> o.s(); } }");
+        Layout layout = new Layout(ALL_BUILT)
+                .rewritten(Map.of(file, "package d;\n// café\npublic class Opt {}"))
+                .latin1(file);
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, layout);
+
+        assertAll(
+                () -> assertTrue(
+                        ran.byType("callEdge").stream()
+                                .anyMatch(edge -> "java:d.Opt#s()".equals(edge.get("calleeMethodId"))),
+                        () -> ran.records().toString()),
+                () -> assertEquals(0, ran.exitCode()));
+    }
+
     static Stream<Arguments> hiddenDependency() {
         return Stream.of(
                 Arguments.of("同じ名前の型がある", OWN, CALL, List.of(EXT_EDGE)),
