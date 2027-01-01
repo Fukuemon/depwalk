@@ -120,7 +120,7 @@ final class JavacSourceIndexer {
 
     /**
      * {@code compiler} で context のソースを型付けし、呼び出しの索引を構築する。
-     * 構築中の {@link IOException} と実行時例外は、利用不可の索引にして返す。
+     * 構築中の {@link IOException}、実行時例外、{@link StackOverflowError} は、利用不可の索引にして返す。
      */
     static JavacCallIndex index(
             Path workspaceRoot,
@@ -304,7 +304,9 @@ final class JavacSourceIndexer {
             }
             return new JavacCallIndex(true, null, Set.copyOf(indexedSites), Map.copyOf(resolvedCalls),
                     Set.copyOf(unknownTargetSites));
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | StackOverflowError e) {
+            // constraint: javac の中の StackOverflowError は IllegalStateException に包まれて届くが、
+            // 索引の側の走査で起きたものは包まれずに届く。
             rethrowIfOutOfMemory(e);
             return unavailable("javac analysis failed (" + formatFailureClass(e) + ")");
         } finally {

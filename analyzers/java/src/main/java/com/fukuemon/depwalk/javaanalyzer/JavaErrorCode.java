@@ -42,6 +42,12 @@ public enum JavaErrorCode {
      */
     JAVA_INCOMPLETE_ANALYSIS,
 
+    /**
+     * 式か構文の入れ子が深く、解析の thread の stack が足りない。
+     * {@code allowIncompleteAnalysis} の指定に関係なく fatal にする。
+     */
+    JAVA_STACK_OVERFLOW,
+
     /** 上記以外の継続不能な内部エラー。 */
     JAVA_INTERNAL_ERROR;
 

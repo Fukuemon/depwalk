@@ -413,7 +413,7 @@ final class IncompleteAnalysisHints {
 
     /**
      * 解析対象から外れた source root 配下の {@code .java} から package 宣言を補う。
-     * I/O 失敗は {@code unreadable} として扱い、構文エラーのときだけディレクトリ名で補う。
+     * I/O 失敗は {@code unreadable} として扱い、構文エラーと stack の不足のときだけディレクトリ名で補う。
      */
     private static ContextSourceScan scanExcludedSourceRoots(
             SourceSetAnalysisContext context, ContextSourceScan existing, JavaParser parser) {
@@ -669,6 +669,9 @@ final class IncompleteAnalysisHints {
                 return new ParseOutcome(ParseOutcomeKind.SYNTAX_ERROR, null);
             }
             return new ParseOutcome(ParseOutcomeKind.SUCCESS, result.getResult().get());
+        } catch (StackOverflowError ignored) {
+            // constraint: 案内の途中で元の JAVA_INCOMPLETE_ANALYSIS を失わないように、構文の誤りと同じに扱う。
+            return new ParseOutcome(ParseOutcomeKind.SYNTAX_ERROR, null);
         } catch (IOException | RuntimeException ignored) {
             return new ParseOutcome(ParseOutcomeKind.IO_FAILURE, null);
         }
