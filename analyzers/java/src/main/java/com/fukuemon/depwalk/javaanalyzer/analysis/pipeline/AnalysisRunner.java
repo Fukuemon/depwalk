@@ -10,6 +10,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.graph.CallablePassIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.graph.GraphAccumulator;
 import com.fukuemon.depwalk.javaanalyzer.analysis.graph.ReachabilityFilter;
 import com.fukuemon.depwalk.javaanalyzer.analysis.graph.SourceMethodIndex;
+import com.fukuemon.depwalk.javaanalyzer.analysis.context.HiddenSources;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteInventory;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.AnalysisGapLedger;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteOutcomeLedger;
@@ -220,9 +221,18 @@ public final class AnalysisRunner {
 
         // Gradle project 依存の推移閉包は context ごとに一度だけ計算し、
         // solver / builder の各段で共有する (同じ結果を再計算しない)。
+        // 型の解決は compile classpath の project (visible) に狭める。実行時の候補と bytecode の索引は、
+        // 依存をたどった範囲 (reachable) を使う。
         Map<String, Set<String>> reachableDependencies = new LinkedHashMap<>();
+        Map<String, Set<String>> visibleDependencies = new LinkedHashMap<>();
+        Map<String, HiddenSources> hiddenByContext = new LinkedHashMap<>();
         for (SourceSetAnalysisContext context : contexts) {
-            reachableDependencies.put(context.id(), reachableDependencyIds(context, contextById));
+            Set<String> reachable = reachableDependencyIds(context, contextById);
+            Set<String> visible = new LinkedHashSet<>(context.dependencyContextIds());
+            visible.remove(context.id());
+            reachableDependencies.put(context.id(), reachable);
+            visibleDependencies.put(context.id(), visible);
+            hiddenByContext.put(context.id(), hiddenSources(context, visible, reachable, contextById));
         }
 
         long contextBuildStart = System.nanoTime();
@@ -233,7 +243,7 @@ public final class AnalysisRunner {
         Map<String, List<Path>> projectOutputsByContext = bytecodeIndexes.projectOutputsByContext();
         Map<String, BytecodeMemberAstInjector> injectorByContext = new LinkedHashMap<>();
         Map<String, JavaParser> parserByContext = buildParsers(
-                contexts, contextById, reachableDependencies, bytecodeIndexByContext, injectorByContext);
+                contexts, contextById, visibleDependencies, bytecodeIndexByContext, injectorByContext);
         long contextBuildMillis = (System.nanoTime() - contextBuildStart) / 1_000_000;
 
         // graph record 出力前に全 file の parse を検証する。失敗は request 全体 fatal。
@@ -255,6 +265,10 @@ public final class AnalysisRunner {
                 scope,
                 projectOutputsByContext,
                 javacIndexBuilder);
+        narrowToVisible(
+                workspaceRoot, contexts, contextById, visibleDependencies, reachableDependencies, hiddenByContext,
+                classesOutputOwners, scope, bytecodeIndexByContext, javacIndexByContext, javacIndexBuilder,
+                parserByContext, injectorByContext);
 
         LiftExcludePackages liftExcludePackages = LiftExcludePackages.fromMetadata(request.metadata());
         AttributionResolver attributionResolver = new AttributionResolver(scope.membership(), liftExcludePackages);
@@ -475,19 +489,8 @@ public final class AnalysisRunner {
             // 登録順 (自 context の output → 依存 project の output → classpath 上の
             // project output) がそのまま SootUp の classpath 優先順になるため、
             // 重複排除しつつ挿入順を保つ set を使う。
-            Set<Path> projectOutputs = new LinkedHashSet<>(context.classesOutputs());
-            for (String dependencyId : reachableDependencies.get(context.id())) {
-                SourceSetAnalysisContext dependency = contextById.get(dependencyId);
-                if (dependency == null) {
-                    continue;
-                }
-                projectOutputs.addAll(dependency.classesOutputs());
-            }
-            for (Path path : context.classpath()) {
-                if (classesOutputOwners.containsKey(path)) {
-                    projectOutputs.add(path);
-                }
-            }
+            List<Path> projectOutputs = projectOutputs(
+                    context, contextById, reachableDependencies.get(context.id()), classesOutputOwners);
             List<String> entries = new ArrayList<>();
             for (Path path : projectOutputs) {
                 entries.add(path.toString());
@@ -498,13 +501,99 @@ public final class AnalysisRunner {
                 }
             }
             SootUpTypeHierarchyIndex index = SootUpTypeHierarchyIndex.fromClasspath(entries);
-            List<Path> outputList = List.copyOf(projectOutputs);
             sootUpByContext.put(context.id(), index);
             bytecodeIndexByContext.put(context.id(),
-                    new ProjectBytecodeMemberIndex(index, outputList));
-            projectOutputsByContext.put(context.id(), outputList);
+                    new ProjectBytecodeMemberIndex(index, projectOutputs));
+            projectOutputsByContext.put(context.id(), projectOutputs);
         }
         return new BytecodeIndexes(sootUpByContext, bytecodeIndexByContext, projectOutputsByContext);
+    }
+
+    /** 自 context、依存 project、classpath 上の project の classes output を、この順で重複なく返す。 */
+    private static List<Path> projectOutputs(
+            SourceSetAnalysisContext context,
+            Map<String, SourceSetAnalysisContext> contextById,
+            Set<String> dependencyIds,
+            Map<Path, String> classesOutputOwners) {
+        Set<Path> outputs = new LinkedHashSet<>(context.classesOutputs());
+        for (String dependencyId : dependencyIds) {
+            SourceSetAnalysisContext dependency = contextById.get(dependencyId);
+            if (dependency != null) {
+                outputs.addAll(dependency.classesOutputs());
+            }
+        }
+        for (Path path : context.classpath()) {
+            if (classesOutputOwners.containsKey(path)) {
+                outputs.add(path);
+            }
+        }
+        return List.copyOf(outputs);
+    }
+
+    private static HiddenSources hiddenSources(
+            SourceSetAnalysisContext context,
+            Set<String> visible,
+            Set<String> reachable,
+            Map<String, SourceSetAnalysisContext> contextById) {
+        List<Path> hiddenRoots = new ArrayList<>();
+        List<Path> visibleRoots = new ArrayList<>(context.sourceRoots());
+        for (String id : reachable) {
+            SourceSetAnalysisContext dependency = contextById.get(id);
+            if (dependency != null) {
+                (visible.contains(id) ? visibleRoots : hiddenRoots).addAll(dependency.sourceRoots());
+            }
+        }
+        return hiddenRoots.isEmpty() ? HiddenSources.NONE : new HiddenSources(hiddenRoots, visibleRoots);
+    }
+
+    /**
+     * 見えない project がある context の javac の索引を、compile classpath の project に狭めた索引を
+     * 優先する形に置き換える。javac の索引を使えない context は、parser を依存をたどった範囲に戻し、
+     * 狭めないときと同じ結果にする。
+     */
+    private static void narrowToVisible(
+            Path workspaceRoot,
+            List<SourceSetAnalysisContext> contexts,
+            Map<String, SourceSetAnalysisContext> contextById,
+            Map<String, Set<String>> visibleDependencies,
+            Map<String, Set<String>> reachableDependencies,
+            Map<String, HiddenSources> hiddenByContext,
+            Map<Path, String> classesOutputOwners,
+            ContextScope.Scope scope,
+            Map<String, ProjectBytecodeMemberIndex> bytecodeIndexByContext,
+            Map<String, JavacCallIndex> javacIndexByContext,
+            JavacCallIndex.Builder javacIndexBuilder,
+            Map<String, JavaParser> parserByContext,
+            Map<String, BytecodeMemberAstInjector> injectorByContext) throws IOException {
+        List<SourceSetAnalysisContext> narrowed = new ArrayList<>();
+        List<SourceSetAnalysisContext> widened = new ArrayList<>();
+        for (SourceSetAnalysisContext context : contexts) {
+            if (hiddenByContext.get(context.id()).isEmpty()) {
+                continue;
+            }
+            JavacCallIndex index = javacIndexByContext.get(context.id());
+            if (index != null && index.isAvailable()) {
+                narrowed.add(context);
+            } else if (index != null) {
+                widened.add(context);
+            }
+        }
+        if (!narrowed.isEmpty()) {
+            Map<String, List<Path>> visibleOutputs = new LinkedHashMap<>();
+            for (SourceSetAnalysisContext context : narrowed) {
+                visibleOutputs.put(context.id(), projectOutputs(
+                        context, contextById, visibleDependencies.get(context.id()), classesOutputOwners));
+            }
+            Map<String, JavacCallIndex> visibleIndexes = buildJavacIndexes(
+                    workspaceRoot, narrowed, contextById, visibleDependencies, scope, visibleOutputs,
+                    javacIndexBuilder);
+            visibleIndexes.forEach((id, visible) -> javacIndexByContext.put(
+                    id, JavacCallIndex.merged(visible, javacIndexByContext.get(id), hiddenByContext.get(id))));
+        }
+        for (SourceSetAnalysisContext context : widened) {
+            parserByContext.putAll(buildParsers(
+                    List.of(context), contextById, reachableDependencies, bytecodeIndexByContext, injectorByContext));
+        }
     }
 
     private static Map<String, JavacCallIndex> buildJavacIndexes(

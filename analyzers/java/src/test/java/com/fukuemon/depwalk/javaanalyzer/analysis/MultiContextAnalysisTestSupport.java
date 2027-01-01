@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fukuemon.depwalk.javaanalyzer.Main;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisException;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory;
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.pipeline.AnalysisRunner;
 import com.fukuemon.depwalk.javaanalyzer.discovery.model.DepwalkGradleModel;
 import com.fukuemon.depwalk.javaanalyzer.discovery.model.DepwalkProjectModel;
@@ -145,6 +146,18 @@ public final class MultiContextAnalysisTestSupport {
     public static AnalysisTestSupport.Ran run(
             Path workspaceRoot, List<Project> projects, Map<String, Object> metadata, List<String> exclude)
             throws Exception {
+        return run(workspaceRoot, projects, metadata, exclude, JavacCallIndex::buildDefault);
+    }
+
+    /**
+     * {@link #run(Path, List, Map, List)} の javac の索引の構築を差し替えて解析を実行する。
+     *
+     * @param javacIndexBuilder context と依存の source root ごとの索引を作る
+     */
+    public static AnalysisTestSupport.Ran run(
+            Path workspaceRoot, List<Project> projects, Map<String, Object> metadata, List<String> exclude,
+            JavacCallIndex.Builder javacIndexBuilder)
+            throws Exception {
         AnalysisRequest request = new AnalysisRequest(
                 "1",
                 "analysisRequest",
@@ -171,7 +184,8 @@ public final class MultiContextAnalysisTestSupport {
         try (RecordWriter writer = new RecordWriter(stdout, mapper)) {
             try {
                 AnalysisRunner.RunStats stats =
-                        AnalysisRunner.run(request, contexts, writer, validated.allowIncompleteAnalysis());
+                        AnalysisRunner.runWithJavacIndexBuilder(
+                        request, contexts, writer, validated.allowIncompleteAnalysis(), javacIndexBuilder);
                 summary = stats.callSiteSummary();
                 exitCode = 0;
             } catch (IncompleteAnalysisException e) {

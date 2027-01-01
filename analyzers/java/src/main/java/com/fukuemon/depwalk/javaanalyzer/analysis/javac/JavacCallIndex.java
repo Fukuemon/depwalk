@@ -1,6 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.javac;
 
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteId;
+import com.fukuemon.depwalk.javaanalyzer.analysis.context.HiddenSources;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.SourceSetAnalysisContext;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.MethodIds;
 
@@ -9,6 +10,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -292,6 +295,37 @@ public final class JavacCallIndex {
         } catch (IOException e) {
             return path.toAbsolutePath().normalize();
         }
+    }
+
+    /**
+     * compile classpath の project に狭めた {@code visible} の結果を優先し、そこで解決できない呼び出しは、
+     * 依存をたどった範囲の {@code wide} の結果で埋める。{@code wide} の結果のうち、見えない project の型を
+     * 指すものは捨てる。{@code wide} が利用不可のときは {@code wide} を返し、{@code visible} が利用不可の
+     * ときは捨てた後の {@code wide} の結果だけを使う。
+     */
+    public static JavacCallIndex merged(JavacCallIndex visible, JavacCallIndex wide, HiddenSources hidden) {
+        if (!wide.available) {
+            return wide;
+        }
+        JavacCallIndex preferred = visible.available
+                ? visible
+                : new JavacCallIndex(true, null, Set.of(), Map.of(), Set.of());
+        Map<SiteKey, ResolvedCall> calls = new LinkedHashMap<>(wide.resolvedCalls);
+        calls.values().removeIf(call -> hidden.contains(call.declaringSourceFile()));
+        calls.putAll(preferred.resolvedCalls);
+        Set<SiteKey> sites = new HashSet<>(wide.indexedSites);
+        sites.addAll(preferred.indexedSites);
+        Set<SiteKey> unknown = new HashSet<>(wide.unknownTargetSites);
+        unknown.removeAll(preferred.resolvedCalls.keySet());
+        unknown.addAll(preferred.unknownTargetSites);
+        Map<Path, Set<Path>> replaced = new HashMap<>(wide.replacedSources);
+        visible.replacedSources.forEach((real, observed) ->
+                replaced.merge(real, observed, (a, b) -> {
+                    Set<Path> union = new LinkedHashSet<>(a);
+                    union.addAll(b);
+                    return union;
+                }));
+        return new JavacCallIndex(true, null, sites, calls, unknown).withReplacedSources(replaced);
     }
 
     /**

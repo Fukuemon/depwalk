@@ -1,0 +1,341 @@
+package com.fukuemon.depwalk.javaanalyzer.analysis;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/** {@code p2 -> p1 -> p0} の build で、{@code p2} の compile classpath に無い {@code p0} の型を呼び出し先にしないことを確かめる。 */
+class HiddenProjectTypeTest {
+
+    @TempDir
+    Path workspace;
+
+    private static final String OWN_D = "package d; class Own0 { static void h() {} void g() {} }";
+    private static final String OWN_EXT =
+            "package ext; public class Own0 { public static void h() {} public void g() {} }";
+    private static final String BASE =
+            "package q; public class Base { public void base() {} public void run() {} }";
+    private static final String FOO = "package q; public class Foo { public void foo() {} }";
+
+    /** {@code p1} の {@code p0} への依存の指定。{@code API} は {@code p2} の compile classpath に {@code p0} を足す。 */
+    private enum P1Dependency {
+        IMPLEMENTATION,
+        API
+    }
+
+    private record Build(Map<String, String> p0, Map<String, String> p1, Map<String, String> p2) {
+    }
+
+    private static Build own(String p2Use) {
+        return new Build(
+                Map.of("d/Own0.java", OWN_D),
+                Map.of("ext/Own0.java", OWN_EXT),
+                Map.of("d/Use.java", p2Use));
+    }
+
+    private static String use(String imports, String declaration, String body) {
+        return "package d; " + imports + " " + declaration + " { " + body + " }";
+    }
+
+    private static String importing(String body) {
+        return use("import ext.*;", "public class Use", body);
+    }
+
+    private static Build library(String aBody, String aHead, String p2Body, Map<String, String> moreP1) {
+        Map<String, String> p1 = new LinkedHashMap<>(moreP1);
+        p1.put("a/A.java", "package a; import q.*; public class A " + aHead + " { " + aBody + " }");
+        return new Build(
+                Map.of("q/Base.java", BASE, "q/Foo.java", FOO),
+                p1,
+                Map.of("d/Use.java", "package d; import a.*; public class Use { " + p2Body + " }"));
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("import * の型と同じ単純名の型が見えない project にあるとき、import * の型へ線が出る")
+    void starImportWinsOverHiddenSamePackageType(boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(own(importing("void u() { Own0.h(); }")), built);
+
+        assertEquals(List.of("d.Use#u() -> ext.Own0#h()"), edges(ran), ran.records().toString());
+        assertEquals(0, ran.exitCode(), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("api でつないで型が見えるとき、同じ package の型へ線が出る")
+    void visibleThroughApiResolvesToSamePackageType(boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran =
+                analyze(own(importing("void u() { Own0.h(); }")), built, P1Dependency.API, Map.of(), null);
+
+        assertEquals(List.of("d.Use#u() -> d.Own0#h()"), edges(ran), ran.records().toString());
+        assertEquals(0, ran.exitCode(), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("継承元、引数と field の型、method 参照、new が、見えない型ではなく import * の型を指す")
+    void everyReferenceKindUsesVisibleType(boolean built) throws Exception {
+        String source = use("import ext.*;", "public class Use extends Own0",
+                "Own0 f; void u(Own0 p) { h(); f.g(); p.g(); Runnable r = Own0::h; new Own0().g(); }");
+
+        AnalysisTestSupport.Ran ran = analyze(own(source), built);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("d.Own0")), edges(ran).toString());
+        assertTrue(edges(ran).contains("d.Use#u(ext.Own0) -> ext.Own0#g()"), edges(ran).toString());
+        assertTrue(edges(ran).contains("d.Use#u(ext.Own0) -> ext.Own0#<init>()"), edges(ran).toString());
+        assertEquals(0, ran.exitCode(), ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("見えない型しか無い呼び出しは、線を出さずに解決できない呼び出しの診断にする")
+    void hiddenOnlyTargetBecomesUnresolved() throws Exception {
+        Build build = new Build(
+                Map.of("d/Own0.java", OWN_D), Map.of(),
+                Map.of("d/Use.java", "package d; public class Use { void u() { Own0.h(); } }"));
+
+        AnalysisTestSupport.Ran ran = analyze(build, false);
+
+        assertEquals(List.of(), edges(ran), ran.records().toString());
+        assertEquals(1, ran.exitCode(), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("依存の署名に見えない型があっても、javac を使えるときは線が出る")
+    void hiddenTypeInDependencySignatureKeepsEdges(boolean built) throws Exception {
+        for (Signature signature : signatures()) {
+            AnalysisTestSupport.Ran ran = analyze(signature.build(), built);
+
+            assertTrue(edges(ran).contains(signature.edge()), signature.edge() + " in " + ran.records());
+            assertEquals(0, ran.exitCode(), ran.records().toString());
+        }
+    }
+
+    @Test
+    @DisplayName("javac を使えない context は、依存をたどった範囲のままにして、直す前と同じ線を出す")
+    void contextWithoutJavacKeepsReachableScope() throws Exception {
+        for (Signature signature : signatures()) {
+            AnalysisTestSupport.Ran ran = analyze(
+                    signature.build(), false, P1Dependency.IMPLEMENTATION, Map.of(), unavailableWhen(roots -> true));
+
+            assertTrue(edges(ran).contains(signature.edge()), signature.edge() + " in " + ran.records());
+            assertEquals(0, ran.exitCode(), ran.records().toString());
+        }
+        AnalysisTestSupport.Ran own = analyze(
+                own(importing("void u() { Own0.h(); }")), false, P1Dependency.IMPLEMENTATION, Map.of(),
+                unavailableWhen(roots -> true));
+        assertEquals(List.of("d.Use#u() -> d.Own0#h()"), edges(own), own.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("javac が 2 回とも解決できず、狭めた範囲でも見えない型しか選べない呼び出しは、見えない型へ線を出さない")
+    void unresolvedByBothPassesNeverPointsToHiddenType(boolean built) throws Exception {
+        Build build = new Build(
+                Map.of("q/Foo.java", FOO,
+                        "d/Own0.java", "package d; class Own0 { static void g(java.util.List<q.Foo> l) {} }"),
+                Map.of("ext/Own0.java",
+                        "package ext; public class Own0 { public static void g(java.util.List<q.Foo> l) {} }"),
+                Map.of("d/Use.java", importing("void u() { Own0.g(null); }")));
+
+        AnalysisTestSupport.Ran ran = analyze(build, built);
+
+        List<String> expected = built ? List.of("d.Use#u() -> ext.Own0#g(java.util.List)") : List.of();
+        assertEquals(expected, edges(ran), ran.records().toString());
+        assertEquals(built ? 0 : 1, ran.exitCode(), ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("javac を使える context と使えない context が混ざるとき、使える context だけ狭める")
+    void narrowsOnlyContextsWithJavac() throws Exception {
+        Build build = own(importing("void u() { Own0.h(); }"));
+        Map<String, String> p3 = Map.of(
+                "d/Use3.java", "package d; import ext.*; public class Use3 { void u() { Own0.h(); } }");
+        JavacCallIndex.Builder builder = (root, context, files, byReal, dependencyRoots, relocated, outputs) ->
+                context.id().startsWith(":p2")
+                        ? JavacCallIndex.unavailable("disabled for test")
+                        : JavacCallIndex.buildDefault(
+                                root, context, files, byReal, dependencyRoots, relocated, outputs);
+
+        AnalysisTestSupport.Ran ran =
+                analyze(build, false, P1Dependency.IMPLEMENTATION, Map.of("p3", p3), builder);
+
+        assertEquals(List.of("d.Use#u() -> d.Own0#h()", "d.Use3#u() -> ext.Own0#h()"), edges(ran),
+                ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("見える範囲の索引だけが使えないときも、見えない型を指す結果は捨てる")
+    void visibleIndexFailureStillDropsHiddenTargets() throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(
+                own(importing("void u() { Own0.h(); }")), false, P1Dependency.IMPLEMENTATION, Map.of(),
+                unavailableWhen(roots -> !includesP0(roots)));
+
+        assertEquals(List.of(), edges(ran).stream().filter(edge -> edge.contains("d.Own0")).toList(),
+                ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("依存をたどった範囲の索引だけが使えないときは、直す前と同じ結果にする")
+    void wideIndexFailureKeepsReachableScope() throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(
+                own(importing("void u() { Own0.h(); }")), false, P1Dependency.IMPLEMENTATION, Map.of(),
+                unavailableWhen(HiddenProjectTypeTest::includesP0));
+
+        assertEquals(List.of("d.Use#u() -> d.Own0#h()"), edges(ran), ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("見えない project の型が親にあっても、interface の実装の候補の線は残る")
+    void runtimeDispatchCandidatesStayReachable() throws Exception {
+        Build build = library("", "extends Base implements I", "void u(I i) { i.run(); }",
+                Map.of("a/I.java", "package a; public interface I { void run(); }"));
+
+        AnalysisTestSupport.Ran ran = analyze(build, true);
+
+        assertTrue(edges(ran).contains("d.Use#u(a.I) -> q.Base#run()"), ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("見えない project の event listener への線は残る")
+    void hiddenEventListenerStaysReachable() throws Exception {
+        Build build = new Build(
+                Map.of("org/springframework/context/event/EventListener.java",
+                                "package org.springframework.context.event; public @interface EventListener {}",
+                        "q/Listener.java",
+                                "package q; public class Listener {"
+                                        + " @org.springframework.context.event.EventListener"
+                                        + " public void on(String event) {} }"),
+                Map.of("org/springframework/context/ApplicationEventPublisher.java",
+                        "package org.springframework.context; public interface ApplicationEventPublisher {"
+                                + " void publishEvent(Object event); }"),
+                Map.of("d/Use.java",
+                        "package d; import org.springframework.context.ApplicationEventPublisher;"
+                                + " public class Use { void u(ApplicationEventPublisher publisher) {"
+                                + " publisher.publishEvent(\"x\"); } }"));
+
+        AnalysisTestSupport.Ran ran = analyze(build, false);
+
+        assertTrue(edges(ran).contains(
+                        "d.Use#u(org.springframework.context.ApplicationEventPublisher)"
+                                + " -> q.Listener#on(java.lang.String)"),
+                ran.records().toString());
+    }
+
+    private record Signature(Build build, String edge) {
+    }
+
+    private static List<Signature> signatures() {
+        return List.of(
+                new Signature(
+                        library("public java.util.List<Foo> list() { return null; }", "",
+                                "void u(A a) { a.list().size(); }", Map.of()),
+                        "d.Use#u(a.A) -> a.A#list()"),
+                new Signature(
+                        library("public void take(java.util.List<Foo> f) {}", "",
+                                "void u(A a) { a.take(null); }", Map.of()),
+                        "d.Use#u(a.A) -> a.A#take(java.util.List)"),
+                new Signature(
+                        library("public void take(Foo f) {} public void take(int i, int j) {}", "",
+                                "void u(A a) { a.take(1, 2); }", Map.of()),
+                        "d.Use#u(a.A) -> a.A#take(int,int)"));
+    }
+
+    private static boolean includesP0(List<Path> dependencySourceRoots) {
+        return dependencySourceRoots.stream().anyMatch(root -> root.toString().contains("/p0/"));
+    }
+
+    private static JavacCallIndex.Builder unavailableWhen(Predicate<List<Path>> dependencyRoots) {
+        return (root, context, files, byReal, roots, relocated, outputs) -> dependencyRoots.test(roots)
+                ? JavacCallIndex.unavailable("disabled for test")
+                : JavacCallIndex.buildDefault(root, context, files, byReal, roots, relocated, outputs);
+    }
+
+    private AnalysisTestSupport.Ran analyze(Build build, boolean built) throws Exception {
+        return analyze(build, built, P1Dependency.IMPLEMENTATION, Map.of(), null);
+    }
+
+    private AnalysisTestSupport.Ran analyze(
+            Build build,
+            boolean built,
+            P1Dependency p1Dependency,
+            Map<String, Map<String, String>> extraProjects,
+            JavacCallIndex.Builder builder) throws Exception {
+        Path root = Files.createTempDirectory(workspace, "build");
+        Path p0 = root.resolve("p0");
+        Path p1 = root.resolve("p1");
+        Path p2 = root.resolve("p2");
+        write(p0, build.p0());
+        write(p1, build.p1());
+        write(p2, build.p2());
+        List<Path> p0Classes = built ? List.of(compile(root, "p0", build.p0(), List.of())) : List.of();
+        List<Path> p1Classes = built ? List.of(compile(root, "p1", build.p1(), p0Classes)) : List.of();
+        List<Path> p2Visible = new ArrayList<>(p1Classes);
+        List<String> p2Dependencies = new ArrayList<>(List.of(":p1"));
+        if (p1Dependency == P1Dependency.API) {
+            p2Visible.addAll(p0Classes);
+            p2Dependencies.add(":p0");
+        }
+        // constraint: p1 の library を呼ぶ p2 は、見えない型の署名のためにコンパイルできない形がある。
+        List<Path> p2Classes = built && build.p2().values().stream().noneMatch(source -> source.contains("import a.*"))
+                ? List.of(compile(root, "p2", build.p2(), p2Visible))
+                : List.of();
+        List<MultiContextAnalysisTestSupport.Project> projects = new ArrayList<>(List.of(
+                project(root, "p0", List.of(), p0Classes, List.of()),
+                project(root, "p1", p0Classes, p1Classes, List.of(":p0")),
+                project(root, "p2", p2Visible, p2Classes, p2Dependencies)));
+        for (Map.Entry<String, Map<String, String>> extra : extraProjects.entrySet()) {
+            write(root.resolve(extra.getKey()), extra.getValue());
+            projects.add(project(root, extra.getKey(), p1Classes, List.of(), List.of(":p1")));
+        }
+        return MultiContextAnalysisTestSupport.run(
+                root, projects, Map.of(), null, builder == null ? JavacCallIndex::buildDefault : builder);
+    }
+
+    private static MultiContextAnalysisTestSupport.Project project(
+            Path root, String name, List<Path> classpath, List<Path> classes, List<String> dependencies) {
+        Path directory = root.resolve(name);
+        return new MultiContextAnalysisTestSupport.Project(
+                ":" + name, directory, List.of(directory.resolve("src")), classpath, classes, dependencies);
+    }
+
+    private static void write(Path project, Map<String, String> sources) throws Exception {
+        Files.createDirectories(project.resolve("src"));
+        for (Map.Entry<String, String> source : sources.entrySet()) {
+            AnalysisTestSupport.writeSource(project.resolve("src"), source.getKey(), source.getValue());
+        }
+    }
+
+    private static Path compile(Path root, String name, Map<String, String> sources, List<Path> classpath)
+            throws Exception {
+        Path classes = Files.createDirectories(root.resolve(name).resolve("classes"));
+        if (!sources.isEmpty()) {
+            AnalysisTestSupport.compileFixture(
+                    root.resolve(name + "-compile"), classes, AnalysisTestSupport.FIXTURE_RELEASE, classpath, sources);
+        }
+        return classes;
+    }
+
+    private static List<String> edges(AnalysisTestSupport.Ran ran) {
+        return ran.byType("callEdge").stream()
+                .map(edge -> (edge.get("callerMethodId") + " -> " + edge.get("calleeMethodId")).replace("java:", ""))
+                .distinct()
+                .sorted()
+                .toList();
+    }
+}
