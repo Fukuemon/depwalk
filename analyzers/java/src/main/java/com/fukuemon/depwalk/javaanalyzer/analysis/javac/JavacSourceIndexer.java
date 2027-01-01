@@ -132,6 +132,23 @@ final class JavacSourceIndexer {
             List<Path> projectOutputs,
             JavaCompiler compiler,
             int major) {
+        SourceReader sourceReader = new SourceReader();
+        return indexReading(workspaceRoot, context, contextFiles, analysisPathsByReal, dependencySourceRoots,
+                relocatedSourceRoots, projectOutputs, compiler, major, sourceReader)
+                .withReplacedSources(sourceReader.replaced());
+    }
+
+    private static JavacCallIndex indexReading(
+            Path workspaceRoot,
+            SourceSetAnalysisContext context,
+            List<Path> contextFiles,
+            Map<Path, List<Path>> analysisPathsByReal,
+            List<Path> dependencySourceRoots,
+            List<Path> relocatedSourceRoots,
+            List<Path> projectOutputs,
+            JavaCompiler compiler,
+            int major,
+            SourceReader sourceReader) {
         Path emptyProcessorPath = null;
         try {
             // -processorpath に空のディレクトリを渡し、対象の classpath から javac plugin がロードされるのを防ぐ。
@@ -140,7 +157,8 @@ final class JavacSourceIndexer {
             List<String> analyzeOptions = buildAnalyzeOptions(
                     major, context.previewEnabled(), context, dependencySourceRoots, projectOutputs, emptyProcessorPath);
 
-            GeneratedMemberStubber stubber = new GeneratedMemberStubber(compiler, parseOptions, projectOutputs);
+            GeneratedMemberStubber stubber = new GeneratedMemberStubber(
+                    compiler, parseOptions, projectOutputs, sourceReader);
             Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath = new HashMap<>(
                     stubber.stubFiles(contextFiles));
 
@@ -189,7 +207,8 @@ final class JavacSourceIndexer {
                  StubbingFileManager fm = new StubbingFileManager(standardFm, stubber, stubbedByPath,
                          relocatedTypes(compiler, parseOptions, sourcePathEntries(context, dependencySourceRoots),
                                  relocatedSourceRoots, contextFiles, projectOutputs,
-                                 dependencyJarClassFiles.or(entry -> inClasspathDirectory(context, entry))))) {
+                                 dependencyJarClassFiles.or(entry -> inClasspathDirectory(context, entry)),
+                                 sourceReader))) {
                 List<JavaFileObject> compilationUnits = new ArrayList<>(contextFiles.size());
                 for (Path file : contextFiles) {
                     Path real = normalizeReal(file);
@@ -310,10 +329,11 @@ final class JavacSourceIndexer {
             List<Path> relocatedSourceRoots,
             List<Path> contextFiles,
             List<Path> projectOutputs,
-            Predicate<String> dependencyClassFiles) {
+            Predicate<String> dependencyClassFiles,
+            SourceReader sourceReader) {
         try {
             return RelocatedTypes.find(compiler, parseOptions, sourcePathEntries, relocatedSourceRoots,
-                    contextFiles, projectOutputs, dependencyClassFiles);
+                    contextFiles, projectOutputs, dependencyClassFiles, sourceReader);
         } catch (IOException | RuntimeException e) {
             // constraint: 型を調べる処理の失敗で、context の javac の索引を使えなくしない。
             rethrowIfOutOfMemory(e);
@@ -871,9 +891,10 @@ final class JavacSourceIndexer {
             List<Path> pending = new ArrayList<>();
             for (JavaFileObject item : listed) {
                 if (item.getKind() == JavaFileObject.Kind.SOURCE && "file".equals(item.toUri().getScheme())) {
-                    Path real = normalizeReal(Path.of(item.toUri()));
-                    if (!stubbedByPath.containsKey(real)) {
-                        pending.add(real);
+                    // constraint: 置き換えて読んだファイルを workspace の中の path で示すため、実体の path に直さずに渡す。
+                    Path listedPath = Path.of(item.toUri());
+                    if (!stubbedByPath.containsKey(normalizeReal(listedPath))) {
+                        pending.add(listedPath);
                     }
                 }
             }
@@ -894,7 +915,7 @@ final class JavacSourceIndexer {
             GeneratedMemberStubber.StubbedSource stubbed = stubbedByPath.get(real);
             if (stubbed == null) {
                 try {
-                    stubbed = stubber.stubSingleFile(real);
+                    stubbed = stubber.stubSingleFile(Path.of(uri));
                     stubbedByPath.put(real, stubbed);
                 } catch (IOException | RuntimeException e) {
                     rethrowIfOutOfMemory(e);

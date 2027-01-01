@@ -94,7 +94,8 @@ final class RelocatedTypes {
             List<Path> scanRoots,
             List<Path> contextFiles,
             List<Path> projectOutputs,
-            Predicate<String> dependencyClassFiles) throws IOException {
+            Predicate<String> dependencyClassFiles,
+            SourceReader sourceReader) throws IOException {
         Set<Path> compiled = contextFiles.stream().map(JavacCallIndex::normalizeReal).collect(Collectors.toSet());
         List<JavaFileObject> fileObjects = new ArrayList<>();
         for (Path root : scanRoots) {
@@ -109,7 +110,7 @@ final class RelocatedTypes {
                         continue;
                     }
                     try {
-                        String text = Files.readString(real, StandardCharsets.UTF_8);
+                        String text = sourceReader.read(real, file);
                         fileObjects.add(new GeneratedMemberStubber.InMemoryJavaFileObject(real.toUri(), text));
                     } catch (IOException e) {
                         // constraint: 依存の読めないファイル 1 つで、context の javac の索引を使えなくしない。

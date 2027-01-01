@@ -52,6 +52,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -59,6 +62,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.stream.Stream;
 
 /**
@@ -318,6 +322,7 @@ public final class AnalysisRunner {
                         null));
             }
         }
+        addReplacedSourceDiagnostics(javacIndexByContext.values(), workspaceRoot, scope.allFiles(), accumulator);
         Map<String, CallGraphBuilder> builderByContext = new LinkedHashMap<>();
         for (SourceSetAnalysisContext context : contexts) {
             if (scope.filesByContext().get(context.id()).isEmpty()) {
@@ -529,6 +534,45 @@ public final class AnalysisRunner {
             result.put(context.id(), index);
         }
         return result;
+    }
+
+    /**
+     * UTF-8 として読めず置き換えて読んだファイルごとに、diagnostic を 1 件、path の順に足す。
+     * 複数の context が同じ実体を読んでも 1 件にする。
+     */
+    private static void addReplacedSourceDiagnostics(
+            Collection<JavacCallIndex> indexes,
+            Path workspaceRoot,
+            List<Path> analyzedFiles,
+            GraphAccumulator accumulator) {
+        Map<Path, Set<Path>> observedByReal = new HashMap<>();
+        for (JavacCallIndex index : indexes) {
+            index.replacedSources().forEach((real, observed) ->
+                    observedByReal.computeIfAbsent(real, key -> new HashSet<>()).addAll(observed));
+        }
+        Map<Path, List<Path>> analyzedByReal = JavacCallIndex.pathsByReal(analyzedFiles);
+        Set<String> recordPaths = new TreeSet<>();
+        observedByReal.forEach((real, observed) -> {
+            // constraint: symlink の実体は workspace の外にあることがあり、Core は .. を含む path を拒否する。
+            // 解析の対象のファイルは、ほかの診断と同じく解析の対象の path で示す。
+            Collection<Path> candidates = analyzedByReal.containsKey(real) ? analyzedByReal.get(real) : observed;
+            candidates.stream()
+                    .filter(path -> path.startsWith(workspaceRoot))
+                    .map(path -> RelativePaths.toRecordPath(workspaceRoot.relativize(path).toString()))
+                    .sorted()
+                    .findFirst()
+                    .ifPresent(recordPaths::add);
+        });
+        for (String recordPath : recordPaths) {
+            accumulator.addDiagnostic(Diagnostic.of(
+                    JavaDiagnosticCode.JAVA_SOURCE_NOT_UTF8.severity(),
+                    JavaDiagnosticCode.JAVA_SOURCE_NOT_UTF8.code(),
+                    "read a source file that is not valid UTF-8 by replacing the invalid bytes with U+FFFD: "
+                            + recordPath,
+                    SourceLocation.of(recordPath, 1),
+                    null,
+                    null));
+        }
     }
 
     /**

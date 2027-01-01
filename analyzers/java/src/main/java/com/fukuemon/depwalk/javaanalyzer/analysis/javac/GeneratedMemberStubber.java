@@ -262,8 +262,11 @@ final class GeneratedMemberStubber {
     private final JavaCompiler compiler;
     private final List<String> parseOptions;
     private final List<Path> projectOutputs;
+    private final SourceReader sourceReader;
 
-    GeneratedMemberStubber(JavaCompiler compiler, List<String> parseOptions, List<Path> projectOutputs) {
+    GeneratedMemberStubber(
+            JavaCompiler compiler, List<String> parseOptions, List<Path> projectOutputs, SourceReader sourceReader) {
+        this.sourceReader = sourceReader;
         this.compiler = compiler;
         this.parseOptions = List.copyOf(parseOptions);
         this.projectOutputs = List.copyOf(projectOutputs);
@@ -281,7 +284,7 @@ final class GeneratedMemberStubber {
         if (projectOutputs.isEmpty()) {
             for (Path file : files) {
                 Path real = normalizeReal(file);
-                result.put(real, StubbedSource.unmodified(real, Files.readString(real, StandardCharsets.UTF_8)));
+                result.put(real, StubbedSource.unmodified(real, sourceReader.read(real, file)));
             }
             return result;
         }
@@ -291,7 +294,7 @@ final class GeneratedMemberStubber {
             Path real = normalizeReal(file);
             if (!originalTexts.containsKey(real)) {
                 realFiles.add(real);
-                originalTexts.put(real, Files.readString(real, StandardCharsets.UTF_8));
+                originalTexts.put(real, sourceReader.read(real, file));
             }
         }
         try (StandardJavaFileManager standardFm =
@@ -322,9 +325,8 @@ final class GeneratedMemberStubber {
     /** 単一ソースファイル (sourcepath から遅延要求された依存ファイルなど) をスタブ化する。 */
     StubbedSource stubSingleFile(Path file) throws IOException {
         Path real = normalizeReal(file);
-        Map<Path, StubbedSource> stubbed = stubFiles(List.of(real));
-        return stubbed.getOrDefault(real,
-                StubbedSource.unmodified(real, Files.readString(real, StandardCharsets.UTF_8)));
+        StubbedSource stubbed = stubFiles(List.of(file)).get(real);
+        return stubbed != null ? stubbed : StubbedSource.unmodified(real, sourceReader.read(real, file));
     }
 
     private StubbedSource stubCompilationUnit(

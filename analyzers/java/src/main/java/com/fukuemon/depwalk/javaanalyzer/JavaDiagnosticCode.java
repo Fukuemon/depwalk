@@ -21,6 +21,9 @@ public enum JavaDiagnosticCode {
     /** javac (Compiler Tree API) が利用できず、既存の JavaParser と救済経路のみで継続した。 */
     JAVA_JAVAC_UNAVAILABLE("warning"),
 
+    /** UTF-8 として読めないソースを、不正なバイトを置き換えて javac の索引に使った。 */
+    JAVA_SOURCE_NOT_UTF8("warning"),
+
     /** Spring Data / MyBatis が実行時に実装を提供するため意図的に解決しない。 */
     JAVA_RUNTIME_PROVIDED("info"),
 
