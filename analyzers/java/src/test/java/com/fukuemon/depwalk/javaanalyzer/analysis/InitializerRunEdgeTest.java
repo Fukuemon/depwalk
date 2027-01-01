@@ -481,6 +481,7 @@ class InitializerRunEdgeTest {
                     new I(this, "s");
                     new I("s");
                     new J("s");
+                    new J(this, "s");
                     new I$X("s");
                     new G(this);
                   }
@@ -500,6 +501,7 @@ class InitializerRunEdgeTest {
                 "a.O#run() -> a.O$I#<init>(a.O,java.lang.String)",
                 "a.O#run() -> a.O$I#<init>(java.lang.String)",
                 "a.O#run() -> a.O$J#<init>(java.lang.String)",
+                "a.O#run() -> a.O$J#<init>(a.O,java.lang.String)",
                 "a.O#run() -> a.O$I$X#<init>(java.lang.String)",
                 "a.O#run() -> a.O$G#<init>(a.O)",
                 "a.O$G#<init>() -> a.O$G#<init>(a.O)",
@@ -508,6 +510,7 @@ class InitializerRunEdgeTest {
                 "a.O$I#<init>(java.lang.String) -> a.Util#helper()",
                 "a.O$J#<init>(int) -> a.Util#helper()",
                 "a.O$J#<init>(java.lang.String) -> a.Util#helper()",
+                "a.O$J#<init>(a.O,java.lang.String) -> a.Util#helper()",
                 "a.O$I$X#<init>(int) -> a.Util#helper()",
                 "a.O$I$X#<init>(java.lang.String) -> a.Util#helper()",
                 "a.O$G#<init>(a.O) -> a.Util#helper()",

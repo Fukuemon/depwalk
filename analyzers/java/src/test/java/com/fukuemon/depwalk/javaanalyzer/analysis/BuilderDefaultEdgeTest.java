@@ -8,6 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.tools.ToolProvider;
+import java.io.File;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -341,6 +342,40 @@ class BuilderDefaultEdgeTest {
                         "a.Svc#<init>(int) -> a.Util#helper()"));
     }
 
+    @Test
+    @DisplayName("依存先の module の @Builder のクラスでも、build() の先の呼び出し先まで届く")
+    void linksBuildAcrossModules() throws Exception {
+        Path workspace = temp.resolve("workspace");
+        Path libSource = workspace.resolve("lib/src");
+        Path appSource = workspace.resolve("app/src");
+        Path libClasses = Files.createDirectories(workspace.resolve("lib/classes"));
+        Path appClasses = Files.createDirectories(workspace.resolve("app/classes"));
+        Map<String, String> lib = Map.of(
+                "a/Util.java", "package a; " + UTIL,
+                "a/Svc.java", "package a; @lombok.Builder public class Svc {"
+                        + " @lombok.Builder.Default int x = Util.helper(); }");
+        Map<String, String> app = Map.of("b/Use.java", "package b; public class Use { void build() {"
+                + " a.Svc.builder().build(); } }");
+        for (Map.Entry<String, String> source : lib.entrySet()) {
+            AnalysisTestSupport.writeSource(libSource, source.getKey(), source.getValue());
+        }
+        AnalysisTestSupport.writeSource(appSource, "b/Use.java", app.get("b/Use.java"));
+        compile("25", lib, libClasses, List.of(Path.of(lombokJar())));
+        compile("25", app, appClasses, List.of(libClasses, Path.of(lombokJar())));
+
+        AnalysisTestSupport.Ran ran = MultiContextAnalysisTestSupport.run(workspace, List.of(
+                new MultiContextAnalysisTestSupport.Project(":lib", workspace.resolve("lib"), List.of(libSource),
+                        List.of(Path.of(lombokJar())), List.of(libClasses), List.of()),
+                new MultiContextAnalysisTestSupport.Project(":app", workspace.resolve("app"), List.of(appSource),
+                        List.of(libClasses, Path.of(lombokJar())), List.of(appClasses), List.of(":lib"))), null);
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertEdges(ran,
+                "b.Use#build() -> a.Svc#builder()",
+                "b.Use#build() -> a.Svc$SvcBuilder#build()",
+                "a.Svc$SvcBuilder#build() -> a.Util#helper()");
+    }
+
     private static Map<String, String> sources(String svc, String... useMembers) {
         return Map.of(
                 "a/Util.java", "package a; " + UTIL,
@@ -362,15 +397,21 @@ class BuilderDefaultEdgeTest {
 
     private Path compile(String release, Map<String, String> sources) throws Exception {
         Path classes = Files.createDirectories(temp.resolve("classes"));
-        Path build = temp.resolve("build");
+        compile(release, sources, classes, List.of(Path.of(lombokJar())));
+        return classes;
+    }
+
+    private void compile(String release, Map<String, String> sources, Path classes, List<Path> classpath)
+            throws Exception {
+        Path build = Files.createTempDirectory(temp, "build");
+        String joined = String.join(File.pathSeparator, classpath.stream().map(Path::toString).toList());
         List<String> args = new ArrayList<>(List.of("--release", release, "-nowarn", "-proc:full",
-                "-classpath", lombokJar(), "-processorpath", lombokJar(), "-d", classes.toString()));
+                "-classpath", joined, "-processorpath", lombokJar(), "-d", classes.toString()));
         for (Map.Entry<String, String> source : sources.entrySet()) {
             AnalysisTestSupport.writeSource(build, source.getKey(), source.getValue());
             args.add(build.resolve(source.getKey()).toString());
         }
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, args.toArray(String[]::new)));
-        return classes;
     }
 
     private AnalysisTestSupport.Ran built(String release, Map<String, String> sources) throws Exception {
