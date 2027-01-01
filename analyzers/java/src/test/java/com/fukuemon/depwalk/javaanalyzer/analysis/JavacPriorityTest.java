@@ -38,7 +38,7 @@ class JavacPriorityTest {
     private static final String SHADOWED_CALLER = "java:com.example.Outer$1#work()";
 
     private static final JavacCallIndex.Builder UNAVAILABLE =
-            (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
+            (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.unavailable("test unavailable");
 
     @Test
     @DisplayName("JavaParser と javac が違う呼び出し先を選ぶとき、javac の呼び出し先への線だけを出す")
@@ -63,7 +63,7 @@ class JavacPriorityTest {
     @DisplayName("呼び出しの位置が合わないときは JavaParser の線を出し、javacMismatch に数える")
     void mismatchedSiteKeepsJavaParserTarget(@TempDir Path temp) throws Exception {
         AnalysisTestSupport.Ran ran = run(temp, "com/example/Outer.java", SHADOWED_FIELD,
-                (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.forTesting(Set.of(), Map.of()));
+                (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.forTesting(Set.of(), Map.of()));
 
         assertEquals(Set.of("java:com.example.Outer$A#hit()"), callees(ran, SHADOWED_CALLER, "hit"));
         assertTrue(ran.stderr().matches("(?s).*javacMismatch=[1-9].*"), ran::stderr);

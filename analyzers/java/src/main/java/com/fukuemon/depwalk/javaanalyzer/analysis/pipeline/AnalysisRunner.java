@@ -56,8 +56,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * 検証済みの解析要求を受け取り、Java の解析から protocol record 出力までをオーケストレーションする。
@@ -522,10 +524,26 @@ public final class AnalysisRunner {
                     files,
                     analysisPathsByReal,
                     List.copyOf(dependencySourceRoots),
+                    relocatedSourceRoots(context, contextById),
                     projectOutputsByContext.getOrDefault(context.id(), List.of()));
             result.put(context.id(), index);
         }
         return result;
+    }
+
+    /**
+     * 型の名前と違うファイルにある型を調べる source root を返す。
+     * context 自身と compile classpath で見える依存のうち、classes output が無いもの。
+     */
+    private static List<Path> relocatedSourceRoots(
+            SourceSetAnalysisContext context, Map<String, SourceSetAnalysisContext> contextById) {
+        return Stream.concat(
+                        Stream.of(context),
+                        context.dependencyContextIds().stream().map(contextById::get).filter(Objects::nonNull))
+                // constraint: ビルド済みの context で .class が無い型は、build がコンパイルしないファイルのことがある。
+                .filter(candidate -> candidate.classesOutputs().isEmpty())
+                .flatMap(candidate -> candidate.sourceRoots().stream())
+                .toList();
     }
 
     /**

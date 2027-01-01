@@ -22,6 +22,7 @@ import java.io.Writer;
 import java.lang.classfile.ClassFile;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +34,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -95,7 +97,7 @@ class JavacCallIndexTest {
         Path classes = Files.createDirectories(temp.resolve("pos-classes")).toRealPath();
         compile(temp.resolve("pos-build"), classes, List.of(), Map.of("example/Pos.java", source));
         SourceSetAnalysisContext ctx = contextFor(workspace, List.of(), List.of(classes), "25", false);
-        JavacCallIndex index = JavacCallIndex.buildDefault(workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(classes));
+        JavacCallIndex index = JavacCallIndex.buildDefault(workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of(classes));
 
         assertTrue(index.isAvailable(), () -> "unavailable: " + index.unavailableReason());
         CallSiteInventory inventory = new CallSiteInventory(workspace);
@@ -159,7 +161,7 @@ class JavacCallIndexTest {
         Path file = write(workspace, "example/Holder.java", source);
 
         SourceSetAnalysisContext ctx = contextFor(workspace, List.of(classes), List.of(classes), "25", false);
-        JavacCallIndex index = JavacCallIndex.buildDefault(workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(classes));
+        JavacCallIndex index = JavacCallIndex.buildDefault(workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of(classes));
 
         assertTrue(index.isAvailable(), () -> index.unavailableReason());
         CallSiteInventory inventory = new CallSiteInventory(workspace);
@@ -205,7 +207,7 @@ class JavacCallIndexTest {
         SourceSetAnalysisContext ctx = contextFor(workspace, List.of(classes), List.of(classes), "25", false);
         JavacCallIndex index = JavacCallIndex.buildDefault(
                 workspace, ctx, List.of(ownerFile, callerFile),
-                JavacCallIndex.pathsByReal(List.of(ownerFile, callerFile)), List.of(), List.of(classes));
+                JavacCallIndex.pathsByReal(List.of(ownerFile, callerFile)), List.of(), List.of(), List.of(classes));
 
         assertTrue(index.isAvailable());
         JavacCallIndex.SiteKey pingKey = new JavacCallIndex.SiteKey(
@@ -271,7 +273,7 @@ class JavacCallIndexTest {
                 }
                 """);
         SourceSetAnalysisContext ctx = contextFor(workspace, List.of(processorJar), List.of(), "25", false);
-        JavacCallIndex index = JavacCallIndex.buildDefault(workspace, ctx, List.of(sampleFile), JavacCallIndex.pathsByReal(List.of(sampleFile)), List.of(), List.of());
+        JavacCallIndex index = JavacCallIndex.buildDefault(workspace, ctx, List.of(sampleFile), JavacCallIndex.pathsByReal(List.of(sampleFile)), List.of(), List.of(), List.of());
 
         assertTrue(index.isAvailable());
         assertFalse(Files.exists(marker), "annotation processor must not be executed with -proc:none");
@@ -296,7 +298,7 @@ class JavacCallIndexTest {
         compile(temp.resolve("anon-build"), classes, List.of(), Map.of("example/Anon.java", Files.readString(file)));
         SourceSetAnalysisContext ctx = contextFor(workspace, List.of(classes), List.of(classes), "25", false);
         JavacCallIndex index =
-                JavacCallIndex.buildDefault(workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(classes));
+                JavacCallIndex.buildDefault(workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of(classes));
 
         assertTrue(index.isAvailable());
         JavacCallIndex.SiteKey newKey = new JavacCallIndex.SiteKey(
@@ -315,24 +317,24 @@ class JavacCallIndexTest {
 
         SourceSetAnalysisContext ctx25 = contextFor(workspace, List.of(), List.of(), "25", false);
         JavacCallIndex nullCompiler = JavacCallIndex.buildWithCompiler(
-                workspace, ctx25, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), () -> null);
+                workspace, ctx25, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of(), () -> null);
         assertFalse(nullCompiler.isAvailable());
         assertNotNull(nullCompiler.unavailableReason());
 
         JavacCallIndex throwingCompiler = JavacCallIndex.buildWithCompiler(
-                workspace, ctx25, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(),
+                workspace, ctx25, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of(),
                 () -> { throw new IllegalStateException("boom"); });
         assertFalse(throwingCompiler.isAvailable());
         assertNotNull(throwingCompiler.unavailableReason());
 
         SourceSetAnalysisContext ctx7 = contextFor(workspace, List.of(), List.of(), "7", false);
-        JavacCallIndex oldRelease = JavacCallIndex.buildDefault(workspace, ctx7, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of());
+        JavacCallIndex oldRelease = JavacCallIndex.buildDefault(workspace, ctx7, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of());
         assertFalse(oldRelease.isAvailable());
         assertNotNull(oldRelease.unavailableReason());
 
         SourceSetAnalysisContext ctx21Preview = contextFor(workspace, List.of(), List.of(), "21", true);
         JavacCallIndex mismatchedPreview = JavacCallIndex.buildDefault(
-                workspace, ctx21Preview, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of());
+                workspace, ctx21Preview, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of());
         assertFalse(mismatchedPreview.isAvailable());
         assertNotNull(mismatchedPreview.unavailableReason());
     }
@@ -582,7 +584,7 @@ class JavacCallIndexTest {
         AnalysisTestSupport.Ran withoutJavac = AnalysisTestSupport.runWithJavacIndexBuilder(
                 workspace,
                 allowIncompleteMeta,
-                (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("test"));
+                (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.unavailable("test"));
         assertTrue(withoutJavac.byType("callEdge").stream().noneMatch(e ->
                         "java:example.SourceDecls$1#helper()".equals(e.get("calleeMethodId"))),
                 () -> "expected JavaParser alone not to resolve qualified-anon helper(): " + withoutJavac.records());
@@ -764,7 +766,7 @@ class JavacCallIndexTest {
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.runWithJavacIndexBuilder(
                 workspace,
                 AnalysisTestSupport.classpathMetadata(),
-                (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.unavailable("simulated JRE without javac"));
+                (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.unavailable("simulated JRE without javac"));
 
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertEdge(ran, "java:example.Simple#a()", "java:example.Simple#b()");
@@ -796,7 +798,7 @@ class JavacCallIndexTest {
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.runWithJavacIndexBuilder(
                 workspace,
                 AnalysisTestSupport.classpathMetadata(),
-                (ws, ctx, files, all, depRoots, outputs) -> JavacCallIndex.forTesting(Set.of(), Map.of()));
+                (ws, ctx, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.forTesting(Set.of(), Map.of()));
 
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertEdge(ran, "java:example.Mismatch#a()", "java:example.Mismatch#b()");
@@ -1378,7 +1380,7 @@ class JavacCallIndexTest {
         JavaCompiler delegate = ToolProvider.getSystemJavaCompiler();
         JavaCompiler failingAnalyzeCompiler = new FailingTaskCompiler(delegate, new IllegalStateException("analyze boom"));
         JavacCallIndex failedIndex = JavacCallIndex.buildWithCompiler(
-                wsRuntime, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), () -> failingAnalyzeCompiler);
+                wsRuntime, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of(), () -> failingAnalyzeCompiler);
         assertFalse(failedIndex.isAvailable());
         assertTrue(failedIndex.unavailableReason().contains("IllegalStateException"),
                 () -> "expected failure class in reason: " + failedIndex.unavailableReason());
@@ -1390,8 +1392,8 @@ class JavacCallIndexTest {
         AnalysisTestSupport.Ran ran = AnalysisTestSupport.runWithJavacIndexBuilder(
                 wsRuntime,
                 AnalysisTestSupport.classpathMetadata(),
-                (ws, context, files, all, depRoots, outputs) -> JavacCallIndex.buildWithCompiler(
-                        ws, context, files, all, depRoots, outputs, () -> soeAnalyzeCompiler));
+                (ws, context, files, all, depRoots, scanRoots, outputs) -> JavacCallIndex.buildWithCompiler(
+                        ws, context, files, all, depRoots, scanRoots, outputs, () -> soeAnalyzeCompiler));
         assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
         assertEdge(ran, "java:example.Simple#a()", "java:example.Simple#b()");
         List<Map<String, Object>> warnings = ran.byType("diagnostic").stream()
@@ -1416,7 +1418,7 @@ class JavacCallIndexTest {
                 delegate, new IllegalStateException(new OutOfMemoryError("simulated Java heap space")));
 
         OutOfMemoryError thrown = assertThrows(OutOfMemoryError.class, () -> JavacCallIndex.buildWithCompiler(
-                workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), () -> oomCompiler));
+                workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of(), () -> oomCompiler));
         assertTrue(thrown.getMessage().contains("simulated Java heap space"));
     }
 
@@ -2464,7 +2466,7 @@ class JavacCallIndexTest {
         // 深い連鎖はスレッドの既定のスタックの大きさに左右されるので、大きいスタックで時間だけを測る。
         AtomicReference<JavacCallIndex> index = new AtomicReference<>();
         Thread thread = new Thread(null, () -> index.set(
-                JavacCallIndex.buildDefault(workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of())), "chain", 64L << 20);
+                JavacCallIndex.buildDefault(workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)), List.of(), List.of(), List.of())), "chain", 64L << 20);
         long startNanos = System.nanoTime();
         thread.start();
         thread.join();
@@ -3133,6 +3135,44 @@ class JavacCallIndexTest {
         } catch (Exception e) {
             return "<unreadable: " + e + ">";
         }
+    }
+
+    @Test
+    @DisplayName("型の名前と違うファイルにある型を調べる処理が失敗しても、呼び出しの索引を作る")
+    void failureWhileFindingRelocatedTypes() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("find-ws")).toRealPath();
+        Path file = write(workspace, "example/Simple.java", """
+                package example;
+                public class Simple {
+                    void a() { b(); }
+                    void b() {}
+                }
+                """);
+        Path dependencyRoot = Files.createDirectories(temp.resolve("find-dependency")).toRealPath();
+        write(dependencyRoot, "zzz/Relocated.java", "package zzz; class Relocated {}");
+        SourceSetAnalysisContext ctx = contextFor(workspace, List.of(), List.of(), "25", false);
+        JavaCompiler delegate = ToolProvider.getSystemJavaCompiler();
+        AtomicBoolean thrown = new AtomicBoolean();
+        JavaCompiler failingFindCompiler = (JavaCompiler) Proxy.newProxyInstance(
+                JavaCompiler.class.getClassLoader(), new Class<?>[] {JavaCompiler.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("getTask")) {
+                        for (Object unit : (Iterable<?>) args[5]) {
+                            if (((JavaFileObject) unit).toUri().getPath().endsWith("/Relocated.java")) {
+                                thrown.set(true);
+                                throw new IllegalStateException("find boom");
+                            }
+                        }
+                    }
+                    return method.invoke(delegate, args);
+                });
+
+        JavacCallIndex index = JavacCallIndex.buildWithCompiler(
+                workspace, ctx, List.of(file), JavacCallIndex.pathsByReal(List.of(file)),
+                List.of(dependencyRoot), List.of(dependencyRoot), List.of(), () -> failingFindCompiler);
+
+        assertTrue(thrown.get());
+        assertTrue(index.isAvailable(), index::unavailableReason);
     }
 
     /** {@code getTask} で返した {@link com.sun.source.util.JavacTask} の {@code analyze()} 時に指定例外を投げるテスト用コンパイラ。 */

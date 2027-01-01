@@ -134,6 +134,17 @@ public final class MultiContextAnalysisTestSupport {
      */
     public static AnalysisTestSupport.Ran run(
             Path workspaceRoot, List<Project> projects, Map<String, Object> metadata) throws Exception {
+        return run(workspaceRoot, projects, metadata, null);
+    }
+
+    /**
+     * {@link #run(Path, List, Map)} に、workspace 相対の exclude glob を足した形で解析を実行する。
+     *
+     * @param exclude request の exclude (null 可)
+     */
+    public static AnalysisTestSupport.Ran run(
+            Path workspaceRoot, List<Project> projects, Map<String, Object> metadata, List<String> exclude)
+            throws Exception {
         AnalysisRequest request = new AnalysisRequest(
                 "1",
                 "analysisRequest",
@@ -142,7 +153,7 @@ public final class MultiContextAnalysisTestSupport {
                 null,
                 "java",
                 null,
-                null,
+                exclude,
                 null,
                 null,
                 metadata == null ? new LinkedHashMap<>() : metadata);
