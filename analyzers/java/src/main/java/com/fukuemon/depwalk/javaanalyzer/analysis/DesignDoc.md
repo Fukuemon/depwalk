@@ -528,12 +528,16 @@ Lombok は `@Builder.Default` の初期化子を、名前が `$default$` で始�
 `$default$` の後ろは、フィールド名か、`accessors.prefix`（`@Accessors(prefix)` と `lombok.config`）を除いた名前である。  
 プロジェクトの classes output の `.class` で、このメソッドを呼ぶ constructor を、初期化子を実行する constructor とみなす。  
 `.class` はあるがフィールドに対応する `$default$` メソッドが無いときは、そのフィールドを対象外として扱う。  
-メソッドとフィールドは、次の順で対応させる。prefix の設定は読まない。
+`import static lombok.Builder.*;` だけで取り込んだ `Default` は、Lombok が読まないので `@Builder.Default` とみなさない。
 
-- `$default$` の後ろがフィールド名と同じものを対応させる。
-- 残ったメソッドは、残ったフィールドの名前から prefix を除くと一致するものに対応させる。
-  - prefix の除き方は Lombok に合わせる。prefix が文字で終わるときは、次の文字が小文字の位置では区切らず、除いた後の先頭の文字は小文字にする。
-  - 対応が 1 つに決まらないときは対応させない。
+フィールドに結べる `$default$` の後ろの名前は、フィールド名と、prefix を除いた名前である。prefix の設定は読まない。  
+prefix の除き方は Lombok に合わせる。prefix が文字で終わるときは、次の文字が小文字の位置では区切らず、除いた後の先頭の文字は小文字にする。  
+メソッドとフィールドは、次のように対応させる。
+
+- すべてのフィールドとメソッドを 1 対 1 に結ぶ組がちょうど 1 つのときは、その組にする。
+- それ以外のときは、次の順で対応させる。
+  - `$default$` の後ろがフィールド名と同じものを対応させる。
+  - 残ったものは、prefix を除くと一致する相手が互いに 1 つだけのものを対応させる。
 
 constructor からの線の出し方は次のとおり。
 
@@ -570,7 +574,9 @@ builder の `build()` を通る線は、`呼び出し元 -> builder の build() 
 - `@NoArgsConstructor` があり、`access = AccessLevel.NONE` でない。
 - `@RequiredArgsConstructor` があり、必須の field が無く、`access = AccessLevel.NONE` でもない。
   - 必須の field は、static でない field のうち、`final` か非 null のもので、初期化子の無いものと `@Builder.Default` を付けたものである。
-  - `final` には、`@Value` と `@FieldDefaults(makeFinal = true)` で `final` になる field を含む。`@NonFinal` を付けた field は除く。
+  - `final` には、型の annotation で `final` になる field を含む。`@NonFinal` を付けた field は除く。
+    - 型に `@FieldDefaults` があるときは、`makeFinal = true` のときだけ `final` になる。
+    - 型に `@FieldDefaults` が無いときは、`@Value` で `final` になる。
   - 非 null は、Lombok 1.18.46 が非 null とみなす annotation で判定する。
     - `lombok.NonNull` のほかに、`org.springframework.lang.NonNull` と `org.jetbrains.annotations.NotNull` などを含む。
   - 名前が `$` で始まる field は数えない。
@@ -594,6 +600,9 @@ builder のクラスがソースに無いとき、`build()` の呼び出しは `
   - 手で書いた `build()` をソースから消して、ビルドし直していない。
 - `$default$` のメソッドとフィールドの対応が 1 つに決まらないフィールドは、`@Builder.Default` の無いフィールドと同じ扱いになる。
   - 例は、`.class` が `$default$x` を持ち、ビルドし直していないソースに `@Builder.Default` の `mX` と `aX` がある形である。
+- prefix を使うクラスでは、新しい `.class` でも対応が 1 つに決まらず、2 つのフィールドの対応が入れ替わることがある。
+  - 例は、`@Accessors(prefix = "m")` のクラスの `@Builder.Default` の `mMX` と `mX` である。`.class` の名前は `$default$mX` と `$default$x` になり、prefix が `mM` の場合と区別できない。
+  - この例では、`mX` が `mMX` のメソッドに対応するため、constructor からの線が誤ることがある。`build()` からの線は、両方の初期化子の呼び出し先に出る。
 - javac の索引が使えないとき（`JAVA_JAVAC_UNAVAILABLE`）と、javac の結果を使わない呼び出しでは、呼び出し元から `build()` への線が出ない。
 - 呼び出し元の無い `build()` は、呼ぶコードが無いのか、解析が呼び出しを見つけられなかったのかを、多くの形で区別できない。
 - `.class` が無いと、`build()` からの線は出ない。
