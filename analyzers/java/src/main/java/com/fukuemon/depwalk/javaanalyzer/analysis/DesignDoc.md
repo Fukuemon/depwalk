@@ -600,6 +600,7 @@ builder のクラスがソースに無いとき、`build()` の呼び出しは `
   - 引数なしの constructor が初期化子を実行しない `@Builder` のクラスで、`build()` を呼ぶコードが無いと、診断なしで初期化子の呼び出し先の呼び出し元が 0 件になる。`@Value`、`@Data`、`@AllArgsConstructor` を併用したクラスも、この形に当たる。
 - `.class` が無く、ソースの constructor もあるクラスでは、生成される `<init>()` から普通の初期化子の呼び出し先への線は出ない。
 - `.class` が無いと、`@RequiredArgsConstructor` などが生成する引数のある constructor からの線は欠ける。
+- `lombok.config` の `lombok.fieldDefaults.defaultFinal` は読まない。`.class` が無いと、この設定で `final` になる field を必須に数えず、生成されない `<init>()` から線が出ることがある。
 - `@SuperBuilder` のクラスでは、`build()` から初期化子の呼び出し先に届かず、初期化子を実行しない constructor から線が出る。
 - `$` を含む名前のクラスでは、呼び出し元の `build()` の呼び出しを解決できないことがある。
 - 普通の初期化子のフィールドの呼び出し先には、`build()` から届かない。

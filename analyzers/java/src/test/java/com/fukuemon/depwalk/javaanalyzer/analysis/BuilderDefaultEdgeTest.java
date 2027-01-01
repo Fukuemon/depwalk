@@ -1,6 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis;
 
 import lombok.Builder;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -514,16 +516,44 @@ class BuilderDefaultEdgeTest {
                 "a/Svc.java", "package a; import lombok.Builder; import static lombok.Builder.Default;"
                         + " @Builder public class Svc { @Default int x = Util.helper(); }",
                 "a/Use.java", "package a; public class Use { " + BUILD + " }");
+        Path workspace = write(sources).toRealPath();
         Path classes = compile("25", sources);
-        Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata(classes.toString());
-        metadata.put("allowIncompleteAnalysis", List.of("true"));
-        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(write(sources), metadata);
 
-        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
-        assertEdges(ran,
-                "a.Use#build() -> a.Svc#builder()",
-                "a.Use#build() -> a.Svc$SvcBuilder#build()",
-                "a.Svc$SvcBuilder#build() -> a.Util#helper()");
+        assertEquals(
+                List.of("a.Svc$SvcBuilder#build() -> a.Util#helper()",
+                        "a.Use#build() -> a.Svc#builder()",
+                        "a.Use#build() -> a.Svc$SvcBuilder#build()"),
+                edgesFromJar(workspace, classes));
+    }
+
+    /** test の JVM には Lombok があるので、Lombok が無い解析は実 jar を子 process で起動する。 */
+    private List<String> edgesFromJar(Path workspace, Path classes) throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Path request = Files.writeString(temp.resolve("request.jsonl"), mapper.writeValueAsString(Map.of(
+                "schemaVersion", "1", "recordType", "analysisRequest", "requestId", "static-import",
+                "workspaceRoot", workspace.toString(), "sourceRoots", List.of("."), "language", "java",
+                "metadata", Map.of("javaLanguageLevel", List.of("21"), "classpath", List.of(classes.toString()))))
+                + "\n");
+        Path stdout = temp.resolve("stdout.jsonl");
+        Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-jar", Path.of("build", "libs", "java-analyzer.jar").toAbsolutePath().toString())
+                .redirectInput(request.toFile())
+                .redirectOutput(stdout.toFile())
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        if (!process.waitFor(5, TimeUnit.MINUTES)) {
+            process.destroyForcibly();
+            throw new AssertionError("analyzer process timed out");
+        }
+        assertEquals(0, process.exitValue());
+        List<String> edges = new ArrayList<>();
+        for (String line : Files.readAllLines(stdout)) {
+            Map<String, Object> record = mapper.readValue(line, AnalysisTestSupport.JSON_OBJECT);
+            if ("callEdge".equals(record.get("recordType"))) {
+                edges.add(edgeText(record));
+            }
+        }
+        return edges.stream().sorted().toList();
     }
 
     private static Map<String, String> sources(String svc, String... useMembers) {
