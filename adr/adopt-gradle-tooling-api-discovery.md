@@ -139,3 +139,6 @@ discovery を明示的に保つ方針を守るため。
 - Tooling API の client、provider の binary、対象の Gradle、daemon JVM の互換の matrix を保守し続ける必要がある。
 - trusted でない build logic を安全に実行する sandbox は提供しない。
 - workspace の外の project の warning は件数だけを持ち、どの build のどの project を外したかを示さない。
+- included build に root の build と同じ path の project があるとき、正しくビルドできるコードで、診断なしに誤った呼び出し先への線が出る。
+  - build model は依存を project の path だけで返すので、どの build の project かを区別できない。依存していない root の build の同じ path の project が、見える範囲に入る。
+  - 直し方と直す時期は決まっていない。関連する issue は [#210](https://github.com/Fukuemon/depwalk/issues/210)。

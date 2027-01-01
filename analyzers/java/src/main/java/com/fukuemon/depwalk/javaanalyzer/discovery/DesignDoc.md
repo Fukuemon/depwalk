@@ -155,6 +155,11 @@ javac の索引を使えない context だけは、model の project dependency 
 明示の方式は、synthetic な context の global の classpath を使う。  
 location は source index から取り、solver の origin と、project dependency をたどった到達性が一致するときだけ、別の context の source へ対応付ける。
 
+制約として、included build に root の build と同じ path の project があるとき、正しくビルドできるコードで、診断なしに誤った呼び出し先への線が出る。  
+build model は依存を project の path だけで返すので、どの build の project かを区別できない。  
+依存していない root の build の同じ path の project が、見える範囲に入る。  
+直し方と直す時期は決まっていない。
+
 ### Gradle の runtime と安全の境界
 
 自動 discovery は、対象の build logic を利用者の権限で評価し、その副作用を sandbox に閉じ込めない。  
@@ -229,3 +234,9 @@ anchor ごとに、同じ fixture に対して次を確認する。
 
 範囲の外の Gradle を実際の daemon で使ったときに、`unsupported-gradle-version` と明示の override の案内で失敗することも確認する。  
 daemon の JDK を用意する方法と、解決できないときに失敗させる契約は [testing.md の Runtime Requirements](../../../../../../../../../../context/testing.md#runtime-requirements) にある。
+
+## Open Questions
+
+未解決の論点は次のとおり。
+
+- [#210](https://github.com/Fukuemon/depwalk/issues/210): included build に root の build と同じ path の project があるときの誤った線。関連は [root の正規化と検証](#root-の正規化と検証)。

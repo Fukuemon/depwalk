@@ -29,6 +29,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
 - **見える範囲と依存をたどった範囲**: 見えない project がある context では、javac の呼び出し先索引を見える範囲と依存をたどった範囲の 2 つ作り、見える範囲の結果を優先する。
   - 依存をたどった範囲の結果が見えない project の型を指すときは捨てる。
+  - 2 回の javac と見える範囲の JavaParser のどれも解決できない呼び出しは、javac の索引を使える context に限り、依存をたどった範囲の JavaParser で解決し直す。
+  - 解決し直した結果が見えない project の型を指すときは線を出さず、解決できない呼び出しの診断にする。受け手か引数の式が、見えない project の型の method か field を指すときと、その型を `new`、cast、`.class` で名指すときも同じとする。
   - 理由と詳しい扱いは、[解析エンジンの Design Doc の「見える範囲と依存をたどった範囲」](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#見える範囲と依存をたどった範囲) にある。
 - **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
   - `ArchitectureTest`（ArchUnit）で隔離を機械的にチェックする。
@@ -161,6 +163,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 外部の型を継承する匿名クラスの constructor は親型の constructor を `AttributionResolver` へ通し、線を出さない規則を維持する。
 - **フォールバックと観測性**: javac の索引を構築できない環境（JRE、非対応の言語レベル、構築時の実行例外）では fatal にしない。
   - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して JavaParser の解決と救済で継続する。
+  - 見える範囲の索引だけが使えない context は、依存をたどった範囲の結果から見えない project の型を指すものを捨てて使い、context ごとに `JAVA_JAVAC_UNAVAILABLE` の warning を 1 件出す。
+  - この warning の message は、compile classpath に狭めた索引だけが使えないこと、理由、context id を含み、解析は失敗にならない。この context は stderr の要約行の `javacUnavailableContexts` に数えない。
   - `OutOfMemoryError` が実行時の例外に包まれて返った場合は、ラップを外して再送出し Core の heap 不足案内へ届ける。
   - 位置が一致しない call site は JavaParser の解決と救済へフォールバックし、stderr の `callSites=` 行に不一致件数（利用不可時は `unavailable`）を出力する。
 - **SootUp の範囲**: SootUp は型階層と実装候補の索引のまま変えない。
@@ -245,3 +249,6 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 書かれた型から宣言元までの途中のクラスの `.class` だけが欠け、宣言元より上の型の `.class` がそろう形では、生成されるメソッドがあっても宣言元のメソッドへの誤った線が出る。
     - 例は、`class A implements I` が `of(Object)` を持ち、`class M extends A` に `of(String)` が生成され、`class D extends M` で `D.of("x")` を呼ぶ形。`M` の `.class` だけが欠けると、`D.of("x")` は `A.of` への線になる。
   - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
+- 正しくビルドできるコードで、lambda の引数の型に見えない project の型と同じ単純名の型を書くとき、診断なしに誤った呼び出し先への線が出る。
+  - 依存をたどった範囲の javac が、見えない型を読んで別の overload を選ぶことがある。呼び出し先を宣言したファイルは見えるので、この結果は捨てられない。
+  - 直し方と直す時期は決まっていない。関連する issue は [#211](https://github.com/Fukuemon/depwalk/issues/211)。

@@ -133,10 +133,31 @@ javac の呼び出し先索引の扱いは次のとおり。
 - 依存をたどった範囲の索引を使えない context は、javac の索引を使えない扱いにし、JavaParser の型の解決も依存をたどった範囲のままにする。
   - 結果は範囲を狭めないときと同じになる。
 - 見える範囲の索引だけが使えない context は、依存をたどった範囲の結果から、見えない project の型を指すものを捨てて使う。
+  - このとき、context ごとに `JAVA_JAVAC_UNAVAILABLE` の warning を 1 件出し、解析は失敗にしない。
+  - warning の message は、compile classpath に狭めた索引だけが使えないこと、理由、context id を含む。
+  - この context は、stderr の要約行の `javacUnavailableContexts` に数えない。
+
+2 回の javac がどちらも解決できない呼び出しのうち、見える範囲の JavaParser でも解決できない呼び出しは、依存をたどった範囲の JavaParser で解決し直す。  
+見えない型を signature に持つ overload があると、見える範囲の JavaParser では解決できないことがあるため。  
+解決し直すのは、見えない project があり、javac の索引を使える context だけとする。  
+依存をたどった範囲の JavaParser は、解決し直しが要るときに初めて作る。
+
+次のときは線を出さず、解決できない呼び出しの診断にする。
+
+- 解決し直した結果が、見えない project の型を指す。
+- 呼び出しの受け手か引数の式が、見えない project の型の method か field を指す。
+- 呼び出しの受け手か引数の式が、見えない project の型を `new`、cast、`.class` で名指す。
+
+解決できない呼び出しの診断が出ると、`allowIncompleteAnalysis` を指定しない実行は失敗する。
 
 実行時の候補と、bytecode の member の索引は、依存をたどった範囲を使う。  
 実行時の候補は、interface の実装、Spring の event listener、型の階層を指す。  
 実行時には、compile classpath に無い project の実装も呼ばれ得るため。
+
+制約として、正しくビルドできるコードで、lambda の引数の型に見えない project の型と同じ単純名の型を書くとき、診断なしに誤った呼び出し先への線が出る。  
+依存をたどった範囲の javac が、見えない型を読んで別の overload を選ぶことがある。  
+呼び出し先を宣言したファイルは見えるので、この結果は捨てられない。  
+直し方と直す時期は決まっていない。
 
 ### javac 呼び出し先索引による解決
 
@@ -433,9 +454,10 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - symlink の `.java` では、javac が実体のパスを読むので、解析対象のパスに直してから索引を引く。同じ実体を 2 つのパスが指すとき、node のパスは解析対象をパスの順に並べて最初に来るものになる。
 - **フォールバックと観測性**: javac の索引を構築できない環境（JRE、非対応 release、構築時の実行例外と `StackOverflowError`）では fatal にしない。
   - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して JavaParser の解決と救済で継続する。
+  - 見える範囲の索引だけが使えない context でも、context ごとに `JAVA_JAVAC_UNAVAILABLE` の warning を 1 件出し、解析は失敗にしない。message は、compile classpath に狭めた索引だけが使えないこと、理由、context id を含む。
   - `OutOfMemoryError` が実行例外に包まれて返った場合は、ラップを外して再送出する。
   - 位置が一致しない call site は JavaParser の解決へフォールバックする。stderr の `callSites=` 行に `javacMismatch=<N>`（全 context 利用不可時は `unavailable`）を出力する。
-  - 一部の context だけ javac が利用不可のときは、`javacMismatch=<N>` に続けて `javacUnavailableContexts=<M>` を出力する。
+  - 一部の context だけ javac が利用不可のときは、`javacMismatch=<N>` に続けて `javacUnavailableContexts=<M>` を出力する。見える範囲の索引だけが使えない context は `javacUnavailableContexts` に数えない。
   - javac の索引に使うソースが UTF-8 として読めないときは、不正なバイトを `U+FFFD` に置き換えて読む。厳密な UTF-8 で読めるファイルは置き換えない。
     - 対象は、解析の対象と、javac が読むほかのソース（依存の context のソース、`exclude` で外したファイル）とする。
     - 権限などの I/O の失敗は対象にしない。
@@ -1062,3 +1084,9 @@ javac が別の宣言を選ぶと、追跡の線と呼び出しの線が指す m
 テストの観点は、[Java Analyzer の Design Doc の Verification](../../../../../../../../DesignDoc.md#verification) にある。
 
 SootUp か Analyzer の JDK を上げるときに確認することは、[tech-stack.md の Upgrade Checks](../../../../../../../../../../context/tech-stack.md#upgrade-checks) にある。
+
+## Open Questions
+
+未解決の論点は次のとおり。
+
+- [#211](https://github.com/Fukuemon/depwalk/issues/211): lambda の引数の型に見えない project の型と同じ単純名の型を書くときの誤った線。関連は [見える範囲と依存をたどった範囲](#見える範囲と依存をたどった範囲)。
