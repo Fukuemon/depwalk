@@ -10,6 +10,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.graph.CallablePassIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.graph.GraphAccumulator;
 import com.fukuemon.depwalk.javaanalyzer.analysis.graph.ReachabilityFilter;
 import com.fukuemon.depwalk.javaanalyzer.analysis.graph.SourceMethodIndex;
+import com.fukuemon.depwalk.javaanalyzer.analysis.graph.WideResolution;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.HiddenSources;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.CallSiteInventory;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.AnalysisGapLedger;
@@ -51,6 +52,7 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver;
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -265,7 +267,7 @@ public final class AnalysisRunner {
                 scope,
                 projectOutputsByContext,
                 javacIndexBuilder);
-        narrowToVisible(
+        Map<String, String> visibleJavacFailures = narrowToVisible(
                 workspaceRoot, contexts, contextById, visibleDependencies, reachableDependencies, hiddenByContext,
                 classesOutputOwners, scope, bytecodeIndexByContext, javacIndexByContext, javacIndexBuilder,
                 parserByContext, injectorByContext);
@@ -342,6 +344,7 @@ public final class AnalysisRunner {
                         null));
             }
         }
+        addVisibleJavacFailureDiagnostics(visibleJavacFailures, accumulator);
         addReplacedSourceDiagnostics(javacIndexByContext.values(), workspaceRoot, scope.allFiles(), accumulator);
         Map<String, CallGraphBuilder> builderByContext = new LinkedHashMap<>();
         for (SourceSetAnalysisContext context : contexts) {
@@ -365,7 +368,11 @@ public final class AnalysisRunner {
                     reachable,
                     eventListenerIndex,
                     callablePassIndex,
-                    javacIndexByContext.get(context.id())));
+                    javacIndexByContext.get(context.id()),
+                    wideResolution(
+                            workspaceRoot, context, contextById, reachableDependencies,
+                            hiddenByContext.get(context.id()), javacIndexByContext.get(context.id()),
+                            bytecodeIndexByContext)));
         }
 
         boolean reachableMode = ANALYSIS_MODE_REACHABLE.equals(request.analysisMode()) && hasEntrypoints(request);
@@ -550,8 +557,10 @@ public final class AnalysisRunner {
      * 見えない project がある context の javac の索引を、compile classpath の project に狭めた索引を
      * 優先する形に置き換える。javac の索引を使えない context は、parser を依存をたどった範囲に戻し、
      * 狭めないときと同じ結果にする。
+     *
+     * @return 狭めた索引だけを使えなかった context の id と、その理由
      */
-    private static void narrowToVisible(
+    private static Map<String, String> narrowToVisible(
             Path workspaceRoot,
             List<SourceSetAnalysisContext> contexts,
             Map<String, SourceSetAnalysisContext> contextById,
@@ -578,6 +587,7 @@ public final class AnalysisRunner {
                 widened.add(context);
             }
         }
+        Map<String, String> visibleFailures = new LinkedHashMap<>();
         if (!narrowed.isEmpty()) {
             Map<String, List<Path>> visibleOutputs = new LinkedHashMap<>();
             for (SourceSetAnalysisContext context : narrowed) {
@@ -587,13 +597,57 @@ public final class AnalysisRunner {
             Map<String, JavacCallIndex> visibleIndexes = buildJavacIndexes(
                     workspaceRoot, narrowed, contextById, visibleDependencies, scope, visibleOutputs,
                     javacIndexBuilder);
-            visibleIndexes.forEach((id, visible) -> javacIndexByContext.put(
-                    id, JavacCallIndex.merged(visible, javacIndexByContext.get(id), hiddenByContext.get(id))));
+            visibleIndexes.forEach((id, visible) -> {
+                if (!visible.isAvailable()) {
+                    visibleFailures.put(id, visible.unavailableReason());
+                }
+                javacIndexByContext.put(
+                        id, JavacCallIndex.merged(visible, javacIndexByContext.get(id), hiddenByContext.get(id)));
+            });
         }
         for (SourceSetAnalysisContext context : widened) {
             parserByContext.putAll(buildParsers(
                     List.of(context), contextById, reachableDependencies, bytecodeIndexByContext, injectorByContext));
         }
+        return visibleFailures;
+    }
+
+    /** compile classpath に狭めた javac の索引だけを使えなかった context を warning にする。 */
+    private static void addVisibleJavacFailureDiagnostics(
+            Map<String, String> failures, GraphAccumulator accumulator) {
+        failures.forEach((contextId, reason) -> accumulator.addDiagnostic(Diagnostic.of(
+                JavaDiagnosticCode.JAVA_JAVAC_UNAVAILABLE.severity(),
+                JavaDiagnosticCode.JAVA_JAVAC_UNAVAILABLE.code(),
+                "the javac call index limited to the compile classpath is unavailable; only the index following"
+                        + " project dependencies is used, without targets in projects outside the compile classpath: "
+                        + reason + " (context " + contextId + ")",
+                null,
+                null,
+                null)));
+    }
+
+    /** 狭めた parser が解決できない呼び出しの解決し直し。parser は、使うときに初めて作る。 */
+    private static WideResolution wideResolution(
+            Path workspaceRoot,
+            SourceSetAnalysisContext context,
+            Map<String, SourceSetAnalysisContext> contextById,
+            Map<String, Set<String>> reachableDependencies,
+            HiddenSources hidden,
+            JavacCallIndex javacIndex,
+            Map<String, ProjectBytecodeMemberIndex> bytecodeIndexByContext) {
+        if (hidden.isEmpty() || !javacIndex.isAvailable()) {
+            return WideResolution.NONE;
+        }
+        return new WideResolution(workspaceRoot, hidden, () -> {
+            Map<String, BytecodeMemberAstInjector> injectors = new LinkedHashMap<>();
+            try {
+                Map<String, JavaParser> parsers = buildParsers(
+                        List.of(context), contextById, reachableDependencies, bytecodeIndexByContext, injectors);
+                return new WideResolution.WideParser(parsers.get(context.id()), injectors.get(context.id()));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
     }
 
     private static Map<String, JavacCallIndex> buildJavacIndexes(

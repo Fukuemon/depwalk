@@ -20,6 +20,7 @@ import com.github.javaparser.resolution.types.ResolvedType;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * method reference と constructor reference ({@code Foo::new}) の参照先を決め、call site の結果を記録させる。
@@ -93,6 +94,9 @@ final class MethodReferenceResolver {
     private final UnresolvedCallClassifier unresolvedCallClassifier;
     private final UnresolvedDiagnostics diagnostics;
     private final DispatchCandidateEdgeEmitter dispatchCandidates;
+    private final WideResolution wide;
+    private final ReachableOwners reachableOwners;
+    private final Supplier<String> currentPath;
     private final CallSiteRecorder recorder;
 
     MethodReferenceResolver(
@@ -102,6 +106,9 @@ final class MethodReferenceResolver {
             UnresolvedCallClassifier unresolvedCallClassifier,
             UnresolvedDiagnostics diagnostics,
             DispatchCandidateEdgeEmitter dispatchCandidates,
+            WideResolution wide,
+            ReachableOwners reachableOwners,
+            Supplier<String> currentPath,
             CallSiteRecorder recorder) {
         this.attributionResolver = attributionResolver;
         this.methodSymbols = methodSymbols;
@@ -109,6 +116,9 @@ final class MethodReferenceResolver {
         this.unresolvedCallClassifier = unresolvedCallClassifier;
         this.diagnostics = diagnostics;
         this.dispatchCandidates = dispatchCandidates;
+        this.wide = wide;
+        this.reachableOwners = reachableOwners;
+        this.currentPath = currentPath;
         this.recorder = recorder;
     }
 
@@ -129,36 +139,34 @@ final class MethodReferenceResolver {
             return;
         }
 
-        ResolvedMethodDeclaration resolved;
-        SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly;
-        TypeSite receiverSite = null;
-        AttributionResult attribution = null;
-        MethodSymbol calleeSymbol = null;
-        String dispatch = null;
+        PreparedReference prepared;
         try {
-            resolved = mre.resolve();
-            bytecodeOnly = BytecodeOnlyDeclarations.methodCandidate(resolved);
-            if (bytecodeOnly == null) {
-                TypeSite declaringSite = AttributionSites.typeSiteOf(resolved.declaringType());
-                receiverSite = AttributionSites.typeSiteOfExpression(mre.getScope());
-                attribution = attributionResolver.resolveMethod(declaringSite, receiverSite);
-                if (!attribution.isOmitted()) {
-                    calleeSymbol = methodSymbols.buildMethodSymbol(attribution, resolved);
-                    dispatch = AttributionSites.dispatchOf(resolved);
-                }
-            }
+            prepared = prepareReference(mre);
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
-            recorder.recordResolutionFailure(
-                    mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
-                    unresolvedCallClassifier.classifyMethodReference(
-                            mre, () -> inferFunctionalInterfaceArity(mre), e instanceof StackOverflowError),
-                    new PendingDiagnostic(
-                            "unresolved-method-reference", mre.getIdentifier(),
-                            () -> diagnostics.metadataOf(
-                                    UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, mre.getScope(), null)));
-            return;
+            prepared = wide.retry(currentPath.get(), mre, node -> {
+                PreparedReference retried = prepareReference(node);
+                TypeSite declaringSite = AttributionSites.typeSiteOf(retried.resolved().declaringType());
+                return wide.hides(declaringSite, reachableOwners) ? null : retried;
+            });
+            if (prepared == null) {
+                recorder.recordResolutionFailure(
+                        mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
+                        unresolvedCallClassifier.classifyMethodReference(
+                                mre, () -> inferFunctionalInterfaceArity(mre), e instanceof StackOverflowError),
+                        new PendingDiagnostic(
+                                "unresolved-method-reference", mre.getIdentifier(),
+                                () -> diagnostics.metadataOf(
+                                        UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, mre.getScope(), null)));
+                return;
+            }
         }
+        ResolvedMethodDeclaration resolved = prepared.resolved();
+        SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly = prepared.bytecodeOnly();
+        TypeSite receiverSite = prepared.receiverSite();
+        AttributionResult attribution = prepared.attribution();
+        MethodSymbol calleeSymbol = prepared.calleeSymbol();
+        String dispatch = prepared.dispatch();
 
         if (bytecodeOnly != null) {
             recorder.emitBytecodeOnlyMember(
@@ -178,10 +186,93 @@ final class MethodReferenceResolver {
                 resolved,
                 dispatch,
                 receiverSite,
-                mre,
+                prepared.node(),
                 ctx,
                 callSite,
                 calleeSymbol.methodId());
+    }
+
+    private record PreparedReference(
+            MethodReferenceExpr node,
+            ResolvedMethodDeclaration resolved,
+            SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly,
+            TypeSite receiverSite,
+            AttributionResult attribution,
+            MethodSymbol calleeSymbol,
+            String dispatch) {
+    }
+
+    private PreparedReference prepareReference(MethodReferenceExpr mre) {
+        ResolvedMethodDeclaration resolved = mre.resolve();
+        SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly = BytecodeOnlyDeclarations.methodCandidate(resolved);
+        TypeSite receiverSite = null;
+        AttributionResult attribution = null;
+        MethodSymbol calleeSymbol = null;
+        String dispatch = null;
+        if (bytecodeOnly == null) {
+            TypeSite declaringSite = AttributionSites.typeSiteOf(resolved.declaringType());
+            receiverSite = AttributionSites.typeSiteOfExpression(mre.getScope());
+            attribution = attributionResolver.resolveMethod(declaringSite, receiverSite);
+            if (!attribution.isOmitted()) {
+                calleeSymbol = methodSymbols.buildMethodSymbol(attribution, resolved);
+                dispatch = AttributionSites.dispatchOf(resolved);
+            }
+        }
+        return new PreparedReference(mre, resolved, bytecodeOnly, receiverSite, attribution, calleeSymbol, dispatch);
+    }
+
+    /**
+     * 依存をたどった範囲の AST で constructor reference を解決し直して出力する。参照先が見えない project の
+     * 型か、候補が決まらないときは出力せずに {@code false} を返す。
+     */
+    private boolean emitWideConstructorReference(MethodReferenceExpr mre, CallGraphBuilder.WalkContext ctx) {
+        PreparedConstructorReference prepared = wide.retry(currentPath.get(), mre, node -> {
+            ResolvedType scopeType = node.getScope().calculateResolvedType();
+            ResolvedReferenceTypeDeclaration scopeDecl = scopeType.isReferenceType()
+                    ? scopeType.asReferenceType().getTypeDeclaration().orElse(null)
+                    : null;
+            if (scopeDecl == null) {
+                return null;
+            }
+            TypeSite declaringSite = AttributionSites.typeSiteOf(scopeDecl);
+            if (wide.hides(declaringSite, reachableOwners)) {
+                return null;
+            }
+            AttributionResult attribution = attributionResolver.resolveConstructor(declaringSite);
+            if (attribution.isOmitted()) {
+                return new PreparedConstructorReference(attribution, null, null);
+            }
+            ResolvedConstructorDeclaration ctor = selectConstructor(scopeDecl.getConstructors(), node);
+            if (ctor == null) {
+                return null;
+            }
+            SootUpTypeHierarchyIndex.MethodCandidate injected = BytecodeOnlyDeclarations.constructorCandidate(ctor);
+            return new PreparedConstructorReference(
+                    attribution,
+                    injected,
+                    injected == null ? methodSymbols.buildConstructorSymbol(attribution, ctor) : null);
+        });
+        if (prepared == null) {
+            return false;
+        }
+        if (prepared.attribution().isOmitted()) {
+            recorder.commitExcluded(mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx, prepared.attribution());
+        } else if (prepared.injectedCtor() != null) {
+            recorder.emitBytecodeOnlyMember(
+                    mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx,
+                    prepared.injectedCtor(), MethodIds.CONSTRUCTOR_TOKEN, "constructor");
+        } else {
+            recorder.emitResolvedEdge(
+                    mre, CallSiteId.CallKind.METHOD_REFERENCE, ctx, prepared.calleeSymbol(),
+                    CallEdgeMetadata.forMethodReference(null, ctx.viaLambda()));
+        }
+        return true;
+    }
+
+    private record PreparedConstructorReference(
+            AttributionResult attribution,
+            SootUpTypeHierarchyIndex.MethodCandidate injectedCtor,
+            MethodSymbol calleeSymbol) {
     }
 
     /**
@@ -204,6 +295,9 @@ final class MethodReferenceResolver {
             scopeFailure = e;
         }
         if (scopeDecl == null) {
+            if (emitWideConstructorReference(mre, ctx)) {
+                return;
+            }
             reportUnresolvedConstructorReferenceScope(mre, ctx, scopeFailure);
             return;
         }
@@ -228,6 +322,9 @@ final class MethodReferenceResolver {
             }
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
+            if (emitWideConstructorReference(mre, ctx)) {
+                return;
+            }
             BytecodeRescue.Rescue rescue = bytecodeRescue.constructorReferenceRescue(
                     scopeDecl, () -> inferFunctionalInterfaceArity(mre), e instanceof StackOverflowError);
             if (rescue != null) {
@@ -240,6 +337,9 @@ final class MethodReferenceResolver {
             return;
         }
         if (resolvedCtor == null) {
+            if (emitWideConstructorReference(mre, ctx)) {
+                return;
+            }
             // Lombok などが生成した constructor は source の constructor の一覧に無いため、
             // source で決まらなくても bytecode の一意な constructor で決まることがある。
             BytecodeRescue.Rescue rescue =

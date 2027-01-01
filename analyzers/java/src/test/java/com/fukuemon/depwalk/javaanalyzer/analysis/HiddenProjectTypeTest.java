@@ -179,6 +179,76 @@ class HiddenProjectTypeTest {
     }
 
     @Test
+    @DisplayName("javac が 2 回とも解決できない呼び出しは、見えない型の overload があっても解決し直して線を出す")
+    void retriesOverloadWithHiddenParameterType() throws Exception {
+        Build build = library(
+                "public int count(Foo f) { return 0; } public int count(int i, int j) { return 0; }", "",
+                "void u(A a) { int n = a.count(1, 2) + Gen.V; }", Map.of());
+
+        AnalysisTestSupport.Ran ran = analyze(build, false);
+
+        assertEquals(List.of("d.Use#u(a.A) -> a.A#count(int,int)"), edges(ran), ran.records().toString());
+        assertEquals(0, ran.exitCode(), ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("解決し直すときも、見えない型ではなく import * の型へ線を出す")
+    void retryNeverPointsToHiddenSamePackageType() throws Exception {
+        Build build = new Build(
+                Map.of("d/Own0.java", "package d; class Own0 { static int g() { return 0; } }"),
+                Map.of("ext/Own0.java", "package ext; public class Own0 { public static int g() { return 0; } }"),
+                Map.of("d/Use.java", importing("void u() { int n = Own0.g() + Gen.V; }")));
+
+        AnalysisTestSupport.Ran ran = analyze(build, false);
+
+        assertEquals(List.of("d.Use#u() -> ext.Own0#g()"), edges(ran), ran.records().toString());
+        assertEquals(0, ran.exitCode(), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{1}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "int k = new A(1, 2).hashCode() + Gen.V; | a.A#<init>(int,int)",
+            "int k = apply(a::count) + Gen.V; | a.A#count(int,int)",
+            "int k = build(A::new) + Gen.V; | a.A#<init>(int,int)",
+    })
+    @DisplayName("constructor と method reference も、見えない型の overload があるときに線を出す")
+    void retriesConstructorAndMethodReference(String statement, String callee) throws Exception {
+        Build build = library(
+                "public A(Foo f) {} public A(int i, int j) {}"
+                        + " public int count(Foo f) { return 0; } public int count(int i, int j) { return 0; }",
+                "",
+                "static int apply(java.util.function.IntBinaryOperator o) { return 0; }"
+                        + " static int build(java.util.function.BiFunction<Integer, Integer, A> o) { return 0; }"
+                        + " void u(A a) { " + statement + " }",
+                Map.of());
+
+        AnalysisTestSupport.Ran ran = analyze(build, false);
+
+        assertTrue(edges(ran).contains("d.Use#u(a.A) -> " + callee), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "argument={0}")
+    @ValueSource(strings = {"Own0.x()", "Own0.F", "new Own0()", "(Own0) null", "Own0.class"})
+    @DisplayName("解決し直す呼び出しの引数が見えない型を直接指すときは、線を出さずに解決できない呼び出しにする")
+    void retryDropsCallReadingHiddenType(String argument) throws Exception {
+        Build build = library(
+                "public int m(Foo f, int n) { return 0; } public int m(Object o, int n) { return 0; }", "",
+                "void u(A a) { int k = a.m(" + argument + ", 1) + Gen.V; }",
+                Map.of("d/Own0.java",
+                        "package d; public class Own0 { public static int F; public static int x() { return 0; } }"));
+        Build hidden = new Build(
+                Map.of("q/Base.java", BASE, "q/Foo.java", FOO,
+                        "d/Own0.java", build.p1().get("d/Own0.java")),
+                Map.of("a/A.java", build.p1().get("a/A.java")),
+                build.p2());
+
+        AnalysisTestSupport.Ran ran = analyze(hidden, false);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("a.A#m(")), ran.records().toString());
+        assertEquals(1, ran.exitCode(), ran.records().toString());
+    }
+
+    @Test
     @DisplayName("javac を使える context と使えない context が混ざるとき、使える context だけ狭める")
     void narrowsOnlyContextsWithJavac() throws Exception {
         Build build = own(importing("void u() { Own0.h(); }"));
@@ -206,6 +276,14 @@ class HiddenProjectTypeTest {
 
         assertEquals(List.of(), edges(ran).stream().filter(edge -> edge.contains("d.Own0")).toList(),
                 ran.records().toString());
+        List<Object> warnings = ran.byType("diagnostic").stream()
+                .filter(diagnostic -> "JAVA_JAVAC_UNAVAILABLE".equals(diagnostic.get("code")))
+                .map(diagnostic -> diagnostic.get("message"))
+                .filter(message -> message.toString().contains(":p2|main"))
+                .toList();
+        assertEquals(1, warnings.size(), ran.records().toString());
+        assertTrue(warnings.get(0).toString().contains("compile classpath"), warnings.toString());
+        assertEquals(0, ran.exitCode(), ran.records().toString());
     }
 
     @Test

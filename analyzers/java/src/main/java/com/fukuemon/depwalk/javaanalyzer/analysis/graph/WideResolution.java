@@ -1,0 +1,159 @@
+package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
+
+import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
+import com.fukuemon.depwalk.javaanalyzer.analysis.augment.BytecodeMemberAstInjector;
+import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
+import com.fukuemon.depwalk.javaanalyzer.analysis.context.HiddenSources;
+
+import com.github.javaparser.JavaParser;
+import com.github.javaparser.Range;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.ClassExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedValueDeclaration;
+import com.github.javaparser.resolution.types.ResolvedType;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * compile classpath の project に狭めた parser が解決できない呼び出しを、依存をたどった範囲の parser で
+ * 解決し直す。見えない型の署名を持つ overload は、狭めた parser では解決できないことがあるため。
+ * 受け手か引数が見えない project の型を直接指す呼び出しは解決し直さない。
+ * 結果が見えない project の型を指すかは、呼び出し側が {@link #hides} で判定して捨てる。
+ */
+public final class WideResolution {
+
+    /** 依存をたどった範囲の parser と、その AST へ bytecode の member を注入する injector。 */
+    public record WideParser(JavaParser parser, BytecodeMemberAstInjector injector) {
+    }
+
+    /** 見えない project の無い context と、範囲を狭めない context 用。 */
+    public static final WideResolution NONE = new WideResolution(null, HiddenSources.NONE, null);
+
+    private record NodeKey(Class<?> type, Range range) {
+    }
+
+    private final Path workspaceRoot;
+    private final HiddenSources hidden;
+    private final Supplier<WideParser> factory;
+    private WideParser wideParser;
+    private String parsedPath;
+    private Map<NodeKey, Node> nodes;
+
+    public WideResolution(Path workspaceRoot, HiddenSources hidden, Supplier<WideParser> factory) {
+        this.workspaceRoot = workspaceRoot;
+        this.hidden = hidden;
+        this.factory = factory;
+    }
+
+    /**
+     * {@code node} と同じ位置の node を依存をたどった範囲の AST から引き、{@code attempt} を実行する。
+     *
+     * @return 解決し直せないか、{@code attempt} が {@code null} を返したとき {@code null}
+     */
+    @SuppressWarnings("unchecked")
+    <N extends Node, R> R retry(String path, N node, Function<N, R> attempt) {
+        if (hidden.isEmpty() || node.getRange().isEmpty()) {
+            return null;
+        }
+        try {
+            Node counterpart = nodesOf(path).get(new NodeKey(node.getClass(), node.getRange().get()));
+            return counterpart == null || readsHidden(counterpart) ? null : attempt.apply((N) counterpart);
+        } catch (RuntimeException | StackOverflowError e) {
+            ResolutionFailures.rethrowUnlessIsolable(e);
+            return null;
+        }
+    }
+
+    /** {@code site} の型が見えない project にあるかを返す。source の無い型は {@code owners} の宣言から引く。 */
+    boolean hides(TypeSite site, ReachableOwners owners) {
+        if (site == null || hidden.isEmpty()) {
+            return false;
+        }
+        Path file = site.sourceFilePath() != null
+                ? site.sourceFilePath()
+                : owners.find(site.binaryName())
+                        .map(location -> workspaceRoot.resolve(location.path()))
+                        .orElse(null);
+        return hidden.contains(file);
+    }
+
+    /** 呼び出しの受け手か引数が、見えない project の型を読むかを返す。 */
+    private boolean readsHidden(Node call) {
+        return call.findAll(Expression.class, part -> part != call).stream().anyMatch(this::readsHiddenType);
+    }
+
+    private boolean readsHiddenType(Expression part) {
+        try {
+            if (part instanceof MethodCallExpr call) {
+                return isHidden(AttributionSites.typeSiteOf(call.resolve().declaringType()));
+            }
+            if (part instanceof MethodReferenceExpr reference) {
+                return isHidden(AttributionSites.typeSiteOf(reference.resolve().declaringType()));
+            }
+            if (part instanceof NameExpr || part instanceof FieldAccessExpr) {
+                Object resolved = part instanceof NameExpr name
+                        ? name.resolve()
+                        : ((FieldAccessExpr) part).resolve();
+                if (!(resolved instanceof ResolvedValueDeclaration value)) {
+                    return false;
+                }
+                return value.isField()
+                        && value.asField().declaringType() instanceof ResolvedReferenceTypeDeclaration owner
+                        && isHidden(AttributionSites.typeSiteOf(owner));
+            }
+            if (part instanceof ClassExpr literal) {
+                // constraint: .class の式の型は java.lang.Class になるので、名指す型を別に解決する。
+                ResolvedType named = literal.getType().resolve();
+                return named.isReferenceType() && named.asReferenceType().getTypeDeclaration()
+                        .map(declaration -> isHidden(AttributionSites.typeSiteOf(declaration)))
+                        .orElse(false);
+            }
+            if (part instanceof ObjectCreationExpr || part instanceof CastExpr) {
+                return isHidden(AttributionSites.typeSiteOfExpression(part));
+            }
+        } catch (RuntimeException | StackOverflowError e) {
+            ResolutionFailures.rethrowUnlessIsolable(e);
+        }
+        return false;
+    }
+
+    private boolean isHidden(TypeSite site) {
+        return site != null && hidden.contains(site.sourceFilePath());
+    }
+
+    private Map<NodeKey, Node> nodesOf(String path) {
+        if (!path.equals(parsedPath)) {
+            if (wideParser == null) {
+                wideParser = factory.get();
+            }
+            CompilationUnit unit;
+            try {
+                unit = wideParser.parser().parse(workspaceRoot.resolve(path)).getResult().orElseThrow();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            wideParser.injector().inject(unit);
+            Map<NodeKey, Node> byRange = new HashMap<>();
+            unit.walk(node -> node.getRange()
+                    .ifPresent(range -> byRange.putIfAbsent(new NodeKey(node.getClass(), range), node)));
+            nodes = byRange;
+            parsedPath = path;
+        }
+        return nodes;
+    }
+}
