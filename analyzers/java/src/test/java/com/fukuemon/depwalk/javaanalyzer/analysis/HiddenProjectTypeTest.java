@@ -39,7 +39,13 @@ class HiddenProjectTypeTest {
         API
     }
 
-    private record Build(Map<String, String> p0, Map<String, String> p1, Map<String, String> p2) {
+    /** {@code compiledP0} は、ビルド済みの {@code p0} の {@code .class} を作るソース。 */
+    private record Build(
+            Map<String, String> p0, Map<String, String> p1, Map<String, String> p2, Map<String, String> compiledP0) {
+
+        Build(Map<String, String> p0, Map<String, String> p1, Map<String, String> p2) {
+            this(p0, p1, p2, p0);
+        }
     }
 
     private static Build own(String p2Use) {
@@ -315,8 +321,7 @@ class HiddenProjectTypeTest {
                 own(importing("void u() { Own0.h(); }")), false, P1Dependency.IMPLEMENTATION, Map.of(),
                 unavailableWhen(roots -> !includesP0(roots)));
 
-        assertEquals(List.of(), edges(ran).stream().filter(edge -> edge.contains("d.Own0")).toList(),
-                ran.records().toString());
+        assertEquals(List.of("d.Use#u() -> ext.Own0#h()"), edges(ran), ran.records().toString());
         List<Object> warnings = ran.byType("diagnostic").stream()
                 .filter(diagnostic -> "JAVA_JAVAC_UNAVAILABLE".equals(diagnostic.get("code")))
                 .map(diagnostic -> diagnostic.get("message"))
@@ -335,6 +340,11 @@ class HiddenProjectTypeTest {
                 unavailableWhen(HiddenProjectTypeTest::includesP0));
 
         assertEquals(List.of("d.Use#u() -> d.Own0#h()"), edges(ran), ran.records().toString());
+        assertEquals(1, ran.byType("diagnostic").stream()
+                .filter(diagnostic -> "JAVA_JAVAC_UNAVAILABLE".equals(diagnostic.get("code")))
+                .filter(diagnostic -> diagnostic.get("message").toString().contains(":p2|main"))
+                .count(), ran.records().toString());
+        assertEquals(0, ran.exitCode(), ran.records().toString());
     }
 
     @Test
@@ -372,6 +382,122 @@ class HiddenProjectTypeTest {
                         "d.Use#u(org.springframework.context.ApplicationEventPublisher)"
                                 + " -> q.Listener#on(java.lang.String)"),
                 ran.records().toString());
+    }
+
+    private static final String EVENT_LISTENER =
+            "package org.springframework.context.event; public @interface EventListener {}";
+    private static final String PUBLISHER =
+            "package org.springframework.context; public interface ApplicationEventPublisher {"
+                    + " void publishEvent(Object event); }";
+
+    private static Build events(String p2Use) {
+        return new Build(
+                Map.of("org/springframework/context/event/EventListener.java", EVENT_LISTENER,
+                        "q/EvI.java", "package q; public interface EvI {}",
+                        "q/Marker.java", "package q; public interface Marker {}",
+                        "q/L.java", "package q; import org.springframework.context.event.EventListener;"
+                                + " public class L { @EventListener public void oi(EvI e) {}"
+                                + " @EventListener public void ot(Thread e) {}"
+                                + " @EventListener public void os(String e) {} }"),
+                Map.of("org/springframework/context/ApplicationEventPublisher.java", PUBLISHER,
+                        "a/Ei.java", "package a; public class Ei implements q.EvI {}",
+                        "a/Ez.java", "package a; public class Ez extends Thread implements q.EvI {}",
+                        "a/MyPub.java", "package a; public class MyPub implements q.Marker,"
+                                + " org.springframework.context.ApplicationEventPublisher {"
+                                + " public void publishEvent(Object event) {} }"),
+                Map.of("d/Use.java", "package d; import a.*;"
+                        + " import org.springframework.context.ApplicationEventPublisher; " + p2Use));
+    }
+
+    private static List<String> listenerEdges(AnalysisTestSupport.Ran ran) {
+        return edges(ran).stream()
+                .filter(edge -> edge.contains("-> q.L#"))
+                .map(edge -> edge.substring(edge.indexOf("-> ") + 3))
+                .toList();
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("event の型が見えない型を継承しても、listener への線は残る")
+    void eventWithHiddenAncestorKeepsListeners(boolean built) throws Exception {
+        String head = "public class Use { void u(ApplicationEventPublisher p, ";
+
+        AnalysisTestSupport.Ran direct = analyze(events(head + "Ei e) { p.publishEvent(e); } }"), built);
+        AnalysisTestSupport.Ran mixed = analyze(events(head + "Ez e) { p.publishEvent(e); } }"), built);
+
+        assertEquals(List.of("q.L#oi(q.EvI)"), listenerEdges(direct), direct.records().toString());
+        assertEquals(List.of("q.L#oi(q.EvI)", "q.L#ot(java.lang.Thread)"), listenerEdges(mixed),
+                mixed.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "public class Use { void u(MyPub p) { p.publishEvent(\"x\"); } }",
+            "public class Use extends MyPub { void u() { publishEvent(\"x\"); } }",
+    })
+    @DisplayName("publisher の型が見えない型を継承しても、listener への線は残る")
+    void publisherWithHiddenAncestorKeepsListeners(String source) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(events(source), false);
+
+        assertEquals(List.of("q.L#os(java.lang.String)"), listenerEdges(ran), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "@lombok.Getter class Own0 { int v; } | class Own0 { int v; public int getV() { return v; } }"
+                    + " | new Own0().getV() | ext.Own0#getV()",
+            "@lombok.Builder class Own0 { int v; }"
+                    + " | class Own0 { int v; static Own0Builder builder() { return null; }"
+                    + " static class Own0Builder { Own0Builder v(int v) { return this; } } }"
+                    + " | Own0.builder().v(1).hashCode() | ext.Own0$B#v(int)",
+    })
+    @DisplayName("依存をたどった範囲の javac が選んだ、見えない型の生成 member へは線を出さない")
+    void hiddenGeneratedMemberIsDropped(String own, String compiled, String argument, String callee)
+            throws Exception {
+        Build source = widened(
+                Map.of("d/Own0.java", "package d; " + own,
+                        "lombok/Getter.java", "package lombok; public @interface Getter {}",
+                        "lombok/Builder.java", "package lombok; public @interface Builder {}"),
+                "package ext; public class Own0 { public String getV() { return null; }"
+                        + " public static B builder() { return null; }"
+                        + " public static class B { public B v(int v) { return null; } } }",
+                argument);
+        Build build = new Build(source.p0(), source.p1(), source.p2(),
+                Map.of("d/Own0.java", "package d; " + compiled, "q/Foo.java", FOO));
+
+        AnalysisTestSupport.Ran ran = analyze(build, true);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("-> d.Own0")), edges(ran).toString());
+        assertTrue(edges(ran).contains("d.Use#u(a.A) -> " + callee), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("見えない型を受け手にして外部の型の method を呼ぶ結果へは、線を出さない")
+    void hiddenReceiverOfExternalMethodIsDropped(boolean built) throws Exception {
+        Build build = widened(
+                Map.of("d/Own0.java", "package d; class Own0 extends java.util.ArrayList<String> {}"),
+                "package ext; public class Own0 { public int size() { return 0; } }",
+                "new Own0().size()");
+
+        AnalysisTestSupport.Ran ran = analyze(build, built);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("-> d.Own0")), edges(ran).toString());
+        assertTrue(edges(ran).contains("d.Use#u(a.A) -> ext.Own0#size()"), ran.records().toString());
+    }
+
+    // constraint: overload の戻り値に見えない型を置くと、見える範囲の javac は文を不採用にする。
+    private static Build widened(Map<String, String> p0, String visibleOwn, String argument) {
+        Map<String, String> hidden = new LinkedHashMap<>(p0);
+        hidden.put("q/Foo.java", FOO);
+        return new Build(
+                hidden,
+                Map.of("ext/Own0.java", visibleOwn,
+                        "a/A.java", "package a; public class A {"
+                                + " public java.util.List<q.Foo> g(String s) { return null; }"
+                                + " public java.util.List<q.Foo> g(int i) { return null; } }"),
+                Map.of("d/Use.java", "package d; import a.*; import ext.*; public class Use {"
+                        + " void u(A a) { a.g(" + argument + "); } }"));
     }
 
     private record Signature(Build build, String edge) {
@@ -420,7 +546,7 @@ class HiddenProjectTypeTest {
         write(p0, build.p0());
         write(p1, build.p1());
         write(p2, build.p2());
-        List<Path> p0Classes = built ? List.of(compile(root, "p0", build.p0(), List.of())) : List.of();
+        List<Path> p0Classes = built ? List.of(compile(root, "p0", build.compiledP0(), List.of())) : List.of();
         List<Path> p1Classes = built ? List.of(compile(root, "p1", build.p1(), p0Classes)) : List.of();
         List<Path> p2Visible = new ArrayList<>(p1Classes);
         List<String> p2Dependencies = new ArrayList<>(List.of(":p1"));
