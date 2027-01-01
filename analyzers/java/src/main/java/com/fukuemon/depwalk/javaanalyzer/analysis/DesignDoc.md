@@ -480,7 +480,7 @@ Lombok の `@Builder.Default` を付けたフィールドを除き、初期化�
 ソースに constructor が無いクラスは[初期化子を置いた `<init>()` への線](#初期化子を置いた-init-への線)でつなぎ、あるクラスは `.class` の constructor から初期化子の呼び出し先へ直接つなぐ。
 
 呼び出し先へ直接つなぐのは、`<init>()` への線で表すと、ソースの引数なしの constructor の本体が呼ぶメソッドまで `.class` の constructor を呼んだメソッドにつながるため。  
-引数なしの constructor は実行されない。
+`this()` で移る場合を除き、引数なしの constructor は実行されない。
 
 線を足す条件は次のとおり。
 
@@ -702,6 +702,7 @@ javac の中で起きたものは `IllegalStateException` に包まれて届き�
   - javac の索引の失敗（`JAVA_JAVAC_UNAVAILABLE` の warning）
   - 1 周目と 2 周目で隔離の有無が変わり、呼び出し元の id が食い違うことによる `JAVA_INTERNAL_ERROR`
 - 型の解決が無限に再帰する入力では、stack が大きい分、時間と使うメモリが増える。
+- `JAVA_INTERNAL_ERROR` は、`exclude` した深いファイルの型を参照するときにも起きる。
 
 ### 未解決を許して結果を返す（opt-in）
 
