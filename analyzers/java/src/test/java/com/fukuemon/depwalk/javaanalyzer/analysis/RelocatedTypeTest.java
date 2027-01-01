@@ -2,14 +2,17 @@ package com.fukuemon.depwalk.javaanalyzer.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.IntPredicate;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -151,22 +154,84 @@ class RelocatedTypeTest {
     }
 
     @Test
-    @DisplayName("依存に UTF-8 でないファイルがあっても、ほかのファイルの型へ線を出す")
+    @DisplayName("依存に読めないファイルがあっても、ほかのファイルの型へ線を出す")
     void unreadableDependencyFile(@TempDir Path temp) throws Exception {
         // constraint: 条件式の中の lambda の引数の型は javac の索引でだけ解決するので、索引を使えないと線が出ない。
         Map<String, String> sources = sources(SECONDARY, "class Own0 { Own0 self() { return this; } }", "", "");
-        sources.put("p1/src/d/Use.java", "package d; public class Use { java.util.function.Function<Own0, Object> run("
-                + "java.util.function.Function<Own0, Object> g) { return g != null ? g : o -> o.self(); } }");
-        Path broken = temp.resolve("workspace/p0/src/d/Broken.java");
-        Files.createDirectories(broken.getParent());
-        Files.write(broken, new byte[] {'/', '/', (byte) 0x82, '\n'});
+        // constraint: JavaParser は同じディレクトリの読めないファイルで型の解決に失敗する。呼び出し元の署名に型を書くと、
+        // javac の索引を引く前に呼び出し元の解決で失敗するので、型は本体にだけ書く。
+        sources.put("p1/src/d/Use.java", "package d; public class Use { Object run(boolean b) {"
+                + " java.util.function.Function<Own0, Object> g = null;"
+                + " return b ? g : (java.util.function.Function<Own0, Object>) o -> o.self(); } }");
+        String broken = "p0/src/d/Broken.java";
+        sources.put(broken, "package d; class Broken {}");
+        // constraint: 解析の対象のファイルは JavaParser が先に読んで失敗するので、対象から外す。
+        Layout layout = new Layout(NONE_BUILT).exclude(List.of(broken)).unreadable(broken);
 
-        AnalysisTestSupport.Ran ran = run(temp, sources, NONE_BUILT, null);
+        AnalysisTestSupport.Ran ran = run(temp, sources, layout);
 
         assertTrue(
                 ran.byType("callEdge").stream()
                         .anyMatch(edge -> "java:d.Own0#self()".equals(edge.get("calleeMethodId"))),
                 () -> ran.records().toString());
+    }
+
+    static Stream<Arguments> nonUtf8Dependency() {
+        return Stream.of(
+                Arguments.of("型の名前と違うファイル", SECONDARY, new Layout(NONE_BUILT), List.of(OWN_EDGE)),
+                Arguments.of("型の名前のファイル", "p0/src/d/Own0.java", new Layout(NONE_BUILT), List.of(OWN_EDGE)),
+                Arguments.of("exclude した型の名前と違うファイル", SECONDARY,
+                        new Layout(NONE_BUILT).exclude(List.of(SECONDARY)), List.of()),
+                Arguments.of("exclude した workspace の外への symlink", SECONDARY,
+                        new Layout(NONE_BUILT).exclude(List.of(SECONDARY)).linkedOutside(SECONDARY), List.of()));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("nonUtf8Dependency")
+    @DisplayName("依存のファイルが UTF-8 でないときは、同じ単純名の別の型へ線を出さず、warning を 1 件出す")
+    void nonUtf8DependencyFile(
+            String name, String file, Layout layout, List<String> edges, @TempDir Path temp) throws Exception {
+        Map<String, String> sources = sources(file, "// café\n" + OWN, "import ext.*;", CALL);
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, layout.latin1(file));
+
+        List<Object> warned = ran.byType("diagnostic").stream()
+                .filter(d -> "JAVA_SOURCE_NOT_UTF8".equals(d.get("code")))
+                .map(d -> AnalysisTestSupport.<Map<String, Object>>field(d, "sourceLocation").get("path"))
+                .toList();
+        assertAll(
+                // constraint: exclude した型は解析の対象の外になるので、線を出さない。
+                () -> assertEquals(edges,
+                        ran.byType("callEdge").stream()
+                                .map(edge -> edge.get("callerMethodId") + " -> " + edge.get("calleeMethodId"))
+                                .distinct()
+                                .toList(),
+                        () -> ran.records().toString()),
+                () -> assertEquals(List.of(file), warned, () -> ran.records().toString()),
+                () -> assertEquals(0, ran.exitCode()));
+    }
+
+    @Test
+    @DisplayName("ビルド済みの依存の UTF-8 でないファイルに生成されるメンバーがあるときは、そのメソッドへ線を出す")
+    void generatedMemberInNonUtf8Dependency(@TempDir Path temp) throws Exception {
+        String file = "p0/src/d/Opt.java";
+        Map<String, String> sources = new LinkedHashMap<>();
+        sources.put(file, "package d;\n// café\npublic class Opt { public String s() { return \"\"; } }");
+        sources.put("p1/src/d/Use.java", "package d; public class Use {"
+                + " java.util.function.Function<Opt, Object> run(java.util.function.Function<Opt, Object> g) {"
+                + " return g != null ? g : o -> o.s(); } }");
+        Layout layout = new Layout(ALL_BUILT)
+                .rewritten(Map.of(file, "package d;\n// café\npublic class Opt {}"))
+                .latin1(file);
+
+        AnalysisTestSupport.Ran ran = run(temp, sources, layout);
+
+        assertAll(
+                () -> assertTrue(
+                        ran.byType("callEdge").stream()
+                                .anyMatch(edge -> "java:d.Opt#s()".equals(edge.get("calleeMethodId"))),
+                        () -> ran.records().toString()),
+                () -> assertEquals(0, ran.exitCode()));
     }
 
     static Stream<Arguments> hiddenDependency() {
@@ -285,6 +350,12 @@ class RelocatedTypeTest {
         /** 全ての project の compile classpath の先頭に置く jar かディレクトリ。 */
         private List<Path> libraries = List.of();
         private List<String> exclude;
+        /** classes output を作った後に Latin-1 で書き直すファイル。 */
+        private List<String> latin1 = List.of();
+        /** workspace の外に置いて、symlink にするファイル。 */
+        private List<String> linkedOutside = List.of();
+        /** 読み取りの権限を外すファイル。 */
+        private List<String> unreadable = List.of();
 
         Layout(IntPredicate built) {
             this.built = built;
@@ -312,6 +383,21 @@ class RelocatedTypeTest {
 
         Layout exclude(List<String> files) {
             exclude = files;
+            return this;
+        }
+
+        Layout latin1(String... files) {
+            latin1 = List.of(files);
+            return this;
+        }
+
+        Layout linkedOutside(String... files) {
+            linkedOutside = List.of(files);
+            return this;
+        }
+
+        Layout unreadable(String... files) {
+            unreadable = List.of(files);
             return this;
         }
     }
@@ -358,6 +444,21 @@ class RelocatedTypeTest {
         }
         for (Map.Entry<String, String> source : layout.rewritten.entrySet()) {
             AnalysisTestSupport.writeSource(workspace, source.getKey(), source.getValue());
+        }
+        for (String file : layout.latin1) {
+            Path path = workspace.resolve(file);
+            Files.writeString(path, Files.readString(path), StandardCharsets.ISO_8859_1);
+        }
+        for (String file : layout.linkedOutside) {
+            Path target = temp.resolve("outside/" + file);
+            Files.createDirectories(target.getParent());
+            Files.move(workspace.resolve(file), target);
+            Files.createSymbolicLink(workspace.resolve(file), target);
+        }
+        for (String file : layout.unreadable) {
+            Path path = workspace.resolve(file);
+            Files.setPosixFilePermissions(path, Set.of());
+            assertFalse(Files.isReadable(path), "読み取りの権限を外せない環境では、確かめられない");
         }
         return MultiContextAnalysisTestSupport.run(workspace, projects, null, layout.exclude);
     }

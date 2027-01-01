@@ -131,6 +131,7 @@ public final class JavacCallIndex {
     private final Map<SiteKey, ResolvedCall> resolvedCalls;
     private final Set<SiteKey> unknownTargetSites;
     private final Set<SiteKey> mismatchedSites = new LinkedHashSet<>();
+    private Map<Path, Set<Path>> replacedSources = Map.of();
 
     JavacCallIndex(
             boolean available,
@@ -143,6 +144,19 @@ public final class JavacCallIndex {
         this.unavailableReason = unavailableReason;
         this.indexedSites = indexedSites;
         this.resolvedCalls = resolvedCalls;
+    }
+
+    /**
+     * この索引を作るときに UTF-8 として読めず、不正なバイトを置き換えて読んだファイルを返す。
+     * key は実体の path、値はそのファイルを読んだときの path。索引が利用不可でも、失敗までに読んだ分を持つ。
+     */
+    public Map<Path, Set<Path>> replacedSources() {
+        return replacedSources;
+    }
+
+    JavacCallIndex withReplacedSources(Map<Path, Set<Path>> replaced) {
+        this.replacedSources = replaced;
+        return this;
     }
 
     /** javac が利用できない状態を表す索引を返す (フォールバック用)。 */

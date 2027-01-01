@@ -132,6 +132,23 @@ final class JavacSourceIndexer {
             List<Path> projectOutputs,
             JavaCompiler compiler,
             int major) {
+        SourceReader sourceReader = new SourceReader();
+        return indexReading(workspaceRoot, context, contextFiles, analysisPathsByReal, dependencySourceRoots,
+                relocatedSourceRoots, projectOutputs, compiler, major, sourceReader)
+                .withReplacedSources(sourceReader.replaced());
+    }
+
+    private static JavacCallIndex indexReading(
+            Path workspaceRoot,
+            SourceSetAnalysisContext context,
+            List<Path> contextFiles,
+            Map<Path, List<Path>> analysisPathsByReal,
+            List<Path> dependencySourceRoots,
+            List<Path> relocatedSourceRoots,
+            List<Path> projectOutputs,
+            JavaCompiler compiler,
+            int major,
+            SourceReader sourceReader) {
         Path emptyProcessorPath = null;
         try {
             // -processorpath に空のディレクトリを渡し、対象の classpath から javac plugin がロードされるのを防ぐ。
@@ -140,7 +157,8 @@ final class JavacSourceIndexer {
             List<String> analyzeOptions = buildAnalyzeOptions(
                     major, context.previewEnabled(), context, dependencySourceRoots, projectOutputs, emptyProcessorPath);
 
-            GeneratedMemberStubber stubber = new GeneratedMemberStubber(compiler, parseOptions, projectOutputs);
+            GeneratedMemberStubber stubber = new GeneratedMemberStubber(
+                    compiler, parseOptions, projectOutputs, sourceReader);
             Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath = new HashMap<>(
                     stubber.stubFiles(contextFiles));
 
@@ -189,7 +207,8 @@ final class JavacSourceIndexer {
                  StubbingFileManager fm = new StubbingFileManager(standardFm, stubber, stubbedByPath,
                          relocatedTypes(compiler, parseOptions, sourcePathEntries(context, dependencySourceRoots),
                                  relocatedSourceRoots, contextFiles, projectOutputs,
-                                 dependencyJarClassFiles.or(entry -> inClasspathDirectory(context, entry))))) {
+                                 dependencyJarClassFiles.or(entry -> inClasspathDirectory(context, entry)),
+                                 sourceReader))) {
                 List<JavaFileObject> compilationUnits = new ArrayList<>(contextFiles.size());
                 for (Path file : contextFiles) {
                     Path real = normalizeReal(file);
@@ -310,10 +329,11 @@ final class JavacSourceIndexer {
             List<Path> relocatedSourceRoots,
             List<Path> contextFiles,
             List<Path> projectOutputs,
-            Predicate<String> dependencyClassFiles) {
+            Predicate<String> dependencyClassFiles,
+            SourceReader sourceReader) {
         try {
             return RelocatedTypes.find(compiler, parseOptions, sourcePathEntries, relocatedSourceRoots,
-                    contextFiles, projectOutputs, dependencyClassFiles);
+                    contextFiles, projectOutputs, dependencyClassFiles, sourceReader);
         } catch (IOException | RuntimeException e) {
             // constraint: 型を調べる処理の失敗で、context の javac の索引を使えなくしない。
             rethrowIfOutOfMemory(e);
@@ -799,6 +819,8 @@ final class JavacSourceIndexer {
         private final GeneratedMemberStubber stubber;
         private final Map<Path, GeneratedMemberStubber.StubbedSource> stubbedByPath;
         private final Map<URI, JavaFileObject> delegateByUri = new HashMap<>();
+        /** スタブを差し込まず、読んだ文字列をそのまま javac に渡す依存のファイル。key は実体の path。 */
+        private final Map<Path, String> unstubbed = new HashMap<>();
         private final List<RelocatedTypes.RelocatedType> relocatedTypes;
 
         StubbingFileManager(
@@ -871,14 +893,16 @@ final class JavacSourceIndexer {
             List<Path> pending = new ArrayList<>();
             for (JavaFileObject item : listed) {
                 if (item.getKind() == JavaFileObject.Kind.SOURCE && "file".equals(item.toUri().getScheme())) {
-                    Path real = normalizeReal(Path.of(item.toUri()));
-                    if (!stubbedByPath.containsKey(real)) {
-                        pending.add(real);
+                    // constraint: 置き換えて読んだファイルを workspace の中の path で示すため、実体の path に直さずに渡す。
+                    Path listedPath = Path.of(item.toUri());
+                    Path real = normalizeReal(listedPath);
+                    if (!stubbedByPath.containsKey(real) && !unstubbed.containsKey(real)) {
+                        pending.add(listedPath);
                     }
                 }
             }
             try {
-                stubbedByPath.putAll(stubber.stubFiles(pending));
+                stubbedByPath.putAll(stubber.stubDependencyFiles(pending, unstubbed));
             } catch (IOException | RuntimeException e) {
                 // 読めないファイルが 1 つあるとまとめての処理が失敗するので、残りは wrapSource で 1 つずつ作る。
                 rethrowIfOutOfMemory(e);
@@ -892,14 +916,18 @@ final class JavacSourceIndexer {
             }
             Path real = normalizeReal(Path.of(uri));
             GeneratedMemberStubber.StubbedSource stubbed = stubbedByPath.get(real);
-            if (stubbed == null) {
+            if (stubbed == null && !unstubbed.containsKey(real)) {
                 try {
-                    stubbed = stubber.stubSingleFile(real);
-                    stubbedByPath.put(real, stubbed);
+                    stubbedByPath.putAll(stubber.stubDependencyFiles(List.of(Path.of(uri)), unstubbed));
+                    stubbed = stubbedByPath.get(real);
                 } catch (IOException | RuntimeException e) {
                     rethrowIfOutOfMemory(e);
                     return original;
                 }
+            }
+            if (stubbed == null) {
+                delegateByUri.putIfAbsent(real.toUri(), original);
+                return new GeneratedMemberStubber.InMemoryJavaFileObject(real.toUri(), unstubbed.get(real));
             }
             delegateByUri.putIfAbsent(stubbed.realPath().toUri(), original);
             return stubbed.toJavaFileObject();

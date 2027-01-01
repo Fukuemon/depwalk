@@ -43,6 +43,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.IntStream;
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticListener;
 import javax.tools.ForwardingJavaFileManager;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -262,8 +264,11 @@ final class GeneratedMemberStubber {
     private final JavaCompiler compiler;
     private final List<String> parseOptions;
     private final List<Path> projectOutputs;
+    private final SourceReader sourceReader;
 
-    GeneratedMemberStubber(JavaCompiler compiler, List<String> parseOptions, List<Path> projectOutputs) {
+    GeneratedMemberStubber(
+            JavaCompiler compiler, List<String> parseOptions, List<Path> projectOutputs, SourceReader sourceReader) {
+        this.sourceReader = sourceReader;
         this.compiler = compiler;
         this.parseOptions = List.copyOf(parseOptions);
         this.projectOutputs = List.copyOf(projectOutputs);
@@ -274,6 +279,18 @@ final class GeneratedMemberStubber {
      * {@code projectOutputs} が空のときは parse を行わず元テキストをそのまま返す。
      */
     Map<Path, StubbedSource> stubFiles(List<Path> files) throws IOException {
+        return stubFiles(files, null);
+    }
+
+    /**
+     * 依存のソースに {@link #stubFiles} と同じ処理をする。置き換えて読んで構文の誤りがあるファイルは、結果に含めず、
+     * 置き換えた文字列を {@code unstubbed} に実体の path で入れる。
+     */
+    Map<Path, StubbedSource> stubDependencyFiles(List<Path> files, Map<Path, String> unstubbed) throws IOException {
+        return stubFiles(files, unstubbed);
+    }
+
+    private Map<Path, StubbedSource> stubFiles(List<Path> files, Map<Path, String> unstubbed) throws IOException {
         Map<Path, StubbedSource> result = new HashMap<>();
         if (files.isEmpty()) {
             return result;
@@ -281,7 +298,7 @@ final class GeneratedMemberStubber {
         if (projectOutputs.isEmpty()) {
             for (Path file : files) {
                 Path real = normalizeReal(file);
-                result.put(real, StubbedSource.unmodified(real, Files.readString(real, StandardCharsets.UTF_8)));
+                result.put(real, StubbedSource.unmodified(real, sourceReader.read(real, file)));
             }
             return result;
         }
@@ -291,7 +308,7 @@ final class GeneratedMemberStubber {
             Path real = normalizeReal(file);
             if (!originalTexts.containsKey(real)) {
                 realFiles.add(real);
-                originalTexts.put(real, Files.readString(real, StandardCharsets.UTF_8));
+                originalTexts.put(real, sourceReader.read(real, file));
             }
         }
         try (StandardJavaFileManager standardFm =
@@ -301,30 +318,39 @@ final class GeneratedMemberStubber {
             for (Path real : realFiles) {
                 fileObjects.add(new InMemoryJavaFileObject(real.toUri(), originalTexts.get(real)));
             }
+            Set<Path> erroneous = new HashSet<>();
+            DiagnosticListener<JavaFileObject> errors = diagnostic -> {
+                if (diagnostic.getKind() == Diagnostic.Kind.ERROR && diagnostic.getSource() != null) {
+                    erroneous.add(normalizeReal(Path.of(diagnostic.getSource().toUri())));
+                }
+            };
             JavacTask parseTask = (JavacTask) compiler.getTask(
-                    Writer.nullWriter(), fm, diagnostic -> { }, parseOptions, null, fileObjects);
+                    Writer.nullWriter(), fm, errors, parseOptions, null, fileObjects);
             SourcePositions positions = Trees.instance(parseTask).getSourcePositions();
-            for (CompilationUnitTree cu : parseTask.parse()) {
+            Iterable<? extends CompilationUnitTree> units = parseTask.parse();
+            if (unstubbed != null) {
+                // constraint: 置き換えで構文が壊れると、parser の回復で消えた宣言が .class にだけある宣言に見えて、
+                // 呼び出しの線が消える。
+                erroneous.stream()
+                        .filter(sourceReader.replaced()::containsKey)
+                        .forEach(real -> unstubbed.put(real, originalTexts.get(real)));
+            }
+            for (CompilationUnitTree cu : units) {
                 Path real = normalizeReal(Path.of(cu.getSourceFile().toUri()));
                 String originalText = originalTexts.get(real);
-                if (originalText == null) {
+                if (originalText == null || (unstubbed != null && unstubbed.containsKey(real))) {
                     continue;
                 }
                 result.put(real, stubCompilationUnit(cu, real, originalText, positions));
             }
         }
+        if (unstubbed != null) {
+            realFiles.removeIf(unstubbed::containsKey);
+        }
         for (Path real : realFiles) {
             result.putIfAbsent(real, StubbedSource.unmodified(real, originalTexts.get(real)));
         }
         return result;
-    }
-
-    /** 単一ソースファイル (sourcepath から遅延要求された依存ファイルなど) をスタブ化する。 */
-    StubbedSource stubSingleFile(Path file) throws IOException {
-        Path real = normalizeReal(file);
-        Map<Path, StubbedSource> stubbed = stubFiles(List.of(real));
-        return stubbed.getOrDefault(real,
-                StubbedSource.unmodified(real, Files.readString(real, StandardCharsets.UTF_8)));
     }
 
     private StubbedSource stubCompilationUnit(
