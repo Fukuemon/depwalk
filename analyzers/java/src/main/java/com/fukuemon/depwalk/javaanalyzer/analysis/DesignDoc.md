@@ -106,6 +106,38 @@ SootUp の依存は、`sootup.core`、`sootup.java.core`、`sootup.java.bytecode
 SootUp に任せる範囲は [Java Analyzer の Design Doc の「解析の 3 段」](../../../../../../../../DesignDoc.md#解析の-3-段) にある。  
 ADR: [SootUp と Spring DI の解決を導入する](../../../../../../../../../../adr/adopt-sootup-and-spring-di-resolution.md)
 
+### 見える範囲と依存をたどった範囲
+
+見える範囲は、Gradle の build model が返す compile classpath の project の依存の一覧である。  
+見える範囲は推移的な `api` の依存を含み、依存先の `implementation` と `compileOnly` の依存は含まない。  
+依存をたどった範囲は、見える範囲の一覧を context ごとに推移的にたどった範囲を指す。  
+依存をたどった範囲にあって見える範囲に無い project を、見えない project と呼ぶ。  
+依存の無い 1 つの project と、`sourceRoots` を指定する request には、見えない project が無い。
+
+型の解決と呼び出し先には、見える範囲を使う。  
+見えない project の型が見える型より優先されると、診断なしで誤った線が出るため。  
+例は、`import *` で読む型と同じ単純名の型が、同じ package の名前で見えない project にある形。  
+JavaParser の型の解決につなぐ依存の source root も、見える範囲にする。
+
+javac の呼び出し先索引の扱いは次のとおり。
+
+- 見えない project がある context では、javac の呼び出し先索引を見える範囲と依存をたどった範囲の 2 つ作る。
+  - 依存の signature（戻り値や引数の型）に見えない型があると、見える範囲の索引だけでは呼び出しを解決できず、線が欠けるため。
+- 見えない project が無い context では、javac の呼び出し先索引を 1 つだけ作る。
+- どちらの context でも、型階層の索引は作り直さない。
+- 呼び出し先は見える範囲の結果を優先し、見える範囲で解決できない呼び出しにだけ、依存をたどった範囲の結果を使う。
+  - 依存をたどった範囲の結果が、見えない project のソースで宣言された型を指すときは捨てる。
+- 見えない project の型かどうかは、宣言のファイルがどの source root にあるかで判定する。
+  - source root が入れ子のときは深い側で決める。
+  - 同じ directory を両方の project が指すときは見えると判定する。
+- 依存をたどった範囲の索引を使えない context は、javac の索引を使えない扱いにし、JavaParser の型の解決も依存をたどった範囲のままにする。
+  - 結果は範囲を狭めないときと同じになる。
+- 見える範囲の索引だけが使えない context は、依存をたどった範囲の結果から、見えない project の型を指すものを捨てて使う。
+
+実行時の候補と、bytecode の member の索引は、依存をたどった範囲を使う。  
+実行時の候補は、interface の実装、Spring の event listener、型の階層を指す。  
+実行時には、compile classpath に無い project の実装も呼ばれ得るため。
+
 ### javac 呼び出し先索引による解決
 
 呼び出し先は、`analysis/javac` の呼び出し先索引を先に引く。  
@@ -172,7 +204,7 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - `module-info.java` と `package-info.java` は 1 段目から除く。path が型の名前を表さず、同じ path が複数の context にあってよいため。
     - `module-info.java` は型を宣言しない。
     - `package-info.java` は公開しない型を書けるため、その型の名前の重複は 2 段目で失敗する。
-- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` の `.class` から読む。
+- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context とその索引が使う範囲（見える範囲か依存をたどった範囲）の依存 context の `classesOutputs` の `.class` から読む。
   - 宣言スタブをメモリ上の `JavaFileObject` に差し込んで javac に渡す。依存のソースは、javac がパッケージを一覧したときに、そのファイルをまとめてスタブ化する。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
   - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ローカルの型（ローカルクラス、ローカルの record と enum、それらの member の型）のうち明示の constructor を持つ型を記録の対象にする。
@@ -631,7 +663,7 @@ call site が駆動する救済（生成 member の索引）だけでは、式�
 - 型名を scope にする static call は、instance member を合成も救済もせず、未解決として完全性の gate に残す。
   - 偽の edge を防ぐためである。
 - member の候補は、owner の class の classfile が project の所有する classes output にある場合だけ採る。
-  - 対象は自分の context と、**model の project の依存の関係で到達できる依存の project の output** である。
+  - 対象は自分の context と、**依存をたどった範囲の project の output** である。
 
 ### AST への member の注入
 
@@ -966,7 +998,7 @@ caller は call site を囲むメソッドにし、`provenance` には `spring-e
 - listener の annotation の `condition`（SpEL）属性を持つ listener と、`@TransactionalEventListener` の transaction phase への依存。
   - broadcast の確定性が成り立たないため実行時の条件として扱い、`conditional: true` と `conditionTypes` を付ける。
 
-突合の対象の listener は、candidate の再対応付けと同じく、publisher の context から Gradle の依存で到達できる context に限る。  
+突合の対象の listener は、candidate の再対応付けと同じく、publisher の context から依存をたどった範囲の context に限る。  
 対象は単一の引数のメソッドの形だけにし、`classes` 属性と引数 0 の形は対象の外にする。  
 この対象の外には診断を出さない。  
 イベントの edge は javac の呼び出し先索引より先に JavaParser の静的な型で出すため、後段を止めた `publishEvent` の呼び出しでも、イベントを受け取るメソッドへの線は出る。
@@ -988,7 +1020,7 @@ lambda の本体は独立した node にしない。
 
 invocation の対象は、receiver が単純名（parameter か local）の SAM の呼び出しに限る。  
 functional interface は、抽象メソッドがちょうど 1 個の interface にし、chain の途中の receiver は対象の外にする。  
-callee は、到達できる context の workspace のメソッドに限る。external への method reference は張らない。
+callee は、依存をたどった範囲の context にある workspace のメソッドに限る。external への method reference は張らない。
 
 次はどれも対象の外にする。
 

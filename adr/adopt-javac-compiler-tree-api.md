@@ -27,12 +27,15 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
       - ローカルクラスとその member の型の `.class` にだけある生成 field に隠される field を使う呼び出しと method reference
       - 宣言元より上の superclass と interface のどれかに `.class` が無いために、選んだメソッドより適した overload が生成され得るメソッドの呼び出しと method reference。および、その呼び出しの戻り値を受け手にする呼び出しと method reference
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
+- **見える範囲と依存をたどった範囲**: 見えない project がある context では、javac の呼び出し先索引を見える範囲と依存をたどった範囲の 2 つ作り、見える範囲の結果を優先する。
+  - 依存をたどった範囲の結果が見えない project の型を指すときは捨てる。
+  - 理由と詳しい扱いは、[解析エンジンの Design Doc の「見える範囲と依存をたどった範囲」](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#見える範囲と依存をたどった範囲) にある。
 - **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
   - `ArchitectureTest`（ArchUnit）で隔離を機械的にチェックする。
 - **対象コード非実行の境界**: javac は常に `-proc:none` と空ディレクトリの `-processorpath` で起動し、annotation processor と javac plugin を実行しない。
   - `ForwardingJavaFileManager` の `getClassLoader` でも対象 classpath のクラスローダーを返さず、生成 member スタブ化時の parse でも同じ制約を適用する。
   - 言語レベルは解析 context の設定から `--release` 相当へ写像する。
-- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` から読む。
+- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context とその索引が使う範囲（見える範囲か依存をたどった範囲）の依存 context の `classesOutputs` から読む。
   - `.class` から宣言を組み立て、メモリ上の `JavaFileObject` に差し込んで javac に渡す。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
   - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ローカルの型（ローカルクラス、ローカルの record と enum、それらの member の型）のうち明示の constructor を持つ型を記録の対象にする。
@@ -173,6 +176,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 | Eclipse JDT Core を追加する                                        | 解決精度は javac と同等                                                                        | 同梱する jar が大幅に増え、実行中 JDK とは別の release 向け API 切り替えに手間がかかる                                         |
 | 解析全体を javac へ全面的に置き換える                              | ソースの読み取りが 1 回で済む                                                                  | Spring 解析・呼び出し台帳・帰属規則の大規模な書き直しになり、後退リスクが大きい                                                |
 | バイトコード解析を主にする                                         | コンパイル済みの呼び出し先が正確                                                               | コンパイル済みの `.class` が必須になり、同一行の複数呼び出しを列まで区別できない                                               |
+| 依存をたどった範囲の索引 1 つのままにする                          | javac の実行が context あたり 1 回で済む                                                       | 見えない型への誤った線が診断なしで出る                                                                                         |
+| 見える範囲の索引 1 つだけにする                                    | javac の実行が context あたり 1 回で済む                                                       | 依存の signature（戻り値や引数の型）に見えない型がある呼び出しの線が欠ける                                                     |
 
 ## Consequences
 
@@ -187,6 +192,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - javac が誤って採用した呼び出しは、JavaParser の結果より優先される。
 - 解析 context ごとに javac を実行するため、解析時間と一時的なメモリ使用量が増える。
   - 索引の構築直後に `JavacTask` と構文木を解放してピークメモリを抑える。
+- 見えない project がある context では javac を 2 回実行するため、解析の時間が増える。
 - JavaParser と javac の 2 つの構文木の間で呼び出し位置の正規化を揃え続ける必要がある。
   - 位置の不一致件数を `callSites=` 行に記録して回帰を検知する。
 - 欠落か ERROR がある文では、javac が正しく解決できた呼び出しも JavaParser の解決と救済へ進み、解決できなければ診断が増える。
