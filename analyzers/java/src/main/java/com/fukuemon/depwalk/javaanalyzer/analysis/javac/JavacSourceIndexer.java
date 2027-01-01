@@ -304,7 +304,9 @@ final class JavacSourceIndexer {
             }
             return new JavacCallIndex(true, null, Set.copyOf(indexedSites), Map.copyOf(resolvedCalls),
                     Set.copyOf(unknownTargetSites));
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | StackOverflowError e) {
+            // constraint: javac の中の StackOverflowError は IllegalStateException に包まれて届くが、
+            // 索引の側の走査で起きたものは包まれずに届く。
             rethrowIfOutOfMemory(e);
             return unavailable("javac analysis failed (" + formatFailureClass(e) + ")");
         } finally {

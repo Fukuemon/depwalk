@@ -63,6 +63,24 @@ class QualifiedAnonymousCreationTest {
     }
 
     @Test
+    @DisplayName("解析の thread の中でも、javac を使えない修飾付き new の匿名クラス生成の StackOverflowError は呼び出しごとに隔離する")
+    void qualifiedAnonymousCreationIsIsolatedOnAnalysisThread(@TempDir Path workspace) throws Exception {
+        AnalysisTestSupport.writeSource(workspace, "example/Outer.java", QUALIFIED_ANONYMOUS);
+        Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classpathMetadata());
+        // javac の --release が対応しない level にして、javac の索引を使えなくする。
+        metadata.put("javaLanguageLevel", List.of("7"));
+        metadata.put("allowIncompleteAnalysis", List.of("true"));
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.run(workspace, metadata);
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_UNRESOLVED_SYMBOL".equals(d.get("code"))
+                                && StackOverflowError.class.getName().equals(metadataOf(d).get("exceptionClass"))),
+                () -> "expected isolated StackOverflowError: " + ran.records());
+    }
+
+    @Test
     @DisplayName("javac 不可で修飾付き new の匿名クラス生成を allowIncompleteAnalysis=true で解析するとき、異常終了せず make への edge と抜けの診断が出る")
     void qualifiedAnonymousCreationReportsGapWhenAllowingIncompleteWithoutJavac(
             @TempDir Path workspace, @TempDir Path build, @TempDir Path classes) throws Exception {

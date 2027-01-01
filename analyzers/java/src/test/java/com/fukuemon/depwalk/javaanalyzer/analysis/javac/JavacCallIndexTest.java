@@ -13,6 +13,8 @@ import com.github.javaparser.ast.CompilationUnit;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -307,6 +309,41 @@ class JavacCallIndexTest {
         assertTrue(resolved.constructor());
         assertEquals("java.util.HashMap", resolved.declaringTypeBinaryName());
         assertNull(resolved.declaringSourceFile());
+    }
+
+    @ParameterizedTest(name = "wrapped={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("索引の構築中の StackOverflowError は、包まれていてもいなくても JAVA_JAVAC_UNAVAILABLE の warning で解析を続ける")
+    void stackOverflowWhileIndexingContinuesWithWarning(boolean wrapped) throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("overflow-ws")).toRealPath();
+        write(workspace, "example/A.java", "package example; class A { void run() { target(); } void target() {} }");
+        JavaCompiler real = ToolProvider.getSystemJavaCompiler();
+        JavaCompiler overflowing = (JavaCompiler) Proxy.newProxyInstance(
+                JavaCompiler.class.getClassLoader(), new Class<?>[] {JavaCompiler.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getTask")) {
+                        // 包んだ形は、javac の API が自分の中の StackOverflowError を返す形と同じである。
+                        if (wrapped) {
+                            throw new IllegalStateException(new StackOverflowError());
+                        }
+                        throw new StackOverflowError();
+                    }
+                    return method.invoke(real, args);
+                });
+        Map<String, Object> metadata = new LinkedHashMap<>(AnalysisTestSupport.classpathMetadata());
+
+        AnalysisTestSupport.Ran ran = AnalysisTestSupport.runWithJavacIndexBuilder(
+                workspace, metadata,
+                (root, context, files, pathsByReal, dependencyRoots, relocatedRoots, outputs) ->
+                        JavacCallIndex.buildWithCompiler(root, context, files, pathsByReal, dependencyRoots,
+                                relocatedRoots, outputs, () -> overflowing));
+
+        assertEquals(0, ran.exitCode(), () -> ran.stderr() + ran.records());
+        assertTrue(ran.byType("diagnostic").stream().anyMatch(d ->
+                        "JAVA_JAVAC_UNAVAILABLE".equals(d.get("code")) && "warning".equals(d.get("severity"))),
+                () -> "expected JAVA_JAVAC_UNAVAILABLE: " + ran.byType("diagnostic"));
+        assertTrue(ran.byType("callEdge").stream().anyMatch(e ->
+                        "java:example.A#target()".equals(e.get("calleeMethodId"))),
+                () -> "expected run() -> target(): " + ran.byType("callEdge"));
     }
 
     @Test

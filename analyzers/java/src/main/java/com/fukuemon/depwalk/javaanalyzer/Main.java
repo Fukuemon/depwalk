@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fukuemon.depwalk.javaanalyzer.analysis.pipeline.AnalysisRunner;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.IncompleteAnalysisException;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory;
+import com.fukuemon.depwalk.javaanalyzer.analysis.context.SourceStackOverflowError;
 import com.fukuemon.depwalk.javaanalyzer.discovery.DiscoveryFailure;
 import com.fukuemon.depwalk.javaanalyzer.discovery.GradleModelDiscovery;
 import com.fukuemon.depwalk.javaanalyzer.discovery.GradleToolingClient;
@@ -39,6 +40,9 @@ import java.util.Map;
  */
 public final class Main {
 
+    /** 解析の thread の stack の大きさ。構文木を再帰でたどる処理が、JVM の既定の大きさでは足りないことがある。 */
+    private static final long ANALYSIS_STACK_BYTES = 64L * 1024 * 1024;
+
     private Main() {
     }
 
@@ -59,6 +63,7 @@ public final class Main {
 
     /**
      * テスト容易性のため exit code を返す形にし、{@link System#exit(int)} を呼ばない実行本体。
+     * 解析は専用の thread で実行し、その thread で捕まえなかった例外と error は、そのまま呼び出し元へ送出する。
      *
      * @param in analysis request JSON を1件受け取る入力
      * @param out protocol JSONL record の出力先
@@ -66,6 +71,55 @@ public final class Main {
      * @return 成功なら {@code 0}、fatal error なら非ゼロ
      */
     public static int run(InputStream in, OutputStream out, OutputStream err) {
+        return run(in, out, err, ANALYSIS_STACK_BYTES);
+    }
+
+    /** test が上限を超える動きを確認するため、解析の thread の stack の大きさを指定して実行する。 */
+    static int run(InputStream in, OutputStream out, OutputStream err, long stackBytes) {
+        int[] exitCode = new int[1];
+        Throwable[] failure = new Throwable[1];
+        Thread analysis = new Thread(
+                null,
+                () -> {
+                    try {
+                        exitCode[0] = analyze(in, out, err, stackBytes);
+                    } catch (Throwable e) {
+                        failure[0] = e;
+                    }
+                },
+                "depwalk-analysis",
+                stackBytes);
+        analysis.start();
+        joinUninterruptibly(analysis);
+        if (failure[0] != null) {
+            // constraint: 呼び出し元の thread で送出し直し、stderr の表示と終了コードを main thread で
+            // 起きた場合と同じにする。Core は stderr の OutOfMemoryError を読む。
+            Main.<RuntimeException>rethrow(failure[0]);
+        }
+        return exitCode[0];
+    }
+
+    private static void joinUninterruptibly(Thread thread) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                thread.join();
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void rethrow(Throwable e) throws T {
+        throw (T) e;
+    }
+
+    private static int analyze(InputStream in, OutputStream out, OutputStream err, long stackBytes) {
         Instant start = Instant.now();
         ObjectMapper mapper = ProtocolObjectMapper.create();
         PrintStream errStream = new PrintStream(err, true, StandardCharsets.UTF_8);
@@ -134,7 +188,14 @@ public final class Main {
         } catch (IOException e) {
             // record の書き出し自体が失敗した場合 (stdout が壊れている等)。無言で 1 を返さず、
             // stderr へ理由を残す。
-            errStream.println("failed to write analyzer output: " + e.getClass().getName() + ": " + e.getMessage());
+            return reportOutputFailure(errStream, e);
+        } catch (StackOverflowError e) {
+            // stack trace は stderr に出さない。原因の分かる失敗は record だけで伝える。
+            try {
+                writer.write(stackOverflowRecord(e, stackBytes));
+            } catch (IOException writeFailure) {
+                return reportOutputFailure(errStream, writeFailure);
+            }
             return 1;
         } finally {
             try {
@@ -185,6 +246,20 @@ public final class Main {
                 null,
                 e.metadata(),
                 e.details());
+    }
+
+    private static int reportOutputFailure(PrintStream errStream, IOException e) {
+        errStream.println("failed to write analyzer output: " + e.getClass().getName() + ": " + e.getMessage());
+        return 1;
+    }
+
+    private static ErrorRecord stackOverflowRecord(StackOverflowError e, long stackBytes) {
+        String message = "the analyzer ran out of stack: an expression or syntax structure is nested too deeply "
+                + "for the " + stackBytes / (1024 * 1024) + " MB analysis stack";
+        if (e instanceof SourceStackOverflowError source) {
+            message += " (" + source.sourcePath() + ")";
+        }
+        return ErrorRecord.of(JavaErrorCode.JAVA_STACK_OVERFLOW.code(), message);
     }
 
     private static int reportInternalError(RecordWriter writer, PrintStream errStream, Throwable e) {

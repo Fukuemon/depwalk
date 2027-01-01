@@ -35,6 +35,7 @@ public final class ParsePreflight {
      * @param parserByContext context id → 設定済み parser
      * @return pre-flight の所要時間 (millis)
      * @throws AnalyzerFatalException 最初の parse 失敗 (決定的順序)
+     * @throws SourceStackOverflowError file の parse で stack が足りない場合
      */
     public static long verify(
             Path workspaceRoot,
@@ -54,6 +55,8 @@ public final class ParsePreflight {
                 // AST はここでスコープを抜けて破棄される。全成功後の通常解析で再 parse する。
             } catch (IOException | ParseProblemException e) {
                 throw parseFailure(relative, context, e.getMessage());
+            } catch (StackOverflowError e) {
+                throw new SourceStackOverflowError(relative, e);
             }
         }
         return (System.nanoTime() - start) / 1_000_000;

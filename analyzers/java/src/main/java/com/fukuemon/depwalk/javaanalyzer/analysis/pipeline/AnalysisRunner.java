@@ -22,6 +22,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.context.AnalysisContextFactory
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.ContextScope;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.ParsePreflight;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.SourceSetAnalysisContext;
+import com.fukuemon.depwalk.javaanalyzer.analysis.context.SourceStackOverflowError;
 import com.fukuemon.depwalk.javaanalyzer.analysis.context.TypeSolverFactory;
 import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.RelativePaths;
@@ -273,9 +274,14 @@ public final class AnalysisRunner {
         // Spring Bean/注入点と候補 method の source location は compact な first-pass index に落とす。
         // CompilationUnit は各 iteration で破棄し、fullGraph の AST 逐次破棄契約を維持する。
         for (Path file : scope.allFiles()) {
-            CompilationUnit unit = parseOrFail(parserByContext.get(contextByFile.get(file).id()), file);
+            CompilationUnit unit =
+                    parseOrFail(parserByContext.get(contextByFile.get(file).id()), workspaceRoot, file);
             // inventory / 宣言索引の不変条件違反は diagnostic へ降格せず internal fatal のまま伝播させる。
-            inventory.accept(unit);
+            try {
+                inventory.accept(unit);
+            } catch (StackOverflowError e) {
+                throw new SourceStackOverflowError(ContextScope.workspaceRelative(workspaceRoot, file), e);
+            }
             declIndex.accept(unit, contextByFile.get(file).id());
             // アノテーション解決の失敗 (JavaParser 内部の StackOverflowError を含む) は
             // SpringAnnotations.fqn の内部で隔離されるため、この accept は新しい fatal 経路を作らない (try/catch 不要)。
@@ -355,7 +361,7 @@ public final class AnalysisRunner {
         long analyzedFileCount = 0;
         for (Path file : scope.allFiles()) {
             SourceSetAnalysisContext context = contextByFile.get(file);
-            CompilationUnit cu = parseOrFail(parserByContext.get(context.id()), file);
+            CompilationUnit cu = parseOrFail(parserByContext.get(context.id()), workspaceRoot, file);
             // 同一 unit 内参照は TypeSolver を経由しないため、walk する AST へ
             // bytecode-only member をここで注入する。first pass (上のループ) は
             // 注入前の AST を parse し直して索引化しており、source 宣言の意味論を
@@ -661,12 +667,14 @@ public final class AnalysisRunner {
      * pre-flight 済み source file を parse する。
      * 失敗はここへ到達しない前提のため internal error として送出する。
      */
-    private static CompilationUnit parseOrFail(JavaParser parser, Path file) {
+    private static CompilationUnit parseOrFail(JavaParser parser, Path workspaceRoot, Path file) {
         ParseResult<CompilationUnit> result;
         try {
             result = parser.parse(file);
         } catch (IOException | ParseProblemException e) {
             throw new IllegalStateException("file failed to parse after a successful pre-flight: " + file, e);
+        } catch (StackOverflowError e) {
+            throw new SourceStackOverflowError(ContextScope.workspaceRelative(workspaceRoot, file), e);
         }
         if (!result.isSuccessful() || result.getResult().isEmpty()) {
             throw new IllegalStateException("file failed to parse after a successful pre-flight: " + file);
