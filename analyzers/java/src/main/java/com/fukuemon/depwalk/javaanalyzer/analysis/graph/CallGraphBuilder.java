@@ -412,6 +412,7 @@ public final class CallGraphBuilder {
             recurseChildren(node, ctx);
             return;
         }
+        addBuildMethods(BinaryNames.forTypeLikeNode(type));
         for (VariableDeclarator variable : declaration.getVariables()) {
             if (!builderDefaults.isDefault(type, declaration, variable)) {
                 walk(variable, ctx);
@@ -427,6 +428,23 @@ public final class CallGraphBuilder {
                 accumulator.endDefaultInitializer(previous);
             }
         }
+    }
+
+    /** {@code @Builder.Default} の初期化子を実行する builder の method を、呼び出しの有無によらず登録する。 */
+    private void addBuildMethods(String ownerBinaryName) {
+        WorkspaceSourceDeclarationIndex.TypeLocation owner = reachableOwners.find(ownerBinaryName).orElse(null);
+        if (owner == null) {
+            return;
+        }
+        for (BuilderDefaults.BuildMethod build : builderDefaults.buildMethodsOf(ownerBinaryName)) {
+            accumulator.addBuildMethod(buildMethodSymbol(owner, build), ownerBinaryName, build.fields());
+        }
+    }
+
+    private MethodSymbol buildMethodSymbol(
+            WorkspaceSourceDeclarationIndex.TypeLocation owner, BuilderDefaults.BuildMethod build) {
+        return bytecodeOnlySymbol(new BytecodeRescue.Rescue(
+                owner, build.builderBinaryName(), build.name(), build.parameterTypes(), "method"));
     }
 
     private void recurseChildren(Node node, WalkContext ctx) {
@@ -965,8 +983,7 @@ public final class CallGraphBuilder {
         if (owner == null) {
             return;
         }
-        MethodSymbol callee = bytecodeOnlySymbol(new BytecodeRescue.Rescue(
-                owner, builder, resolved.methodName(), resolved.erasedParameterTypes(), "method"));
+        MethodSymbol callee = buildMethodSymbol(owner, build);
         // constraint: builder をソースに書いた形は、生成 member の経路が呼び出し元からの線を出す。
         boolean addsCallerEdge = reachableOwners.find(builder).isEmpty();
         SourceLocation callSite = sourceLocations.sourceLocationOf(callNode);

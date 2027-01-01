@@ -204,7 +204,7 @@ Protocol の `symbolKind` の enum は変えない。
 この `callEdge` を出す条件と制約は、[解析エンジンの文書の「`.class` にだけある constructor から初期化子の呼び出し先への線」](../analysis/DesignDoc.md#class-にだけある-constructor-から初期化子の呼び出し先への線) にある。
 
 Lombok の `@Builder.Default` を付けたフィールドでは、初期化子の呼び出し先への `callEdge` を、その初期化子を実行する constructor と builder の `build()` から出す。  
-builder の `build()` は `project-bytecode` の `methodSymbol` として出力し、呼び出し元から `build()` への `callEdge` を持つ。  
+builder の `build()` は `project-bytecode` の `methodSymbol` として出力し、呼び出しが見つかったときは、呼び出し元から `build()` への `callEdge` を持つ。  
 この `callEdge` を出す条件と制約は、[解析エンジンの文書の「Lombok の `@Builder.Default` の初期化子の線」](../analysis/DesignDoc.md#lombok-の-builderdefault-の初期化子の線) にある。
 
 lambda の本体の中の呼び出しは、囲むメソッドを caller とする `callEdge` として出力する。  

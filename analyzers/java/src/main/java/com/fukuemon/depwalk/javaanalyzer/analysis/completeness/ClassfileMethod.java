@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.TreeSet;
 
 /**
  * classfile が宣言する 1 つの method と、その本体が行う static の呼び出し。
@@ -25,6 +26,25 @@ public record ClassfileMethod(
 
     /** {@code invokestatic} の呼び出し先。 */
     public record StaticCall(String ownerBinaryName, String methodName) {
+    }
+
+    /** @return classfile が member として持つ class の binary name。名前順。classfile を読めないときは空 */
+    static List<String> memberClasses(Path classFile) {
+        TreeSet<String> names = new TreeSet<>();
+        try {
+            ClassReader reader = new ClassReader(Files.readAllBytes(classFile));
+            reader.accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visitInnerClass(String name, String outerName, String innerName, int access) {
+                    if (reader.getClassName().equals(outerName)) {
+                        names.add(name.replace('/', '.'));
+                    }
+                }
+            }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (IOException | RuntimeException e) {
+            return List.of();
+        }
+        return List.copyOf(names);
     }
 
     /** @return classfile を読めないときは empty */

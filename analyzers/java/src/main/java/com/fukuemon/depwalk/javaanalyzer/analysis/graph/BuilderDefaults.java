@@ -14,6 +14,7 @@ import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -30,6 +31,8 @@ final class BuilderDefaults {
     private static final String BUILDER = "lombok.Builder";
     private static final String BUILDER_DEFAULT = "lombok.Builder.Default";
     private static final String NO_ARGS_CONSTRUCTOR = "lombok.NoArgsConstructor";
+    private static final String REQUIRED_ARGS_CONSTRUCTOR = "lombok.RequiredArgsConstructor";
+    private static final String NON_NULL = "lombok.NonNull";
 
     private final ProjectBytecodeMemberIndex bytecodeIndex;
 
@@ -37,8 +40,9 @@ final class BuilderDefaults {
         this.bytecodeIndex = bytecodeIndex;
     }
 
-    /** builder の method が実行する初期化子。 */
-    record BuildMethod(String ownerBinaryName, List<String> fields) {
+    /** 初期化子を実行する builder の method と、その初期化子を持つ class の field。 */
+    record BuildMethod(String builderBinaryName, String name, List<String> parameterTypes,
+            String ownerBinaryName, List<String> fields) {
     }
 
     /** {@code type} の field {@code declaration} の初期化子を、Lombok が {@code $default$} に移すか。 */
@@ -56,14 +60,15 @@ final class BuilderDefaults {
 
     /**
      * {@code field} の初期化子を実行する constructor の methodId。classfile が無いときは、
-     * {@code @NoArgsConstructor} が生成する constructor だけを返す。
+     * {@code @NoArgsConstructor} か、必須の field が無い {@code @RequiredArgsConstructor} が生成する
+     * 引数なしの constructor だけを返す。
      */
     Set<String> runnerConstructorIds(Node type, String field) {
         String owner = BinaryNames.forTypeLikeNode(type);
         Set<String> result = new LinkedHashSet<>();
         Optional<List<ClassfileMethod>> methods = bytecodeIndex.classfileMethods(owner);
         if (methods.isEmpty()) {
-            if (type instanceof NodeWithAnnotations<?> annotatedType && annotated(annotatedType, NO_ARGS_CONSTRUCTOR)) {
+            if (generatesDefaultConstructor(type)) {
                 result.add(constructorId(owner, List.of()));
             }
             return result;
@@ -75,6 +80,38 @@ final class BuilderDefaults {
             }
         }
         return result;
+    }
+
+    private boolean generatesDefaultConstructor(Node type) {
+        if (!(type instanceof NodeWithAnnotations<?> annotatedType)) {
+            return false;
+        }
+        return annotated(annotatedType, NO_ARGS_CONSTRUCTOR)
+                || annotatedType.getAnnotations().stream()
+                        .filter(annotation -> names(annotation, REQUIRED_ARGS_CONSTRUCTOR))
+                        .anyMatch(annotation -> !deniesAccess(annotation))
+                && BinaryNames.membersOf(type).stream().noneMatch(BuilderDefaults::isRequiredField);
+    }
+
+    /** {@code access = AccessLevel.NONE} は constructor を生成しない。 */
+    private static boolean deniesAccess(AnnotationExpr annotation) {
+        return annotation.isNormalAnnotationExpr() && annotation.asNormalAnnotationExpr().getPairs().stream()
+                .anyMatch(pair -> pair.getNameAsString().equals("access")
+                        && (pair.getValue().toString().equals("NONE")
+                        || pair.getValue().toString().endsWith(".NONE")));
+    }
+
+    /**
+     * {@code @RequiredArgsConstructor} が引数にする field か。Lombok は {@code @Builder.Default} の初期化子を
+     * 移すので、この annotation がある field は初期化子が無いものとして扱う。
+     */
+    private static boolean isRequiredField(BodyDeclaration<?> member) {
+        if (!(member instanceof FieldDeclaration field) || field.isStatic()
+                || !(field.isFinal() || annotated(field, NON_NULL))) {
+            return false;
+        }
+        return annotated(field, BUILDER_DEFAULT)
+                || field.getVariables().stream().anyMatch(variable -> variable.getInitializer().isEmpty());
     }
 
     /** {@code type} の引数なしの constructor が、いずれかの {@code @Builder.Default} の初期化子を実行するか。 */
@@ -120,7 +157,23 @@ final class BuilderDefaults {
                 }
             }
         }
-        return owner == null ? Optional.empty() : Optional.of(new BuildMethod(owner, List.copyOf(fields)));
+        return owner == null
+                ? Optional.empty()
+                : Optional.of(new BuildMethod(
+                        builderBinaryName, methodName, parameterTypes, owner, List.copyOf(fields)));
+    }
+
+    /** {@code ownerBinaryName} の初期化子を実行する、member の builder の method。class 名順と宣言順で返す。 */
+    List<BuildMethod> buildMethodsOf(String ownerBinaryName) {
+        List<BuildMethod> result = new ArrayList<>();
+        for (String member : bytecodeIndex.memberClasses(ownerBinaryName)) {
+            for (ClassfileMethod method : bytecodeIndex.classfileMethods(member).orElse(List.of())) {
+                buildMethod(member, method.name(), method.parameterTypes())
+                        .filter(build -> build.ownerBinaryName().equals(ownerBinaryName))
+                        .ifPresent(result::add);
+            }
+        }
+        return result;
     }
 
     /**

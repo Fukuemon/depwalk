@@ -537,11 +537,14 @@ constructor からの線の出し方は次のとおり。
   - 代わりに、普通の初期化子の呼び出し先へは、`.class` の constructor から直接線を足す。
   - 引数のある `new` からは、`@Builder.Default` の初期化子の呼び出し先に届かず、普通の初期化子の呼び出し先には届く。
 
-builder の `build()` からは、`呼び出し元 -> builder の build() -> 初期化子の呼び出し先` の形で線を出す。  
+builder の `build()` を通る線は、`呼び出し元 -> builder の build() -> 初期化子の呼び出し先` の形で出す。  
+`build()` から初期化子の呼び出し先への線は、呼び出しが見つかったかに関係なく足す。  
+呼び出し元から `build()` への線は、見つかった呼び出しだけに足す。  
 全ファイルの走査の後に足し、`$default$` の付く名前は出力に出さない。  
 規則は次のとおり。
 
-- 対象は、javac の索引が解決した呼び出し先が builder のメソッドで、その `.class` の本体が `$default$` を呼ぶ呼び出しとする。
+- builder のメソッドは、クラスの `.class` が持つ member class のメソッドのうち、本体が `$default$` を呼ぶものとする。
+- 呼び出し元からの線の対象は、javac の索引が解決した呼び出し先がこのメソッドである呼び出しとする。
   - メソッド名は `build` に限らず、`buildMethodName` で指定した名前も含む。
   - Java 10 以前向けの `.class` では、synthetic の accessor を経由して `$default$` を呼ぶ 1 段をたどる。
 - builder の `build()` の node は `project-bytecode` の node とし、`ownerSourceLocation` は `@Builder` のクラスを指す。
@@ -554,7 +557,13 @@ builder の `build()` からは、`呼び出し元 -> builder の build() -> 初
 どの呼び出しが値を指定するかは静的に決められないことがあるため、この形でも線を出し、`diagnostic` は出さない。
 
 `.class` が無いときは、annotation で決める。  
-ソースに書いた constructor からは線を出さず、`<init>()` からは `@NoArgsConstructor` があるときだけ線を出す。  
+ソースに書いた constructor からは線を出さない。  
+`<init>()` からは、次のどちらかのときだけ線を出す。
+
+- `@NoArgsConstructor` がある。
+- `@RequiredArgsConstructor` があり、必須の field が無く、`access = AccessLevel.NONE` でもない。
+  - 必須の field は、`final` か `lombok.NonNull` の付いた static でない field のうち、初期化子の無いものと `@Builder.Default` を付けたものである。
+
 `build()` からの線は出ない。
 
 終了コード、`diagnostic`、`callSiteSummary` の件数は、この規則で変わらない。  
@@ -565,11 +574,14 @@ builder のクラスがソースに無いとき、`build()` の呼び出しは `
 制約は次のとおり。
 
 - `.class` がソースより古いと、`.class` の内容で判定するため、線が誤るか欠ける。
-  - このとき診断は出ない。
-- javac の索引が使えないとき（`JAVA_JAVAC_UNAVAILABLE`）と、javac の結果を使わない呼び出しでは、`build()` の線が出ない。
-- `.class` が無いと、`@RequiredArgsConstructor` などが生成する constructor からの線は欠ける。
+  - 線の誤りや欠けを知らせる診断は出ない。
+  - `@SuperBuilder` を `@Builder` に変えてビルドし直していないと、初期化子の呼び出し先の呼び出し元が 0 件になる。
+- javac の索引が使えないとき（`JAVA_JAVAC_UNAVAILABLE`）と、javac の結果を使わない呼び出しでは、呼び出し元から `build()` への線が出ない。
+- 呼び出し元の無い `build()` は、呼ぶコードが無いのか、解析が呼び出しを見つけられなかったのかを、多くの形で区別できない。
+- `.class` が無いと、`build()` からの線は出ない。
+  - `@Builder` だけのクラスに `build()` を呼ぶコードが無いと、診断なしで初期化子の呼び出し先の呼び出し元が 0 件になる。
 - `@SuperBuilder` のクラスでは、`build()` から初期化子の呼び出し先に届かず、初期化子を実行しない constructor から線が出る。
-- `$` を含む名前のクラスでは、`build()` の呼び出しを解決できないことがある。
+- `$` を含む名前のクラスでは、呼び出し元の `build()` の呼び出しを解決できないことがある。
 - 普通の初期化子のフィールドの呼び出し先には、`build()` から届かない。
 
 ### solver の層での bytecode member の合成

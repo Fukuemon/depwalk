@@ -68,6 +68,17 @@ public final class ProjectBytecodeMemberIndex {
         });
     }
 
+    /** project 所有の classfile が member として持つ class の binary name。名前順。 */
+    public List<String> memberClasses(String ownerBinaryName) {
+        String relative = ownerBinaryName.replace('.', '/') + ".class";
+        for (Path dir : projectOutputDirs) {
+            if (Files.isRegularFile(dir.resolve(relative))) {
+                return ClassfileMethod.memberClasses(dir.resolve(relative));
+            }
+        }
+        return List.of();
+    }
+
     /** 合成 member の generic 戻り値型 (Signature 属性が無ければ empty)。 */
     public Optional<GenericSignatureReader.BytecodeType> genericReturnType(
             SootUpTypeHierarchyIndex.MethodCandidate candidate) {

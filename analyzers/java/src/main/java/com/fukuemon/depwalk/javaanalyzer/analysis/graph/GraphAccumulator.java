@@ -65,6 +65,8 @@ public final class GraphAccumulator {
     private final Set<String> splitInitializerIds = new HashSet<>();
     /** {@code @Builder.Default} の初期化子を実行する builder の method の呼び出し。登録順が線の出力順になる。 */
     private final List<BuildCall> buildCalls = new ArrayList<>();
+    /** {@code @Builder.Default} の初期化子を実行する builder の method。key は methodId で、登録順が線の出力順になる。 */
+    private final Map<String, BuildMethodNode> buildMethods = new LinkedHashMap<>();
 
     /**
      * 1 つのクラスのインスタンス初期化子が出した線。どのソースの constructor からも同じ線が出るので、
@@ -106,6 +108,9 @@ public final class GraphAccumulator {
      */
     private record BuildCall(InitializerRun run, MethodSymbol callee, String ownerBinaryName,
             List<String> fields, boolean addsCallerEdge) {
+    }
+
+    private record BuildMethodNode(MethodSymbol symbol, String ownerBinaryName, List<String> fields) {
     }
 
     private record DefaultField(String ownerBinaryName, String field) {
@@ -229,6 +234,14 @@ public final class GraphAccumulator {
                 fields, addsCallerEdge));
     }
 
+    /**
+     * {@code fields} の初期化子を実行する builder の method を登録する。{@link #linkInitializerRuns} が、呼び出しの
+     * 有無によらず、この method から初期化子の呼び出し先への線を足す。
+     */
+    void addBuildMethod(MethodSymbol method, String ownerBinaryName, List<String> fields) {
+        buildMethods.putIfAbsent(method.methodId(), new BuildMethodNode(method, ownerBinaryName, fields));
+    }
+
     private InitializerRun runOf(CallSiteId site, SourceLocation callSite, Map<String, Object> metadata,
             MethodSymbol callerSymbol) {
         InitializerCalls collectedBy =
@@ -277,7 +290,7 @@ public final class GraphAccumulator {
     /**
      * 登録した呼び出しのうち、初期化子から線が 1 本以上出ているものについて、初期化子の {@code <init>()}
      * への線を足す。同じ呼び出し式が同じ相手に出した線があれば足さない。
-     * builder の method の呼び出しには、呼び出し元からの線と、builder の method から
+     * builder の method の呼び出しには、呼び出し元からの線を足す。{@link #addBuildMethod} の method からは、
      * {@code @Builder.Default} の初期化子の呼び出し先への線を足す。
      * ソースに constructor があるクラスと、{@link #addSplitInitializer} のクラスの初期化子の線は、
      * {@code .class} にだけある constructor からも出す。
@@ -290,10 +303,10 @@ public final class GraphAccumulator {
             enqueueIfLinkable(initializer, queued, queue);
         }
         linkQueued(queued, queue);
-        List<BuildCall> linked = linkBuildCalls(queued, queue);
+        linkBuildCalls(queued, queue);
         linkClassOnlyConstructors();
         linkDefaultRunners();
-        linkBuildMethods(linked);
+        linkBuildMethods();
     }
 
     private void linkQueued(Set<Initializer> queued, Deque<Initializer> queue) {
@@ -330,19 +343,17 @@ public final class GraphAccumulator {
     /**
      * {@code build()} を別の {@code @Builder.Default} の初期化子に書くと、足した線でその初期化子に
      * 呼び出しが現れるので、足せる呼び出しが無くなるまで繰り返す。
-     *
-     * @return 初期化子に呼び出しがある builder の method の呼び出し
      */
-    private List<BuildCall> linkBuildCalls(Set<Initializer> queued, Deque<Initializer> queue) {
+    private void linkBuildCalls(Set<Initializer> queued, Deque<Initializer> queue) {
         List<BuildCall> pending = new ArrayList<>(buildCalls);
-        List<BuildCall> linked = new ArrayList<>();
         boolean progressed = true;
         while (progressed) {
-            List<BuildCall> ready = pending.stream().filter(this::runsCalls).toList();
+            List<BuildCall> ready = pending.stream()
+                    .filter(call -> runsCalls(call.ownerBinaryName(), call.fields()))
+                    .toList();
             progressed = !ready.isEmpty();
             for (BuildCall call : ready) {
                 pending.remove(call);
-                linked.add(call);
                 if (call.addsCallerEdge()) {
                     addNode(call.callee());
                     linkRun(call.run(), call.callee().methodId(), queued, queue);
@@ -350,12 +361,11 @@ public final class GraphAccumulator {
             }
             linkQueued(queued, queue);
         }
-        return linked;
     }
 
-    private boolean runsCalls(BuildCall call) {
-        return call.fields().stream()
-                .map(field -> defaultInitializers.get(new DefaultField(call.ownerBinaryName(), field)))
+    private boolean runsCalls(String ownerBinaryName, List<String> fields) {
+        return fields.stream()
+                .map(field -> defaultInitializers.get(new DefaultField(ownerBinaryName, field)))
                 .anyMatch(initializer -> initializer != null && !initializer.edges.isEmpty());
     }
 
@@ -370,19 +380,17 @@ public final class GraphAccumulator {
         }
     }
 
-    private void linkBuildMethods(List<BuildCall> calls) {
-        Set<String> done = new HashSet<>();
-        for (BuildCall call : calls) {
-            String methodId = call.callee().methodId();
-            if (!done.add(methodId)) {
+    private void linkBuildMethods() {
+        for (BuildMethodNode method : buildMethods.values()) {
+            if (!runsCalls(method.ownerBinaryName(), method.fields())) {
                 continue;
             }
-            addNode(call.callee());
-            for (String field : call.fields()) {
+            addNode(method.symbol());
+            for (String field : method.fields()) {
                 DefaultInitializer initializer =
-                        defaultInitializers.get(new DefaultField(call.ownerBinaryName(), field));
+                        defaultInitializers.get(new DefaultField(method.ownerBinaryName(), field));
                 if (initializer != null) {
-                    addTemplates(methodId, initializer);
+                    addTemplates(method.symbol().methodId(), initializer);
                 }
             }
         }

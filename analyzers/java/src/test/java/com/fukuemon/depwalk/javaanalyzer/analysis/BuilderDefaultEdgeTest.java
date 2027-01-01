@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.tools.ToolProvider;
@@ -374,6 +375,46 @@ class BuilderDefaultEdgeTest {
                 "b.Use#build() -> a.Svc#builder()",
                 "b.Use#build() -> a.Svc$SvcBuilder#build()",
                 "a.Svc$SvcBuilder#build() -> a.Util#helper()");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Svc", "I$X"})
+    @DisplayName("build() の呼び出しが無くても、builder の build() からは出る")
+    void linksBuildMethodWithoutCall(String name) throws Exception {
+        AnalysisTestSupport.Ran ran = built("25", Map.of(
+                "a/Util.java", "package a; " + UTIL,
+                "a/" + name + ".java", "package a; @lombok.Builder public class " + name + " {"
+                        + " @lombok.Builder.Default int x = Util.helper();"
+                        + " @lombok.Builder.Default int y = Util.other(); }"));
+
+        String build = "a." + name + "$" + name + "Builder#build() -> a.Util#";
+        assertEquals(
+                List.of(build + "helper()", build + "other()"),
+                ran.byType("callEdge").stream().map(BuilderDefaultEdgeTest::edgeText).toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "'' | '' | true",
+        "'' | 'final int f = 1;' | true",
+        "'' | '@a.NonNull String s;' | true",
+        "'' | 'final int f;' | false",
+        "'' | '@lombok.NonNull String s;' | false",
+        "'' | '@lombok.Builder.Default final int z = 1;' | false",
+        "'(access = lombok.AccessLevel.NONE)' | '' | false",
+    })
+    @DisplayName(".class が無いときは、必須の field が無い @RequiredArgsConstructor の <init>() からも出る")
+    void decidesRequiredArgsWithoutClassFiles(String arguments, String member, boolean linked) throws Exception {
+        AnalysisTestSupport.Ran ran = unbuilt(temp, Map.of(
+                "a/Util.java", "package a; " + UTIL,
+                "a/NonNull.java", "package a; public @interface NonNull {}",
+                "a/Svc.java", "package a; @lombok.Builder @lombok.AllArgsConstructor"
+                        + " @lombok.RequiredArgsConstructor" + arguments + " public class Svc {"
+                        + " @lombok.Builder.Default int x = Util.helper(); " + member + " }"));
+
+        assertEquals(
+                linked ? List.of("a.Svc#<init>() -> a.Util#helper()") : List.of(),
+                ran.byType("callEdge").stream().map(BuilderDefaultEdgeTest::edgeText).toList());
     }
 
     private static Map<String, String> sources(String svc, String... useMembers) {
