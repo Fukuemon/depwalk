@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Predicate;
 
 import org.junit.jupiter.api.DisplayName;
@@ -158,6 +159,23 @@ class HiddenProjectTypeTest {
         List<String> expected = built ? List.of("d.Use#u() -> ext.Own0#g(java.util.List)") : List.of();
         assertEquals(expected, edges(ran), ran.records().toString());
         assertEquals(built ? 0 : 1, ran.exitCode(), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"IMPLEMENTATION", "API"})
+    @DisplayName("javac の索引を 2 回作るのは、見えない依存がある context だけにする")
+    void secondIndexIsBuiltOnlyForContextsWithHiddenDependencies(String p1Dependency) throws Exception {
+        Map<String, Integer> builds = new TreeMap<>();
+        JavacCallIndex.Builder counting = (root, context, files, byReal, roots, relocated, outputs) -> {
+            builds.merge(context.id(), 1, Integer::sum);
+            return JavacCallIndex.buildDefault(root, context, files, byReal, roots, relocated, outputs);
+        };
+
+        analyze(own(importing("void u() { Own0.h(); }")), false, P1Dependency.valueOf(p1Dependency), Map.of(),
+                counting);
+
+        int p2Builds = p1Dependency.equals("API") ? 1 : 2;
+        assertEquals(Map.of(":p0|main", 1, ":p1|main", 1, ":p2|main", p2Builds), builds);
     }
 
     @Test
