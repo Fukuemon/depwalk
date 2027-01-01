@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 @DisplayName("解析の thread の stack")
 class AnalysisStackTest {
@@ -53,14 +54,7 @@ class AnalysisStackTest {
         AnalysisTestSupport.writeSource(workspace, "a/Deep.java", parensSource(20000));
         Map<String, Object> metadata = AnalysisTestSupport.classpathMetadata();
         metadata.put("allowIncompleteAnalysis", List.of(allowIncomplete));
-        String request = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
-                "schemaVersion", "1",
-                "recordType", "analysisRequest",
-                "requestId", "test-request",
-                "workspaceRoot", workspace.toString(),
-                "sourceRoots", List.of("."),
-                "language", "java",
-                "metadata", metadata));
+        String request = request(workspace, metadata);
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
 
@@ -80,6 +74,63 @@ class AnalysisStackTest {
     }
 
     @Test
+    @DisplayName("call site の一覧づくりで stack が足りないとき、message にそのファイルの相対パスを付ける")
+    void stackOverflowInCallSiteInventoryNamesTheFile(@TempDir Path workspace) throws Exception {
+        AnalysisTestSupport.writeSource(workspace, "a/Deep.java", concatSource(5000));
+        String request = request(workspace, AnalysisTestSupport.classpathMetadata());
+
+        // constraint: parse が通り一覧づくりで足りなくなる大きさは JVM の実行の形で動くので、小さい方から探す。
+        for (long kilobytes = 1024; kilobytes <= 16 * 1024; kilobytes += 128) {
+            ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+            Main.run(new ByteArrayInputStream(request.getBytes(StandardCharsets.UTF_8)),
+                    stdout, new ByteArrayOutputStream(), kilobytes * 1024);
+            String records = stdout.toString(StandardCharsets.UTF_8);
+            // この warning は parse の pre-flight が通った後にだけ出る。
+            if (records.contains("JAVA_SOOTUP_UNAVAILABLE") && records.contains("JAVA_STACK_OVERFLOW")) {
+                assertTrue(records.contains("analysis stack (a/Deep.java)"), records);
+                return;
+            }
+        }
+        fail("no stack size overflowed after the parse pre-flight");
+    }
+
+    @Test
+    @DisplayName("callEdge を出した後に stack が足りないとき、パスを付けず原因を言い切らない message で失敗する")
+    void stackOverflowAfterEdgesHasNoPath(@TempDir Path workspace) throws Exception {
+        AnalysisTestSupport.writeSource(workspace, "a/Normal.java", """
+                package a;
+                public class Normal {
+                    void run() { target(); }
+                    void target() {}
+                }
+                """);
+        String request = request(workspace, AnalysisTestSupport.classpathMetadata());
+        ByteArrayOutputStream stdout = new ByteArrayOutputStream() {
+            private boolean thrown;
+
+            @Override
+            public void flush() {
+                // constraint: record を書き切った後の flush で投げ、続く error record が壊れないようにする。
+                if (!thrown && toString(StandardCharsets.UTF_8).contains("callEdge")) {
+                    thrown = true;
+                    throw new StackOverflowError();
+                }
+            }
+        };
+
+        int exitCode = Main.run(
+                new ByteArrayInputStream(request.getBytes(StandardCharsets.UTF_8)), stdout, new ByteArrayOutputStream());
+
+        assertEquals(1, exitCode);
+        List<String> lines = stdout.toString(StandardCharsets.UTF_8).lines().toList();
+        Map<String, Object> error = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readValue(lines.get(lines.size() - 1), AnalysisTestSupport.JSON_OBJECT);
+        assertEquals("JAVA_STACK_OVERFLOW", error.get("code"));
+        assertEquals("the analyzer ran out of the 16 MB analysis stack, usually because an expression "
+                + "or syntax structure is nested too deeply", error.get("message"));
+    }
+
+    @Test
     @DisplayName("解析の thread で捕まえない Error が起きるとき、同じ Error が呼び出し元の thread に届く")
     void uncaughtErrorReachesTheCallingThread() {
         Error expected = new OutOfMemoryError("simulated");
@@ -94,6 +145,17 @@ class AnalysisStackTest {
                 () -> Main.run(in, new ByteArrayOutputStream(), new ByteArrayOutputStream()));
 
         assertSame(expected, actual);
+    }
+
+    private static String request(Path workspace, Map<String, Object> metadata) throws IOException {
+        return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
+                "schemaVersion", "1",
+                "recordType", "analysisRequest",
+                "requestId", "test-request",
+                "workspaceRoot", workspace.toString(),
+                "sourceRoots", List.of("."),
+                "language", "java",
+                "metadata", metadata));
     }
 
     private static String parensSource(int depth) {

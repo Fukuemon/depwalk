@@ -312,11 +312,12 @@ sequenceDiagram
 - 帰属型の決定規則と `dispatch` の値: [Protocol への写像](src/main/java/com/fukuemon/depwalk/javaanalyzer/protocol/DesignDoc.md)
 - イベントの edge、callable invocation、entry point の対象のアノテーション、完全性の gate: [解析エンジン](src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md)
 
-解析の全体（parse の pre-flight、1 周目の走査、javac の索引、解決、Graph の組み立て）は、64MB の stack を持つ thread 1 本で実行する。  
+解析の全体は、16MB の stack を持つ thread 1 本で実行する。  
+全体とは、request の読み取り、Gradle の discovery、parse の pre-flight、1 周目の走査、javac の索引、解決、Graph の組み立てを指す。  
 深い式や構文の入れ子では、構文木を再帰でたどる処理（depwalk、JavaParser、SymbolSolver、javac）が JVM のデフォルトの大きさの stack を使い切るため。  
 stack の大きさは固定で、利用者のオプションと環境変数は無い。  
 JVM の `-Xss` を指定しても、解析の stack の大きさは変わらない。  
-512MB にしないのは、型の解決が無限に再帰する入力で使うメモリが大きく増えるため。
+32MB や 64MB にしないのは、型の解決が無限に再帰する入力で、使う時間とメモリが大きく増えるため。
 
 ### Interface Dispatch と Spring DI の解決の流れ
 

@@ -1,8 +1,8 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.context;
 
 /**
- * 1 つの source file だけを parse するか走査している間の {@link StackOverflowError}。
- * 原因の file が確かに分かる場合にだけ使う。
+ * 1 つの source file の parse か、call site の一覧づくりの間の {@link StackOverflowError}。
+ * 処理中の file を原因として示せる段だけで使う。一覧づくりは、引数の型の解決で別の file も読む。
  */
 public final class SourceStackOverflowError extends StackOverflowError {
 

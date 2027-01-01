@@ -120,7 +120,7 @@ final class JavacSourceIndexer {
 
     /**
      * {@code compiler} で context のソースを型付けし、呼び出しの索引を構築する。
-     * 構築中の {@link IOException} と実行時例外は、利用不可の索引にして返す。
+     * 構築中の {@link IOException}、実行時例外、{@link StackOverflowError} は、利用不可の索引にして返す。
      */
     static JavacCallIndex index(
             Path workspaceRoot,

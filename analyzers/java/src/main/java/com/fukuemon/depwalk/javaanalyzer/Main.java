@@ -41,7 +41,7 @@ import java.util.Map;
 public final class Main {
 
     /** 解析の thread の stack の大きさ。構文木を再帰でたどる処理が、JVM の既定の大きさでは足りないことがある。 */
-    private static final long ANALYSIS_STACK_BYTES = 64L * 1024 * 1024;
+    private static final long ANALYSIS_STACK_BYTES = 16L * 1024 * 1024;
 
     private Main() {
     }
@@ -254,11 +254,13 @@ public final class Main {
     }
 
     private static ErrorRecord stackOverflowRecord(StackOverflowError e, long stackBytes) {
-        String message = "the analyzer ran out of stack: an expression or syntax structure is nested too deeply "
-                + "for the " + stackBytes / (1024 * 1024) + " MB analysis stack";
-        if (e instanceof SourceStackOverflowError source) {
-            message += " (" + source.sourcePath() + ")";
-        }
+        long megabytes = stackBytes / (1024 * 1024);
+        // constraint: file が分からない段では、深い入れ子のほかに型の解決の再帰でも起きうるので、原因を言い切らない。
+        String message = e instanceof SourceStackOverflowError source
+                ? "the analyzer ran out of stack: an expression or syntax structure is nested too deeply for the "
+                        + megabytes + " MB analysis stack (" + source.sourcePath() + ")"
+                : "the analyzer ran out of the " + megabytes + " MB analysis stack, usually because an expression "
+                        + "or syntax structure is nested too deeply";
         return ErrorRecord.of(JavaErrorCode.JAVA_STACK_OVERFLOW.code(), message);
     }
 

@@ -681,9 +681,9 @@ index は、generator に固有の annotation の名前に依存せず、compile
 飛ばしたファイルへの呼び出しが、診断なしで欠けることがあるため。
 
 `error` の record の `message` には、式か構文の入れ子が深すぎて解析の stack が足りないことと、stack の大きさを書く。  
-1 つのファイルだけを parse するか走査している間に起きたときは、`message` に workspace からの相対パスを付ける。  
-対象は pre-flight、1 周目と 2 周目の parse、call site の一覧づくりとする。  
-ほかの段では原因のファイルが確かでないので、相対パスを付けない。  
+1 つのファイルの parse か call site の一覧づくりの間に起きたときは、`message` に workspace からの相対パスを付ける。  
+対象は pre-flight、1 周目と 2 周目の parse、call site の一覧づくりとする。一覧づくりは、引数の型の解決で別のファイルも読む。  
+ほかの段では原因のファイルが確かでないので、相対パスを付けず、`message` は入れ子の深さが原因だと言い切らない。  
 stderr には何も足さず、stack trace も出さない。  
 そのため、どこで stack が足りなくなったかは分からない。
 
@@ -699,6 +699,7 @@ javac の中で起きたものは `IllegalStateException` に包まれて届き�
 - 境目の近くでは、`JAVA_STACK_OVERFLOW` より先に次の扱いになることがある。境目の近くの結果は、実行ごとに変わることがある。
   - 呼び出しごとの `StackOverflowError` の隔離（未解決の診断と `JAVA_INCOMPLETE_ANALYSIS`）
   - javac の索引の失敗（`JAVA_JAVAC_UNAVAILABLE` の warning）
+  - 1 周目と 2 周目で隔離の有無が変わり、呼び出し元の id が食い違うことによる `JAVA_INTERNAL_ERROR`
 - 型の解決が無限に再帰する入力では、stack が大きい分、時間と使うメモリが増える。
 
 ### 未解決を許して結果を返す（opt-in）
