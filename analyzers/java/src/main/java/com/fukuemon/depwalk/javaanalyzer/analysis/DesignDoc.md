@@ -404,6 +404,24 @@ ADR: [Java の呼び出し先の特定に javac の Compiler Tree API を追加�
   - `OutOfMemoryError` が実行例外に包まれて返った場合は、ラップを外して再送出する。
   - 位置が一致しない call site は JavaParser の解決へフォールバックする。stderr の `callSites=` 行に `javacMismatch=<N>`（全 context 利用不可時は `unavailable`）を出力する。
   - 一部の context だけ javac が利用不可のときは、`javacMismatch=<N>` に続けて `javacUnavailableContexts=<M>` を出力する。
+  - javac の索引に使うソースが UTF-8 として読めないときは、不正なバイトを `U+FFFD` に置き換えて読む。厳密な UTF-8 で読めるファイルは置き換えない。
+    - 対象は、解析の対象と、javac が読むほかのソース（依存の context のソース、`exclude` で外したファイル）とする。
+    - 権限などの I/O の失敗は対象にしない。
+    - 理由は次のとおり。
+      - 1 つのファイルで context の javac の索引を使えなくしないため。
+      - JavaParser も同じ置き換えで読むので、呼び出しの位置が一致する。
+    - 置き換えて読んだファイルごとに `JAVA_SOURCE_NOT_UTF8` の warning を出す。`omission` は付けないので、この warning だけでは解析は失敗しない。
+      - 1 つのファイルを複数の context が読んでも、1 回の解析で 1 件にする。path の順に出す。
+      - javac の索引のために読まなかったファイルには出さない。例は、javac の索引を作る前に利用不可と分かる context だけが読むファイル。
+    - 制約は次のとおり。最初の 2 つの形では、置き換えの warning のほかに、誤りを示す診断が出ないことがある。
+      - 置き換えた文字のために javac だけがコンパイルエラーにする箇所が呼び出しと同じ文にあると、javac の索引はその呼び出しを採用せず、JavaParser の解決に進む。JavaParser が overload を誤る形では、誤った線が出る。
+        - 例は次のとおり。
+          - 非 ASCII の 1 文字だけが違う 2 つの `case` の文字列が置き換えで同じになる形
+          - Windows-31J の行コメントで「表」の直後に `u` がある形。不正な unicode escape になる。
+      - Windows-31J の「表」のように 2 バイト目が `0x5C` の字が、文字列の閉じ引用符の直前にあると、閉じ引用符がエスケープされる。後ろのコメントの引用符などで文が閉じると構文の確認を通り、間にある呼び出しの線が出ない。
+      - javac より前の JavaParser が `JAVA_PARSE_ERROR` で解析の全体を止める対象は次のとおり。
+        - 識別子、package 名、型の名前に不正なバイトがある解析の対象のファイル
+        - Windows-31J の一部の文字列と `char`。2 バイト目が `0x5C` の字が文字列の最後にある形などが当たる。
 
 ### 初期化子を置いた `<init>()` への線
 
