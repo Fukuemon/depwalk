@@ -28,7 +28,9 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
       - 宣言元より上の superclass と interface のどれかに `.class` が無いために、選んだメソッドより適した overload が生成され得るメソッドの呼び出しと method reference。および、その呼び出しの戻り値を受け手にする呼び出しと method reference
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
 - **見える範囲と依存をたどった範囲**: 見えない project がある context では、javac の呼び出し先索引を見える範囲と依存をたどった範囲の 2 つ作り、見える範囲の結果を優先する。
-  - 依存をたどった範囲の結果が見えない project の型を指すときと、依存をたどった範囲の索引だけが解決した呼び出しの受け手か引数の式が見えない project の型かその値を使うときは捨てる。
+  - 依存をたどった範囲の結果が見えない project の型を指すときは捨てる。
+  - 依存をたどった範囲の索引だけが解決した呼び出しは、依存をたどった範囲の JavaParser で解決し直した結果を捨てる条件に当たるとき、javac の結果を使わず JavaParser の解決に回す。
+    - 対象は、受け手の型の違い、候補の絞り込みが変わる引数の違い、見えない project の型かその値を読む呼び出し、および method reference の扱いとする。
   - 2 回の javac と見える範囲の JavaParser のどれも解決できない呼び出しは、javac の索引を使える context に限り、依存をたどった範囲の JavaParser で解決し直す。
   - 解決し直した結果が次のどれかに当たるときは使わず、解決できない呼び出しの診断にする。
     - 見えない project の型を指す。
@@ -261,9 +263,10 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - `allowIncompleteAnalysis` を指定しない実行で失敗する。
 - 引数の型を間違えて別の overload を指し得る呼び出しと method reference は、線を出さず診断にする。
   - そのため、`allowIncompleteAnalysis` を指定しない実行が失敗する。
-- 呼び出しを捨てても、同じ位置に別の診断が重ならず、診断が出ない形がある。
+- 呼び出しを捨てても、依存の project がビルド済みのときは診断が出ない形がある。
   - 例は `h.pick(null).o(this)`。
-- 見える型に同じ名前の overload があると、`Object` の method を override した method への線は出ない。
+- `java.lang.Object` の method を override した method への method reference は、override への線を出さない。
+  - 例は `p::toString`。
 - 見える範囲の javac の索引だけが使えない context では、誤った線が残ることがある。
 - 依存の project の型の親が、その project から見えない同じ名前の型と間違えられ、診断なしで listener へ線が出ることがある。
   - 関連する issue は [#214](https://github.com/Fukuemon/depwalk/issues/214)。

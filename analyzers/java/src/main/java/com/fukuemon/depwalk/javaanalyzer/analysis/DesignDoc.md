@@ -129,12 +129,10 @@ javac の呼び出し先索引の扱いは次のとおり。
 - 見えない project が無い context では、javac の呼び出し先索引を 1 つだけ作る。
 - どちらの context でも、型階層の索引は作り直さない。
 - 呼び出し先は見える範囲の結果を優先し、見える範囲で解決できない呼び出しにだけ、依存をたどった範囲の結果を使う。
-- 依存をたどった範囲の結果は、次のどれかに当たるときに捨てる。
-  - 指す型が、見えない project の型である。ソースの無い型は、`.class` が見えない project の classes output だけにあるときに当たる。
-  - 依存をたどった範囲の索引だけが解決した呼び出しで、受け手か引数の式が次のどれかに当たる。
-    - 見えない project の型の method か field を指す。
-    - 見えない project の型を `new`、cast、`.class`、lambda の引数の型として名指す。
-    - 自分の context の method や変数を通して見えない project の型の値を読む。
+- 依存をたどった範囲の結果が、見えない project の型を指すときは捨てる。
+  - ソースの無い型は、`.class` が見えない project の classes output だけにあるときに当たる。
+- 依存をたどった範囲の索引だけが解決した呼び出しは、依存をたどった範囲の JavaParser で解決し直した結果を捨てる条件に当たるとき、javac の結果を使わず JavaParser の解決に回す。
+  - 対象は、受け手の型の違い、候補の絞り込みが変わる引数の違い、見えない project の型かその値を読む呼び出し、および method reference の扱いとする。
 - 見えない project の型かどうかは、宣言のファイルがどの source root にあるかで判定する。
   - source root が入れ子のときは深い側で決める。
   - 同じ directory を両方の project が指すときは見えると判定する。
@@ -198,9 +196,10 @@ bytecode の member の索引と、型階層の索引は、依存をたどった
   - `allowIncompleteAnalysis` を指定しない実行で失敗する。
 - 引数の型を間違えて別の overload を指し得る呼び出しと method reference は、線を出さず診断にする。
   - そのため、`allowIncompleteAnalysis` を指定しない実行が失敗する。
-- 呼び出しを捨てても、同じ位置に別の診断が重ならず、診断が出ない形がある。
+- 呼び出しを捨てても、依存の project がビルド済みのときは診断が出ない形がある。
   - 例は `h.pick(null).o(this)`。
-- 見える型に同じ名前の overload があると、`Object` の method を override した method への線は出ない。
+- `java.lang.Object` の method を override した method への method reference は、override への線を出さない。
+  - 例は `p::toString`。
 - 見える範囲の javac の索引だけが使えない context では、誤った線が残ることがある。
 - 依存の project の型の親が、その project から見えない同じ名前の型と間違えられ、診断なしで listener へ線が出ることがある。
 
