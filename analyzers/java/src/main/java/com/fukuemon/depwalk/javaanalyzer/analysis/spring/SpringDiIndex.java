@@ -1,7 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.spring;
 
 import com.github.javaparser.resolution.types.ResolvedReferenceType;
-import java.util.function.BiFunction;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
@@ -36,7 +35,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.UnaryOperator;
 
 /**
  * Java source と project bytecode から Spring Bean と注入点を収集し、静的な候補解決結果を構築する。
@@ -207,29 +205,55 @@ public final class SpringDiIndex {
      * 例外が発生した場合は呼び出し元へ伝播し、解析実行単位の diagnostic へ変換させる。
      */
     public void accept(CompilationUnit unit) {
-        accept(unit, node -> null, (visible, same) -> List.of());
+        accept(unit, ReachableScope.NONE);
+    }
+
+    /** {@code accept} に渡した unit より広い、依存をたどった範囲の型の参照。 */
+    public interface ReachableScope {
+
+        /** 依存をたどる範囲の無い unit 用。 */
+        ReachableScope NONE = new ReachableScope() {
+            @Override
+            public Node counterpart(Node node) {
+                return null;
+            }
+
+            @Override
+            public boolean readsDependencySource(ResolvedReferenceTypeDeclaration visible) {
+                return false;
+            }
+
+            @Override
+            public List<ResolvedReferenceType> ancestors(
+                    ResolvedReferenceTypeDeclaration visible, ResolvedReferenceTypeDeclaration reachable) {
+                return List.of();
+            }
+        };
+
+        /** {@code node} と同じ位置の、依存をたどった範囲の node を返す。引けないときは {@code null}。 */
+        Node counterpart(Node node);
+
+        /** 見える範囲の型かその親に、依存の project のソースで宣言した型があるかを返す。 */
+        boolean readsDependencySource(ResolvedReferenceTypeDeclaration visible);
+
+        /** 見える範囲の型と依存をたどった範囲の型から、型の親を返す。 */
+        List<ResolvedReferenceType> ancestors(
+                ResolvedReferenceTypeDeclaration visible, ResolvedReferenceTypeDeclaration reachable);
     }
 
     /**
-     * {@link #accept(CompilationUnit)} と同じく収集する。型の親を {@code unit} の範囲で辿りきれないときは、
-     * {@code reachable} が返す依存をたどった範囲の同じ位置の node からも親を集める。
-     *
-     * @param reachable 同じ位置の node を返す。引けないときは {@code null}
-     * @param ancestors 見える範囲の型と依存をたどった範囲の型から、候補に足す親を返す
+     * {@link #accept(CompilationUnit)} と同じく収集する。型の親を {@code unit} の範囲で辿りきれないときと、
+     * 依存の project の型を経るときは、型の親を {@code scope} から引く。
      */
-    public void accept(
-            CompilationUnit unit,
-            UnaryOperator<Node> reachable,
-            BiFunction<ResolvedReferenceTypeDeclaration, ResolvedReferenceTypeDeclaration,
-                    List<ResolvedReferenceType>> ancestors) {
+    public void accept(CompilationUnit unit, ReachableScope scope) {
         List<ClassOrInterfaceDeclaration> types = unit.findAll(ClassOrInterfaceDeclaration.class);
         for (ClassOrInterfaceDeclaration type : types) {
             String binaryName = BinaryNames.forTypeLikeNode(type);
             typeInfoByBinaryName.put(binaryName, new TypeInfo(
-                    assignableTypesOf(type, reachable, ancestors),
+                    assignableTypesOf(type, scope),
                     annotationTypesOf(type)));
         }
-        List<BeanEntry> collectedBeans = collectBeans(types, reachable);
+        List<BeanEntry> collectedBeans = collectBeans(types, scope);
         List<InjectionPoint> collectedInjections = collectInjections(types);
         beanEntries.addAll(collectedBeans);
         injectionPoints.addAll(collectedInjections);
@@ -255,7 +279,7 @@ public final class SpringDiIndex {
     }
 
     private List<BeanEntry> collectBeans(
-            List<ClassOrInterfaceDeclaration> types, UnaryOperator<Node> reachable) {
+            List<ClassOrInterfaceDeclaration> types, ReachableScope scope) {
         List<BeanEntry> beans = new ArrayList<>();
         for (ClassOrInterfaceDeclaration type : types) {
             AnnotationExpr stereotype = SpringAnnotations.findAny(type, SpringAnnotations.STEREOTYPES);
@@ -268,7 +292,7 @@ public final class SpringDiIndex {
                 for (MethodDeclaration method : type.getMethods()) {
                     AnnotationExpr beanAnnotation = SpringAnnotations.find(method, SpringAnnotations.BEAN);
                     if (beanAnnotation != null) {
-                        beans.add(factoryMethodBean(type, method, beanAnnotation, reachable));
+                        beans.add(factoryMethodBean(type, method, beanAnnotation, scope));
                     }
                 }
             }
@@ -300,7 +324,7 @@ public final class SpringDiIndex {
             ClassOrInterfaceDeclaration configuration,
             MethodDeclaration method,
             AnnotationExpr beanAnnotation,
-            UnaryOperator<Node> reachable) {
+            ReachableScope scope) {
         List<String> names = SpringAnnotations.stringValues(beanAnnotation, "name", "value");
         if (names.isEmpty()) {
             names = List.of(method.getNameAsString());
@@ -319,7 +343,7 @@ public final class SpringDiIndex {
                 BeanKind.FACTORY_METHOD,
                 BinaryNames.forTypeLikeNode(configuration),
                 method.getNameAsString());
-        return new BeanEntry(definition, assignableTypesOf(method.getType(), returnType, reachable));
+        return new BeanEntry(definition, assignableTypesOf(method.getType(), returnType, scope));
     }
 
     /**
@@ -669,13 +693,10 @@ public final class SpringDiIndex {
         return bean.qualifiers().contains(qualifier) || bean.names().contains(qualifier);
     }
 
-    private static Set<String> assignableTypesOf(
-            ClassOrInterfaceDeclaration type,
-            UnaryOperator<Node> reachable,
-            BiFunction<ResolvedReferenceTypeDeclaration, ResolvedReferenceTypeDeclaration,
-                    List<ResolvedReferenceType>> ancestors) {
+    private static Set<String> assignableTypesOf(ClassOrInterfaceDeclaration type, ReachableScope scope) {
+        String name = BinaryNames.forTypeLikeNode(type);
         Set<String> types = new LinkedHashSet<>();
-        types.add(BinaryNames.forTypeLikeNode(type));
+        types.add(name);
         boolean complete = false;
         try {
             complete = addAncestorTypes(type.resolve(), types);
@@ -683,32 +704,46 @@ public final class SpringDiIndex {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
             // 未解決 ancestor は候補にせず、解決できた型だけを中間索引へ保持する。
         }
-        if (!complete && reachable.apply(type) instanceof ClassOrInterfaceDeclaration same) {
-            try {
-                for (var ancestor : ancestors.apply(type.resolve(), same.resolve())) {
-                    ancestor.getTypeDeclaration()
-                            .ifPresent(declaration -> types.add(BinaryNames.forResolvedDeclaration(declaration)));
-                }
-            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
-                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
+        try {
+            if ((!complete || scope.readsDependencySource(type.resolve()))
+                    && scope.counterpart(type) instanceof ClassOrInterfaceDeclaration same) {
+                return withSelf(name, scope.ancestors(type.resolve(), same.resolve()));
             }
+        } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
         }
         return Set.copyOf(types);
     }
 
-    private static Set<String> assignableTypesOf(Type node, ResolvedType type, UnaryOperator<Node> reachable) {
+    private static Set<String> assignableTypesOf(Type node, ResolvedType type, ReachableScope scope) {
         String name = BinaryNames.erasureOf(type);
         Set<String> types = new LinkedHashSet<>();
         types.add(name);
-        if (!addDeclaredAncestorTypes(type, types) && reachable.apply(node) instanceof Type same) {
-            try {
+        boolean complete = addDeclaredAncestorTypes(type, types);
+        try {
+            ResolvedReferenceTypeDeclaration visible = type.isReferenceType()
+                    ? type.asReferenceType().getTypeDeclaration().orElse(null)
+                    : null;
+            if (visible != null && (!complete || scope.readsDependencySource(visible))
+                    && scope.counterpart(node) instanceof Type same) {
                 ResolvedType resolved = same.resolve();
                 if (BinaryNames.erasureOf(resolved).equals(name)) {
-                    addDeclaredAncestorTypes(resolved, types);
+                    return withSelf(name, scope.ancestors(
+                            visible, resolved.asReferenceType().getTypeDeclaration().orElseThrow()));
                 }
-            } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
-                ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
             }
+        } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
+        }
+        return Set.copyOf(types);
+    }
+
+    private static Set<String> withSelf(String name, List<ResolvedReferenceType> ancestors) {
+        Set<String> types = new LinkedHashSet<>();
+        types.add(name);
+        for (ResolvedReferenceType ancestor : ancestors) {
+            ancestor.getTypeDeclaration()
+                    .ifPresent(declaration -> types.add(BinaryNames.forResolvedDeclaration(declaration)));
         }
         return Set.copyOf(types);
     }

@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -118,6 +119,73 @@ public final class WideResolution {
         List<ResolvedReferenceType> result = new ArrayList<>();
         collectAncestors(visible, reachable, new HashSet<>(), result);
         return result;
+    }
+
+    /**
+     * {@code visible} の型か、その親に、この context の外の project のソースで宣言した型があるかを返す。
+     * 見えない project が無いときは {@code false}。
+     */
+    public boolean readsDependencySource(ResolvedReferenceTypeDeclaration visible) {
+        return !hidden.isEmpty() && readsDependencySource(visible, new HashSet<>());
+    }
+
+    private boolean readsDependencySource(ResolvedReferenceTypeDeclaration declaration, Set<String> seen) {
+        TypeSite site = AttributionSites.typeSiteOf(declaration);
+        if (site != null && site.sourceFilePath() != null && !isOwn(site)) {
+            return true;
+        }
+        return declaration.getAncestors(true).stream()
+                .filter(parent -> seen.add(parent.getQualifiedName()))
+                .anyMatch(parent -> parent.getTypeDeclaration()
+                        .map(next -> readsDependencySource(next, seen))
+                        .orElse(false));
+    }
+
+    /**
+     * 型の親を返す。この context のソースで宣言した型の親は {@code visible} の結果を使い、そこに無い単純名の親と、
+     * 依存の project の型の親は {@code reachable} から引く。
+     */
+    public List<ResolvedReferenceType> ancestorsReadingDependencies(
+            ResolvedReferenceTypeDeclaration visible, ResolvedReferenceTypeDeclaration reachable) {
+        List<ResolvedReferenceType> result = new ArrayList<>();
+        collectReadingDependencies(visible, reachable, new HashSet<>(), result);
+        return result;
+    }
+
+    private void collectReadingDependencies(
+            ResolvedReferenceTypeDeclaration visible,
+            ResolvedReferenceTypeDeclaration reachable,
+            Set<String> seen,
+            List<ResolvedReferenceType> result) {
+        // constraint: 依存の project の型の親は、そのファイルの範囲で名前が決まる。見える範囲の parser は、
+        // 見えない型の代わりに、同じ単純名の別の型に結び付けることがある。
+        if (!isOwn(AttributionSites.typeSiteOf(visible))) {
+            collectAncestors(null, reachable, seen, result);
+            return;
+        }
+        Map<String, ResolvedReferenceType> reachableParents = new LinkedHashMap<>();
+        reachable.getAncestors(true)
+                .forEach(parent -> reachableParents.put(simpleNameOf(parent), parent));
+        for (ResolvedReferenceType parent : visible.getAncestors(true)) {
+            ResolvedReferenceType same = reachableParents.remove(simpleNameOf(parent));
+            if (seen.add(parent.getQualifiedName())) {
+                result.add(parent);
+                parent.getTypeDeclaration().ifPresent(declaration -> collectReadingDependencies(
+                        declaration,
+                        same != null && same.getQualifiedName().equals(parent.getQualifiedName())
+                                ? same.getTypeDeclaration().orElse(declaration)
+                                : declaration,
+                        seen,
+                        result));
+            }
+        }
+        for (ResolvedReferenceType parent : reachableParents.values()) {
+            if (seen.add(parent.getQualifiedName())) {
+                result.add(parent);
+                parent.getTypeDeclaration()
+                        .ifPresent(declaration -> collectAncestors(null, declaration, seen, result));
+            }
+        }
     }
 
     private void collectAncestors(

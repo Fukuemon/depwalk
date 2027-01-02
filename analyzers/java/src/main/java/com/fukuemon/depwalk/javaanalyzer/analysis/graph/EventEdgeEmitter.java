@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -217,28 +218,67 @@ final class EventEdgeEmitter {
     }
 
     /**
-     * {@code expression} の型の親を返す。見える範囲で辿れないときは、依存をたどった範囲の同じ型で調べる。
-     * 実行時の候補は、見えない project の親を経ても届くため。どちらでも辿れないときは、見える範囲の例外を投げる。
+     * {@code expression} の型の親を返す。見える範囲で辿れないときと、依存の project の型を経るときは、
+     * 依存をたどった範囲の同じ型で調べる。実行時の候補は、見えない project の親を経ても届くため。
+     * どちらでも辿れないときは、見える範囲の例外を投げる。
      */
     private List<ResolvedReferenceType> ancestorsOf(Expression expression, ResolvedReferenceType type) {
+        String name = BinaryNames.erasureOf(type);
+        Function<ResolvedType, ResolvedReferenceTypeDeclaration> same = resolved ->
+                resolved.isReferenceType() && BinaryNames.erasureOf(resolved.asReferenceType()).equals(name)
+                        ? resolved.asReferenceType().getTypeDeclaration().orElse(null)
+                        : null;
+        return ancestorsOf(
+                type::getAllAncestors,
+                () -> type.getTypeDeclaration().orElseThrow(),
+                expression,
+                node -> same.apply(node.calculateResolvedType()));
+    }
+
+    /** {@link #ancestorsOf(Expression, ResolvedReferenceType)} の型宣言版。 */
+    private List<ResolvedReferenceType> ancestorsOf(TypeDeclaration<?> declaration) {
+        return ancestorsOf(
+                () -> declaration.resolve().getAllAncestors(),
+                declaration::resolve,
+                declaration,
+                node -> node.resolve());
+    }
+
+    private <N extends Node> List<ResolvedReferenceType> ancestorsOf(
+            Supplier<List<ResolvedReferenceType>> visibleAncestors,
+            Supplier<ResolvedReferenceTypeDeclaration> visible,
+            N node,
+            Function<N, ResolvedReferenceTypeDeclaration> reachable) {
+        List<ResolvedReferenceType> found;
         try {
-            return type.getAllAncestors();
+            found = visibleAncestors.get();
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
-            String name = BinaryNames.erasureOf(type);
-            List<ResolvedReferenceType> reachable = wide.inReachable(currentPath.get(), expression, node -> {
-                ResolvedType resolved = node.calculateResolvedType();
-                return resolved.isReferenceType()
-                                && BinaryNames.erasureOf(resolved.asReferenceType()).equals(name)
-                        ? agreeingAncestors(
-                                type.getTypeDeclaration().orElseThrow(),
-                                resolved.asReferenceType().getTypeDeclaration().orElseThrow())
-                        : null;
+            List<ResolvedReferenceType> agreeing = wide.inReachable(currentPath.get(), node, counterpart -> {
+                ResolvedReferenceTypeDeclaration declaration = reachable.apply(counterpart);
+                return declaration == null ? null : agreeingAncestors(visible.get(), declaration);
             });
-            if (reachable == null) {
+            if (agreeing == null) {
                 throw e;
             }
-            return reachable;
+            return agreeing;
+        }
+        if (!readsDependencySource(visible)) {
+            return found;
+        }
+        List<ResolvedReferenceType> merged = wide.inReachable(currentPath.get(), node, counterpart -> {
+            ResolvedReferenceTypeDeclaration declaration = reachable.apply(counterpart);
+            return declaration == null ? null : wide.ancestorsReadingDependencies(visible.get(), declaration);
+        });
+        return merged == null ? found : merged;
+    }
+
+    private boolean readsDependencySource(Supplier<ResolvedReferenceTypeDeclaration> visible) {
+        try {
+            return wide.readsDependencySource(visible.get());
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            return false;
         }
     }
 
@@ -247,20 +287,5 @@ final class EventEdgeEmitter {
         // constraint: 依存をたどった範囲でも辿れない親があるときは、例外にして見える範囲の例外を返す。
         reachable.getAllAncestors();
         return wide.ancestorsAgreeingWith(visible, reachable);
-    }
-
-    /** {@link #ancestorsOf(Expression, ResolvedReferenceType)} の型宣言版。 */
-    private List<ResolvedReferenceType> ancestorsOf(TypeDeclaration<?> declaration) {
-        try {
-            return declaration.resolve().getAllAncestors();
-        } catch (RuntimeException | LinkageError | StackOverflowError e) {
-            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
-            List<ResolvedReferenceType> reachable = wide.inReachable(
-                    currentPath.get(), declaration, node -> agreeingAncestors(declaration.resolve(), node.resolve()));
-            if (reachable == null) {
-                throw e;
-            }
-            return reachable;
-        }
     }
 }

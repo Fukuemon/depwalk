@@ -1,5 +1,8 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.pipeline;
 
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.fukuemon.depwalk.javaanalyzer.JavaDiagnosticCode;
 import com.fukuemon.depwalk.javaanalyzer.JavaErrorCode;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.AttributionResolver;
@@ -319,8 +322,7 @@ public final class AnalysisRunner {
             try {
                 WideResolution wide = wideByContext.get(contextByFile.get(file).id());
                 String widePath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
-                springDiIndex.accept(
-                        unit, node -> wide.counterpartOf(widePath, node), wide::ancestorsAgreeingWith);
+                springDiIndex.accept(unit, reachableScope(wide, widePath));
             } catch (RuntimeException | LinkageError | StackOverflowError e) {
                 ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 String recordPath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
@@ -637,6 +639,26 @@ public final class AnalysisRunner {
                 null,
                 null,
                 null)));
+    }
+
+    private static SpringDiIndex.ReachableScope reachableScope(WideResolution wide, String path) {
+        return new SpringDiIndex.ReachableScope() {
+            @Override
+            public Node counterpart(Node node) {
+                return wide.counterpartOf(path, node);
+            }
+
+            @Override
+            public boolean readsDependencySource(ResolvedReferenceTypeDeclaration visible) {
+                return wide.readsDependencySource(visible);
+            }
+
+            @Override
+            public List<ResolvedReferenceType> ancestors(
+                    ResolvedReferenceTypeDeclaration visible, ResolvedReferenceTypeDeclaration reachable) {
+                return wide.ancestorsReadingDependencies(visible, reachable);
+            }
+        };
     }
 
     /** 狭めた parser が解決できない呼び出しの解決し直し。parser は、使うときに初めて作る。 */
