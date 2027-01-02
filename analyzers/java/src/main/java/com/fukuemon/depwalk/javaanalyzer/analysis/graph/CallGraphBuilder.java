@@ -961,12 +961,6 @@ public final class CallGraphBuilder {
         if (resolved == null || javacCallIndex.isReachableOnly(key) && wide.mistakes(currentPath, callNode)) {
             return false;
         }
-        // constraint: 依存をたどった範囲の javac は、見える型だけが override する Object の method を Object で返す。
-        if (javacCallIndex.isReachableOnly(key) && callNode instanceof MethodReferenceExpr reference
-                && "java.lang.Object".equals(resolved.declaringTypeBinaryName())
-                && ScopeAgreement.soleOverride(reference).isPresent()) {
-            return false;
-        }
         if (resolved.arrayConstructorReference()) {
             commitExcludedExternal(callNode, kind, ctx);
             return true;

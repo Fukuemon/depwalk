@@ -86,12 +86,7 @@ public final class CallablePassIndex {
             return targetOf(reference);
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
-            CallableTarget reachable = wide.retry(path, reference, same -> {
-                if (!(same.resolve() instanceof ResolvedMethodDeclaration method)) {
-                    return targetOf(same);
-                }
-                return targetOf(ScopeAgreement.visibleOverride(reference, method).orElse(method));
-            });
+            CallableTarget reachable = wide.retry(path, reference, CallablePassIndex::targetOf);
             if (reachable == null) {
                 throw e;
             }

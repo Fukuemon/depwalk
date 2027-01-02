@@ -146,11 +146,6 @@ final class MethodReferenceResolver {
             ResolutionFailures.rethrowUnlessIsolable(e);
             prepared = wide.retry(currentPath.get(), mre, node -> {
                 PreparedReference retried = prepareReference(node);
-                ResolvedMethodDeclaration override =
-                        ScopeAgreement.visibleOverride(mre, retried.resolved()).orElse(null);
-                if (override != null) {
-                    return prepareReference(mre, override);
-                }
                 TypeSite declaringSite = AttributionSites.typeSiteOf(retried.resolved().declaringType());
                 return wide.hides(declaringSite, reachableOwners) ? null : retried;
             });
@@ -208,10 +203,7 @@ final class MethodReferenceResolver {
     }
 
     private PreparedReference prepareReference(MethodReferenceExpr mre) {
-        return prepareReference(mre, mre.resolve());
-    }
-
-    private PreparedReference prepareReference(MethodReferenceExpr mre, ResolvedMethodDeclaration resolved) {
+        ResolvedMethodDeclaration resolved = mre.resolve();
         SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly = BytecodeOnlyDeclarations.methodCandidate(resolved);
         TypeSite receiverSite = null;
         AttributionResult attribution = null;

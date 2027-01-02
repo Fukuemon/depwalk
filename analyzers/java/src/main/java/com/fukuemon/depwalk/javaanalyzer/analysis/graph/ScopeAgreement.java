@@ -219,23 +219,6 @@ final class ScopeAgreement {
                 || candidates.size() > 1 && consumerMistyped(visible, reachable));
     }
 
-    /**
-     * 依存をたどった範囲が {@code java.lang.Object} の method を選んだ参照で、見える範囲の受け手の型が
-     * ただ 1 つの override を持つときに、その宣言を返す。
-     */
-    static Optional<ResolvedMethodDeclaration> visibleOverride(
-            MethodReferenceExpr visible, ResolvedMethodDeclaration reachable) {
-        return isObjectMethod(reachable) ? soleOverride(visible) : Optional.empty();
-    }
-
-    /** 見える範囲の受け手の型で、参照の名前に合う method が {@code java.lang.Object} の override 1 つだけなら返す。 */
-    static Optional<ResolvedMethodDeclaration> soleOverride(MethodReferenceExpr visible) {
-        List<ResolvedMethodDeclaration> named = attempt(() -> methodsNamedBy(visible));
-        return named != null && named.size() == 1 && !isObjectMethod(named.get(0))
-                ? Optional.of(named.get(0))
-                : Optional.empty();
-    }
-
     private static boolean isObjectMethod(ResolvedMethodDeclaration method) {
         return method != null && Boolean.TRUE.equals(attempt(
                 () -> method.declaringType().getQualifiedName().equals("java.lang.Object")));

@@ -1094,15 +1094,14 @@ class HiddenProjectTypeTest {
             "public class Use extends Own0 { void u(A a) { a.sf(this::toString, null); } } | false",
             "public class Use extends Own0 { void u(A a) { a.sf(this::toString, null); } } | true",
     })
-    @DisplayName("見える型だけが override する Object の method への参照は、override への線が出る")
-    void referenceToObjectMethodOverriddenByVisibleTypeHasEdge(String use, boolean built) throws Exception {
+    @DisplayName("見える型だけが override する Object の method への参照は、解決できないにしない")
+    void referenceToObjectMethodOverriddenByVisibleTypeIsResolved(String use, boolean built) throws Exception {
         AnalysisTestSupport.Ran ran = analyze(referenceHandedToOverload(
                 use, "public String toString() { return null; }", ""), built);
 
-        assertTrue(edges(ran).contains("d.Use#u(a.A" + (use.contains("Own0 p") ? ",ext.Own0" : "")
-                + ") -> ext.Own0#toString()"), ran.records().toString());
-        assertTrue(edges(ran).contains(
-                        "a.A#sf(java.util.function.Supplier,java.util.List) -> ext.Own0#toString()"),
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("#toString()")), ran.records().toString());
+        assertTrue(ran.byType("diagnostic").stream()
+                        .noneMatch(record -> "JAVA_UNRESOLVED_SYMBOL".equals(record.get("code"))),
                 ran.records().toString());
     }
 
