@@ -1443,7 +1443,9 @@ final class JavacSourceIndexer {
             }
             DeclarationInfo declInfo = inspectDeclaration(exec);
             String declaringBinary = elements.getBinaryName(declaringType).toString();
-            Path declaringSource = declInfo.generatedStub() ? null : sourceFileOfType(declaringType);
+            Path declaringSource = declInfo.generatedStub()
+                    ? sourceFileOfOwner(declaringType)
+                    : sourceFileOfType(declaringType);
             return new ResolvedCall(
                     true,
                     declaringBinary,
@@ -1536,7 +1538,9 @@ final class JavacSourceIndexer {
             }
             DeclarationInfo declInfo = inspectDeclaration(exec);
             String declaringBinary = elements.getBinaryName(declaringType).toString();
-            Path declaringSource = declInfo.generatedStub() ? null : sourceFileOfType(declaringType);
+            Path declaringSource = declInfo.generatedStub()
+                    ? sourceFileOfOwner(declaringType)
+                    : sourceFileOfType(declaringType);
             return new ResolvedCall(
                     false,
                     declaringBinary,
@@ -1589,7 +1593,9 @@ final class JavacSourceIndexer {
             }
             DeclarationInfo declInfo = inspectDeclaration(exec);
             String declaringBinary = elements.getBinaryName(declaringType).toString();
-            Path declaringSource = declInfo.generatedStub() ? null : sourceFileOfType(declaringType);
+            Path declaringSource = declInfo.generatedStub()
+                    ? sourceFileOfOwner(declaringType)
+                    : sourceFileOfType(declaringType);
             return new ResolvedCall(
                     false,
                     declaringBinary,
@@ -2301,6 +2307,17 @@ final class JavacSourceIndexer {
                 return null;
             }
             return analysisPath(typeRealPath, analysisPathsByReal);
+        }
+
+        /** {@code owner} とそれを囲む型を内側からたどり、最初に実ソースにある型のファイルを返す。 */
+        private Path sourceFileOfOwner(TypeElement owner) {
+            for (Element element = owner; element instanceof TypeElement type; element = type.getEnclosingElement()) {
+                Path file = sourceFileOfType(type);
+                if (file != null) {
+                    return file;
+                }
+            }
+            return null;
         }
 
         /** javac が {@code call} の呼び出し先に選んだ {@code exec} を、解決の結果にしてよいかを返す。 */

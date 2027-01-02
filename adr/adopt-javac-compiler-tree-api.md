@@ -27,12 +27,25 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
       - ローカルクラスとその member の型の `.class` にだけある生成 field に隠される field を使う呼び出しと method reference
       - 宣言元より上の superclass と interface のどれかに `.class` が無いために、選んだメソッドより適した overload が生成され得るメソッドの呼び出しと method reference。および、その呼び出しの戻り値を受け手にする呼び出しと method reference
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
+- **見える範囲と依存をたどった範囲**: 見えない project がある context では、javac の呼び出し先索引を見える範囲と依存をたどった範囲の 2 つ作り、見える範囲の結果を優先する。
+  - 依存をたどった範囲の結果が見えない project の型を指すときは捨てる。
+  - 依存をたどった範囲の索引だけが解決した呼び出しは、依存をたどった範囲の JavaParser で解決し直した結果を捨てる条件に当たるとき、javac の結果を使わず JavaParser の解決に回す。
+    - 対象は、受け手の型の違い、候補の絞り込みが変わる引数の違い、見えない project の型かその値を読む呼び出し、および method reference の扱いとする。
+  - 2 回の javac と見える範囲の JavaParser のどれも解決できない呼び出しは、javac の索引を使える context に限り、依存をたどった範囲の JavaParser で解決し直す。
+  - 解決し直した結果が次のどれかに当たるときは使わず、解決できない呼び出しの診断にする。
+    - 見えない project の型を指す。
+    - 受け手の型が 2 つの範囲で違う。ただし候補が 1 つのときは、選んだ method の宣言元が見える範囲の受け手の型か親にあれば使う。
+    - 候補が 2 つ以上あり、型が 2 つの範囲で違う引数について、2 つの型を渡せるかどうかが全ての候補で同じだと確認できない。
+    - 候補が 2 つ以上あり、受け手か引数の式が見えない project の型かその値を読み、受け手と引数の型が 2 つの範囲で一致すると確認できない。型が違っても候補の絞り込みが同じ引数は、一致と同じに扱う。
+  - method reference は、`java.lang.Object` の method への参照を scope の外として扱う。名前の合う method の組が 2 つの範囲で違うときと、組が同じで overload があり参照の対象の型が変わり得るときは捨てる。
+  - `publishEvent` の受け手と引数の式の型を見える範囲で求められないときは、依存をたどった範囲の同じ式で求める。2 つの範囲で型が食い違う式は使わず、引数の型が決まらないときは `JAVA_EVENT_UNRESOLVED` の診断を出す。
+  - 理由と詳しい扱いは、[解析エンジンの Design Doc の「見える範囲と依存をたどった範囲」](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#見える範囲と依存をたどった範囲) にある。
 - **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
   - `ArchitectureTest`（ArchUnit）で隔離を機械的にチェックする。
 - **対象コード非実行の境界**: javac は常に `-proc:none` と空ディレクトリの `-processorpath` で起動し、annotation processor と javac plugin を実行しない。
   - `ForwardingJavaFileManager` の `getClassLoader` でも対象 classpath のクラスローダーを返さず、生成 member スタブ化時の parse でも同じ制約を適用する。
   - 言語レベルは解析 context の設定から `--release` 相当へ写像する。
-- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context と到達可能な依存 context の `classesOutputs` から読む。
+- **生成 member のメモリ内スタブ補完**: ソースに無い生成 member は、自 context とその索引が使う範囲（見える範囲か依存をたどった範囲）の依存 context の `classesOutputs` から読む。
   - `.class` から宣言を組み立て、メモリ上の `JavaFileObject` に差し込んで javac に渡す。
   - interface、annotation 型、ローカルクラスとその member の型には、スタブを差し込まない。
   - スタブを差し込まない型の `.class` にだけあるメソッドは、同じ名前の宣言がソースに無くても記録し、記録に当たる呼び出しを javac 索引で不採用にする。constructor は、ローカルの型（ローカルクラス、ローカルの record と enum、それらの member の型）のうち明示の constructor を持つ型を記録の対象にする。
@@ -158,6 +171,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 外部の型を継承する匿名クラスの constructor は親型の constructor を `AttributionResolver` へ通し、線を出さない規則を維持する。
 - **フォールバックと観測性**: javac の索引を構築できない環境（JRE、非対応の言語レベル、構築時の実行例外）では fatal にしない。
   - `JAVA_JAVAC_UNAVAILABLE` warning（`omission` なし）を出して JavaParser の解決と救済で継続する。
+  - 見える範囲の索引だけが使えない context は、依存をたどった範囲の結果から見えない project の型を指すものを捨てて使い、context ごとに `JAVA_JAVAC_UNAVAILABLE` の warning を 1 件出す。
+  - この warning の message は、compile classpath に狭めた索引だけが使えないこと、理由、context id を含み、解析は失敗にならない。この context は stderr の要約行の `javacUnavailableContexts` に数えない。
   - `OutOfMemoryError` が実行時の例外に包まれて返った場合は、ラップを外して再送出し Core の heap 不足案内へ届ける。
   - 位置が一致しない call site は JavaParser の解決と救済へフォールバックし、stderr の `callSites=` 行に不一致件数（利用不可時は `unavailable`）を出力する。
 - **SootUp の範囲**: SootUp は型階層と実装候補の索引のまま変えない。
@@ -173,6 +188,8 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 | Eclipse JDT Core を追加する                                        | 解決精度は javac と同等                                                                        | 同梱する jar が大幅に増え、実行中 JDK とは別の release 向け API 切り替えに手間がかかる                                         |
 | 解析全体を javac へ全面的に置き換える                              | ソースの読み取りが 1 回で済む                                                                  | Spring 解析・呼び出し台帳・帰属規則の大規模な書き直しになり、後退リスクが大きい                                                |
 | バイトコード解析を主にする                                         | コンパイル済みの呼び出し先が正確                                                               | コンパイル済みの `.class` が必須になり、同一行の複数呼び出しを列まで区別できない                                               |
+| 依存をたどった範囲の索引 1 つのままにする                          | javac の実行が context あたり 1 回で済む                                                       | 見えない型への誤った線が診断なしで出る                                                                                         |
+| 見える範囲の索引 1 つだけにする                                    | javac の実行が context あたり 1 回で済む                                                       | 依存の signature（戻り値や引数の型）に見えない型がある呼び出しの線が欠ける                                                     |
 
 ## Consequences
 
@@ -187,6 +204,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - javac が誤って採用した呼び出しは、JavaParser の結果より優先される。
 - 解析 context ごとに javac を実行するため、解析時間と一時的なメモリ使用量が増える。
   - 索引の構築直後に `JavacTask` と構文木を解放してピークメモリを抑える。
+- 見えない project がある context では javac を 2 回実行するため、解析の時間が増える。
 - JavaParser と javac の 2 つの構文木の間で呼び出し位置の正規化を揃え続ける必要がある。
   - 位置の不一致件数を `callSites=` 行に記録して回帰を検知する。
 - 欠落か ERROR がある文では、javac が正しく解決できた呼び出しも JavaParser の解決と救済へ進み、解決できなければ診断が増える。
@@ -239,3 +257,21 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 書かれた型から宣言元までの途中のクラスの `.class` だけが欠け、宣言元より上の型の `.class` がそろう形では、生成されるメソッドがあっても宣言元のメソッドへの誤った線が出る。
     - 例は、`class A implements I` が `of(Object)` を持ち、`class M extends A` に `of(String)` が生成され、`class D extends M` で `D.of("x")` を呼ぶ形。`M` の `.class` だけが欠けると、`D.of("x")` は `A.of` への線になる。
   - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
+- javac が通らない入力では、範囲を狭めないときは線が出る呼び出しが、解決できない呼び出しの診断になり、strict の実行が失敗することがある。
+- lambda の引数の型に、見えない project の型と同じ単純名の型を書く呼び出しは、javac が通る入力でも、解決できない呼び出しの診断になることがある。
+- 見えない型と同じ単純名の型が受け手か引数の型の親にあり、引数に見えない型を含む overload の戻り値の型が違うと、javac が通る `k(h.g(this, null))` と `T v = h.g(this, null)` が失敗する。
+  - `allowIncompleteAnalysis` を指定しない実行で失敗する。
+- 引数の型を間違えて別の overload を指し得る呼び出しと method reference は、線を出さず診断にする。
+  - そのため、`allowIncompleteAnalysis` を指定しない実行が失敗する。
+- 見えない型が絡む呼び出しでどの宣言が選ばれるかを確認できない書き方では、正しい線が消えて解決できない呼び出しの診断になり、`allowIncompleteAnalysis` を指定しない実行が失敗する。
+  - 渡す値か呼び出す相手の型かその親と同じ単純名の見えない型があり、呼び出し先の引数に見えない型が含まれて見える範囲だけでは解決できないときに起きる。
+  - 依存の project がビルド済みでも起きるが、一部の形はビルドしていないときだけ起きる。
+  - 同じ条件のよく似た書き方では、範囲を狭めない解析が違う method への線を診断なしで出す。どの宣言が選ばれるかを確認できないときは、解決できない呼び出しの診断で知らせる。
+  - 当たる書き方と例は、[解析エンジンの Design Doc の「正しい線が失われる書き方」](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#正しい線が失われる書き方) にある。
+- 呼び出しを捨てても、依存の project がビルド済みのときは診断が出ない形がある。
+  - 例は `h.pick(null).o(this)`。
+- `java.lang.Object` の method を override した method への method reference は、override への線を出さない。
+  - 例は `p::toString`。
+- 見える範囲の javac の索引だけが使えない context では、誤った線が残ることがある。
+- 依存の project の型の親が、その project から見えない同じ名前の型と間違えられ、診断なしで listener へ線が出ることがある。
+  - 関連する issue は [#214](https://github.com/Fukuemon/depwalk/issues/214)。

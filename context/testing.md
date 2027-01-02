@@ -53,6 +53,7 @@ Gradle の model の取得（Tooling API、daemon、provider の配布）を、�
 | -------------------------------------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------- | ------------------ |
 | `TestGradleMultiProjectCLI`                                                            | E2E の CLI 層（`core/e2e/`）     | 実際の Core の CLI と Analyzer の jar の結合と、graph の全体の一致                       | E2E の job で動く  |
 | `MultiModuleFixtureEquivalenceTest`                                                    | Java の unit（`./gradlew test`） | fat jar を子のプロセスで起動し、自動 discovery と明示の override の graph が一致すること | Java の job で動く |
+| `GradleVisibilityScopeTest`                                                            | Java の unit（`./gradlew test`） | 依存の指定ごとの compile classpath の違いが、呼び出し先に反映されること                  | Java の job で動く |
 | `CredentialIsolationTest`                                                              | Java の unit（`./gradlew test`） | build logic の出力が、Protocol、stderr、生成物に漏れないこと                             | Java の job で動く |
 | `GradleCompatibilityMatrixTest`（task `gradleCompatibilityTest`、tag `gradle-compat`） | Java の unit（専用の task）      | anchor ごとの Gradle と daemon の JVM で、model を取得できること                         | 動かない           |
 
@@ -84,7 +85,9 @@ Gradle の model の取得（Tooling API、daemon、provider の配布）を、�
 ## Runtime Requirements
 
 - Go の unit テストと contract テストは、fake analyzer（任意の実行ファイル）で動くため、JVM を要らない。
-- 実際の Analyzer の jar を起動するのは、E2E と、Java の `MultiModuleFixtureEquivalenceTest` と `MissingJdkCompilerTest` である。いずれも Analyzer の JDK と build 済みの fat jar を要る。JDK のバージョンは `mise.toml` にある。
+- E2E と、Java の次のテストは、実際の Analyzer の jar を起動する。
+  - `MultiModuleFixtureEquivalenceTest`、`GradleVisibilityScopeTest`、`MissingJdkCompilerTest`
+- jar を起動するテストは、Analyzer の JDK と build 済みの fat jar を要る。JDK のバージョンは `mise.toml` にある。
   - Java の側は、`./gradlew test` が先に fat jar を作る。
   - CI は、JVM の要らない Go の job と、JDK と Gradle の build を使う Java と E2E の job に分ける。
 - `./gradlew test` は、実際の Gradle を起動するテストのために、ネットワークを要る。

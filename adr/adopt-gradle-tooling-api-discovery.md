@@ -46,7 +46,9 @@ Java Analyzer は、Gradle Tooling API を使い、対象の build の実効の 
 - 出典: [GradleModelDiscovery.java の validateModel](https://github.com/Fukuemon/depwalk/blob/8e5f43e8bb2fb2ea267bd5eeb27d691cfc255333/analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/discovery/GradleModelDiscovery.java#L134-L154)
 - Gradle の task と source の生成は実行しない。
 - `test` と名前付きの source set は、自動 discovery の対象にしない。
-- 各 project の `main` ごとに解析 context を作り、project の依存で到達できる context と classpath だけを型解決へつなぐ。
+- 各 project の `main` ごとに解析 context を作り、compile classpath の project の context と classpath だけを型解決へつなぐ。
+  - javac の索引を使えない context だけは、project の依存をたどって届く context まで型解決へつなぐ。
+  - 呼び出し先の javac の索引と、実行時の候補が使う範囲は、[解析エンジンの Design Doc](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#見える範囲と依存をたどった範囲) にある。
 
 ### 3. 解析するのは root build の project 階層だけにし、除外を観測できるようにする
 
@@ -137,3 +139,6 @@ discovery を明示的に保つ方針を守るため。
 - Tooling API の client、provider の binary、対象の Gradle、daemon JVM の互換の matrix を保守し続ける必要がある。
 - trusted でない build logic を安全に実行する sandbox は提供しない。
 - workspace の外の project の warning は件数だけを持ち、どの build のどの project を外したかを示さない。
+- included build に root の build と同じ path の project があるとき、正しくビルドできるコードで、診断なしに誤った呼び出し先への線が出る。
+  - build model は依存を project の path だけで返すので、どの build の project かを区別できない。依存していない root の build の同じ path の project が、見える範囲に入る。
+  - 直し方と直す時期は決まっていない。関連する issue は [#210](https://github.com/Fukuemon/depwalk/issues/210)。

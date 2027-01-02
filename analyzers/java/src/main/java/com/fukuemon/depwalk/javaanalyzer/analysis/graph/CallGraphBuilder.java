@@ -95,6 +95,7 @@ public final class CallGraphBuilder {
     private final SourceMethodIndex sourceMethodIndex;
     private final JavacCallIndex javacCallIndex;
     private final BuilderDefaults builderDefaults;
+    private final WideResolution wide;
     /** 現在処理中 CU の workspace 相対 path ({@link #process} が設定する)。 */
     private String currentPath;
     /**
@@ -115,6 +116,7 @@ public final class CallGraphBuilder {
      *     候補の救済に使う
      * @param reachableContextIds 自 context と Gradle project 依存で推移的に到達可能な context id の集合。
      *     救済候補の所有 context がこの集合に含まれない場合は救済を行わない
+     * @param wide compile classpath の project に狭めた parser が解決できない呼び出しの解決し直し
      */
     public CallGraphBuilder(
             Path workspaceRoot,
@@ -130,7 +132,9 @@ public final class CallGraphBuilder {
             Set<String> reachableContextIds,
             EventListenerIndex eventListenerIndex,
             CallablePassIndex callablePassIndex,
-            JavacCallIndex javacCallIndex) {
+            JavacCallIndex javacCallIndex,
+            WideResolution wide) {
+        this.wide = wide;
         this.workspaceRoot = workspaceRoot;
         this.sourceLocations = new SourceLocations(workspaceRoot);
         this.attributionResolver = attributionResolver;
@@ -154,6 +158,8 @@ public final class CallGraphBuilder {
                 eventListenerIndex,
                 reachableOwners,
                 diagnostics,
+                wide,
+                () -> currentPath,
                 this::edgeCallers);
         this.dispatchCandidates = new DispatchCandidateEdgeEmitter(
                 accumulator,
@@ -177,6 +183,9 @@ public final class CallGraphBuilder {
                 unresolvedCallClassifier,
                 diagnostics,
                 dispatchCandidates,
+                wide,
+                reachableOwners,
+                () -> currentPath,
                 new Recorder());
     }
 
@@ -488,41 +497,34 @@ public final class CallGraphBuilder {
         if (tryEmitFromJavac(mce, CallSiteId.CallKind.METHOD_CALL, ctx)) {
             return;
         }
-        ResolvedMethodDeclaration resolved;
-        SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly;
-        TypeSite receiverSite = null;
-        AttributionResult attribution = null;
-        MethodSymbol calleeSymbol = null;
-        String dispatch = null;
+        PreparedMethodCall prepared;
         try {
-            resolved = mce.resolve();
-            bytecodeOnly = BytecodeOnlyDeclarations.methodCandidate(resolved);
-            if (bytecodeOnly == null) {
-                TypeSite declaringSite = AttributionSites.typeSiteOf(resolved.declaringType());
-                receiverSite =
-                        AttributionSites.receiverSiteOf(mce, ctx.enclosingTypeNode(), resolved, declaringSite);
-                attribution = attributionResolver.resolveMethod(declaringSite, receiverSite);
-                if (!attribution.isOmitted()) {
-                    calleeSymbol = methodSymbols.buildMethodSymbol(attribution, resolved);
-                    dispatch = AttributionSites.dispatchOf(resolved);
-                }
-            }
+            prepared = prepareMethodCall(mce, ctx);
         } catch (RuntimeException | StackOverflowError e) {
             // resolve やシンボル構築に失敗した call は callable invocation 追跡の対象外
             // (CallableInvocationEdgeEmitter は解決済み宣言を前提とする)。
             ResolutionFailures.rethrowUnlessIsolable(e);
-            recordResolutionFailure(
-                    mce, CallSiteId.CallKind.METHOD_CALL, ctx,
-                    unresolvedCallClassifier.classifyMethodCall(
-                            mce, ctx.enclosingTypeNode(), e instanceof StackOverflowError),
-                    new PendingDiagnostic(
-                            "unresolved-method-call", mce.getNameAsString(),
-                            () -> diagnostics.metadataOf(
-                                    UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, mce.getScope().orElse(null),
-                                    "implicit-this")));
-            return;
+            prepared = wide.retry(currentPath, mce, node -> visibleOnly(prepareMethodCall(node, ctx), ctx));
+            if (prepared == null) {
+                recordResolutionFailure(
+                        mce, CallSiteId.CallKind.METHOD_CALL, ctx,
+                        unresolvedCallClassifier.classifyMethodCall(
+                                mce, ctx.enclosingTypeNode(), e instanceof StackOverflowError),
+                        new PendingDiagnostic(
+                                "unresolved-method-call", mce.getNameAsString(),
+                                () -> diagnostics.metadataOf(
+                                        UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, mce.getScope().orElse(null),
+                                        "implicit-this")));
+                return;
+            }
         }
-        callableInvocations.emit(mce, ctx, resolved);
+        ResolvedMethodDeclaration resolved = prepared.resolved();
+        SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly = prepared.bytecodeOnly();
+        TypeSite receiverSite = prepared.receiverSite();
+        AttributionResult attribution = prepared.attribution();
+        MethodSymbol calleeSymbol = prepared.calleeSymbol();
+        String dispatch = prepared.dispatch();
+        callableInvocations.emit(prepared.node(), ctx, resolved);
 
         if (bytecodeOnly != null) {
             // 型名 scope の static call を instance の合成 / 注入 member で解決しない
@@ -553,10 +555,45 @@ public final class CallGraphBuilder {
                 resolved,
                 dispatch,
                 receiverSite,
-                mce,
+                prepared.node(),
                 ctx,
                 callSite,
                 calleeSymbol.methodId());
+    }
+
+    private record PreparedMethodCall(
+            MethodCallExpr node,
+            ResolvedMethodDeclaration resolved,
+            SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly,
+            TypeSite receiverSite,
+            AttributionResult attribution,
+            MethodSymbol calleeSymbol,
+            String dispatch) {
+    }
+
+    private PreparedMethodCall prepareMethodCall(MethodCallExpr mce, WalkContext ctx) {
+        ResolvedMethodDeclaration resolved = mce.resolve();
+        SootUpTypeHierarchyIndex.MethodCandidate bytecodeOnly = BytecodeOnlyDeclarations.methodCandidate(resolved);
+        TypeSite receiverSite = null;
+        AttributionResult attribution = null;
+        MethodSymbol calleeSymbol = null;
+        String dispatch = null;
+        if (bytecodeOnly == null) {
+            TypeSite declaringSite = AttributionSites.typeSiteOf(resolved.declaringType());
+            receiverSite = AttributionSites.receiverSiteOf(mce, ctx.enclosingTypeNode(), resolved, declaringSite);
+            attribution = attributionResolver.resolveMethod(declaringSite, receiverSite);
+            if (!attribution.isOmitted()) {
+                calleeSymbol = methodSymbols.buildMethodSymbol(attribution, resolved);
+                dispatch = AttributionSites.dispatchOf(resolved);
+            }
+        }
+        return new PreparedMethodCall(mce, resolved, bytecodeOnly, receiverSite, attribution, calleeSymbol, dispatch);
+    }
+
+    /** 解決し直した結果が見えない project の型を指すときは {@code null} にして捨てる。 */
+    private PreparedMethodCall visibleOnly(PreparedMethodCall prepared, WalkContext ctx) {
+        TypeSite declaringSite = AttributionSites.typeSiteOf(prepared.resolved().declaringType());
+        return wide.hides(declaringSite, reachableOwners) ? null : prepared;
     }
 
     private record PreparedConstructorCall(
@@ -582,14 +619,18 @@ public final class CallGraphBuilder {
             if (javaParserFirst && tryEmitFromJavac(oce, CallSiteId.CallKind.OBJECT_CREATION, ctx)) {
                 return;
             }
-            recordResolutionFailure(
-                    oce, CallSiteId.CallKind.OBJECT_CREATION, ctx,
-                    unresolvedCallClassifier.classifyObjectCreation(oce, e instanceof StackOverflowError),
-                    new PendingDiagnostic(
-                            "unresolved-constructor-call", oce.getTypeAsString(),
-                            () -> diagnostics.metadataOf(
-                                    UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, oce.getScope().orElse(null), "none")));
-            return;
+            prepared = wide.retry(currentPath, oce, node -> visibleConstructorCall(node.resolve()));
+            if (prepared == null) {
+                recordResolutionFailure(
+                        oce, CallSiteId.CallKind.OBJECT_CREATION, ctx,
+                        unresolvedCallClassifier.classifyObjectCreation(oce, e instanceof StackOverflowError),
+                        new PendingDiagnostic(
+                                "unresolved-constructor-call", oce.getTypeAsString(),
+                                () -> diagnostics.metadataOf(
+                                        UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, oce.getScope().orElse(null),
+                                        "none")));
+                return;
+            }
         }
         emitConstructorCall(prepared, oce, ctx, CallSiteId.CallKind.OBJECT_CREATION);
     }
@@ -641,17 +682,28 @@ public final class CallGraphBuilder {
             prepared = prepareConstructorCall(ecis.resolve());
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
-            recordResolutionFailure(
-                    ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx,
-                    unresolvedCallClassifier.classifyExplicitConstructorInvocation(
-                            ecis, ctx.enclosingTypeNode(), e instanceof StackOverflowError),
-                    new PendingDiagnostic(
-                            "unresolved-constructor-call", ecis.isThis() ? "this" : "super",
-                            () -> diagnostics.metadataOf(
-                                    UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, null, ecis.isThis() ? "this" : "super")));
-            return;
+            prepared = wide.retry(currentPath, ecis, node -> visibleConstructorCall(node.resolve()));
+            if (prepared == null) {
+                recordResolutionFailure(
+                        ecis, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION, ctx,
+                        unresolvedCallClassifier.classifyExplicitConstructorInvocation(
+                                ecis, ctx.enclosingTypeNode(), e instanceof StackOverflowError),
+                        new PendingDiagnostic(
+                                "unresolved-constructor-call", ecis.isThis() ? "this" : "super",
+                                () -> diagnostics.metadataOf(
+                                        UnresolvedDiagnostics.PHASE_BYTECODE_RESCUE, e, null,
+                                        ecis.isThis() ? "this" : "super")));
+                return;
+            }
         }
         emitConstructorCall(prepared, ecis, ctx, CallSiteId.CallKind.EXPLICIT_CONSTRUCTOR_INVOCATION);
+    }
+
+    /** 解決し直した constructor の型が見えない project にあるときは {@code null} にして捨てる。 */
+    private PreparedConstructorCall visibleConstructorCall(ResolvedConstructorDeclaration resolved) {
+        return wide.hides(AttributionSites.typeSiteOf(resolved.declaringType()), reachableOwners)
+                ? null
+                : prepareConstructorCall(resolved);
     }
 
     private PreparedConstructorCall prepareConstructorCall(ResolvedConstructorDeclaration resolved) {
@@ -905,7 +957,8 @@ public final class CallGraphBuilder {
             return true;
         }
         JavacCallIndex.ResolvedCall resolved = javacCallIndex.find(key).orElse(null);
-        if (resolved == null) {
+        // constraint: 依存をたどった範囲の javac は、見えない型を読んで overload を選ぶことがある。
+        if (resolved == null || javacCallIndex.isReachableOnly(key) && wide.mistakes(currentPath, callNode)) {
             return false;
         }
         if (resolved.arrayConstructorReference()) {
