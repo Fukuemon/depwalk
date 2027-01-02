@@ -92,20 +92,14 @@ final class EventEdgeEmitter {
         if (!publisherReceiver) {
             return;
         }
-        boolean argumentUnresolved = false;
-        List<String> eventTypes = List.of();
+        List<String> eventTypes;
         try {
-            ResolvedType argType = mce.getArgument(0).calculateResolvedType();
-            if (argType.isReferenceType()) {
-                eventTypes = typeAndAncestors(mce.getArgument(0), argType.asReferenceType());
-            }
-            // 解決できた非 reference 引数 (null literal / primitive) はイベントではない。
-            // 解決自体は成功しているため、診断は出さず黙って対象外にする。
+            eventTypes = eventTypesOf(mce.getArgument(0));
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
-            argumentUnresolved = true;
+            eventTypes = wide.inReachable(currentPath.get(), mce.getArgument(0), this::eventTypesOf);
         }
-        if (argumentUnresolved) {
+        if (eventTypes == null) {
             // outcome ledger の外の advisory 診断。call site 自体の終端は通常経路が分類する。
             diagnostics.reportEventUnresolved(mce, ctx.callerMethodIds());
             return;
@@ -153,13 +147,23 @@ final class EventEdgeEmitter {
         }
     }
 
-    /** receiver の静的型が {@code ApplicationEventPublisher} またはその subtype かを判定する。 */
+    /** 解決できた非 reference の引数 (null literal / primitive) はイベントではないので、空を返す。 */
+    private List<String> eventTypesOf(Expression argument) {
+        ResolvedType type = argument.calculateResolvedType();
+        return type.isReferenceType() ? typeAndAncestors(argument, type.asReferenceType()) : List.of();
+    }
+
+    /**
+     * receiver の静的型が {@code ApplicationEventPublisher} またはその subtype かを判定する。見える範囲で型を
+     * 求められないときは、依存をたどった範囲の同じ式で判定する。
+     */
     private boolean isEventPublisher(Expression scope) {
         try {
             return isEventPublisherType(scope, scope.calculateResolvedType());
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
-            return false;
+            return Boolean.TRUE.equals(wide.inReachable(currentPath.get(), scope,
+                    same -> isEventPublisherType(same, same.calculateResolvedType())));
         }
     }
 

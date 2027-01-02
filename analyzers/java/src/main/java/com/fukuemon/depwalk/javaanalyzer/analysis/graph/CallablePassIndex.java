@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * workspace method の parameter から、そこへ渡された callable への 1 hop の対応表。
@@ -51,7 +52,7 @@ public final class CallablePassIndex {
      * (invocation 側は宣言 parameter の index しか引かない) ため、可変長へ渡した callable は
      * 設計上未追跡のまま。
      */
-    public void accept(CompilationUnit unit) {
+    public void accept(CompilationUnit unit, WideResolution wide, String path) {
         for (MethodCallExpr call : unit.findAll(MethodCallExpr.class)) {
             String targetId = null;
             for (int i = 0; i < call.getArguments().size(); i++) {
@@ -61,9 +62,9 @@ public final class CallablePassIndex {
                 }
                 try {
                     if (targetId == null) {
-                        targetId = methodIdOf(call.resolve());
+                        targetId = orReachable(wide, path, call, resolved -> methodIdOf(resolved.resolve()));
                     }
-                    CallableTarget callable = targetOf(argument);
+                    CallableTarget callable = orReachable(wide, path, argument, CallablePassIndex::targetOf);
                     if (callable != null) {
                         targetsByParameter
                                 .computeIfAbsent(parameterKey(targetId, i), key -> new ArrayList<>())
@@ -74,6 +75,24 @@ public final class CallablePassIndex {
                     // 渡している call site 自体は必要なら通常経路が診断する。
                 }
             }
+        }
+    }
+
+    /**
+     * {@code attempt} を {@code node} で実行し、解決に失敗したら依存をたどった範囲の同じ式で実行する。
+     * そこでも失敗したら、見える範囲の例外を投げる。
+     */
+    private static <N extends Node, R> R orReachable(
+            WideResolution wide, String path, N node, Function<N, R> attempt) {
+        try {
+            return attempt.apply(node);
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            R reachable = wide.inReachable(path, node, attempt);
+            if (reachable == null) {
+                throw e;
+            }
+            return reachable;
         }
     }
 

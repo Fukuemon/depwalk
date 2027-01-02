@@ -802,6 +802,92 @@ class HiddenProjectTypeTest {
     }
 
     // constraint: overload の戻り値に見えない型を置くと、見える範囲の javac は文を不採用にする。
+    /** {@code a.Hn} は、見えない型を署名に持つ overload で、見える範囲の parser が解決できない呼び出しを作る。 */
+    private static Build overloadedEvents(String p2Method) {
+        Build base = events("");
+        Map<String, String> p0 = new LinkedHashMap<>(base.p0());
+        p0.put("q/Foo.java", FOO);
+        Map<String, String> p1 = new LinkedHashMap<>(base.p1());
+        p1.put("a/Em.java", "package a; public class Em extends Ei {}");
+        p1.put("a/Hn.java", "package a; import org.springframework.context.ApplicationEventPublisher;"
+                + " public class Hn {"
+                + " public ApplicationEventPublisher pub(java.util.List<q.Foo> l) { return null; }"
+                + " public ApplicationEventPublisher pu2() { return null; }"
+                + " public ApplicationEventPublisher pu2(q.Foo f) { return null; }"
+                + " public Ei ev2() { return null; } public Ei ev2(q.Foo f) { return null; }"
+                + " public Ei ev4(java.util.List<q.Foo> l) { return null; } }");
+        Map<String, String> p2 = Map.of("d/Use.java", "package d; import a.*;"
+                + " import org.springframework.context.ApplicationEventPublisher;"
+                + " public class Use { " + p2Method + " }");
+        return new Build(p0, p1, p2);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "void u(Hn h, Thread t) { h.pu2().publishEvent(t); }",
+            "void u(Hn h, Thread t) { h.pub(null).publishEvent(t); }",
+            "void u(Hn h, Thread t) { var p = h.pub(null); p.publishEvent(t); }",
+    })
+    @DisplayName("publisher の型を見える範囲で求められなくても、listener への線は残る")
+    void publisherUnresolvedInVisibleScopeKeepsListeners(String method) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(overloadedEvents(method), false);
+
+        assertEquals(List.of("q.L#ot(java.lang.Thread)"), listenerEdges(ran), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "void u(ApplicationEventPublisher p, Hn h) { p.publishEvent(h.ev2()); }",
+            "void u(ApplicationEventPublisher p, Hn h) { p.publishEvent(h.ev4(null)); }",
+            "void u(ApplicationEventPublisher p, Hn h) { var e = h.ev4(null); p.publishEvent(e); }",
+            "void u(ApplicationEventPublisher p, Ei e, Em f, boolean b) { p.publishEvent(b ? e : f); }",
+    })
+    @DisplayName("event の型を見える範囲で求められなくても、listener への線は残る")
+    void eventUnresolvedInVisibleScopeKeepsListeners(String method) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(overloadedEvents(method), false);
+
+        assertEquals(List.of("q.L#oi(q.EvI)"), listenerEdges(ran), ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("親に同じ単純名の型が 2 つあっても、両方の先の listener へ線が出る")
+    void parentsSharingSimpleNameAreBothFollowed() throws Exception {
+        Build base = events("");
+        Map<String, String> p1 = new LinkedHashMap<>(base.p1());
+        p1.put("ah/I.java", "package ah; public interface I extends q.EvI {}");
+        p1.put("b/I.java", "package b; public interface I extends q.Marker {}");
+        Map<String, String> p2 = new LinkedHashMap<>();
+        p2.put("d/E.java", "package d; public class E implements ah.I, b.I {}");
+        p2.put("d/Use.java", "package d; import org.springframework.context.ApplicationEventPublisher;"
+                + " public class Use { void u(ApplicationEventPublisher p, E e) { p.publishEvent(e); } }");
+
+        AnalysisTestSupport.Ran ran = analyze(new Build(base.p0(), p1, p2), false);
+
+        assertEquals(List.of("q.L#oi(q.EvI)"), listenerEdges(ran), ran.records().toString());
+    }
+
+    /** {@code a.C} の overload は見えない型を署名に持ち、{@code d.Use} の同名の method の呼び出しに関わる。 */
+    private static Build inheritedOverload(String p2Body) {
+        return new Build(
+                Map.of("q/Foo.java", FOO),
+                Map.of("a/C.java", "package a; public class C {"
+                        + " public void cb(q.Foo f, int n, int m) {} }"),
+                Map.of("d/Use.java", "package d; public class Use extends a.C { " + p2Body + " }"));
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("継承した overload に見えない型があっても、渡した lambda と method 参照への線は残る")
+    void callablePassedToOverloadedMethodStaysTracked(boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(inheritedOverload(
+                "void m() { cb(() -> u(), \"x\"); } void n() { cb(this::u, \"x\"); }"
+                        + " void cb(Runnable r, String s) { r.run(); } void u() {}"), built);
+
+        assertTrue(edges(ran).containsAll(List.of(
+                "d.Use#cb(java.lang.Runnable,java.lang.String) -> d.Use#m()",
+                "d.Use#cb(java.lang.Runnable,java.lang.String) -> d.Use#u()")), ran.records().toString());
+    }
+
     private static Build widened(Map<String, String> p0, String visibleOwn, String argument) {
         Map<String, String> hidden = new LinkedHashMap<>(p0);
         hidden.put("q/Foo.java", FOO);

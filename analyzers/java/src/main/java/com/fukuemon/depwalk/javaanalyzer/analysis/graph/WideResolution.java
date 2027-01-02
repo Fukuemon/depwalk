@@ -33,7 +33,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -163,24 +162,30 @@ public final class WideResolution {
             collectAncestors(null, reachable, seen, result);
             return;
         }
-        Map<String, ResolvedReferenceType> reachableParents = new LinkedHashMap<>();
-        reachable.getAncestors(true)
-                .forEach(parent -> reachableParents.put(simpleNameOf(parent), parent));
+        List<ResolvedReferenceType> reachableParents = new ArrayList<>(reachable.getAncestors(true));
+        Set<String> unmatched = new HashSet<>();
         for (ResolvedReferenceType parent : visible.getAncestors(true)) {
-            ResolvedReferenceType same = reachableParents.remove(simpleNameOf(parent));
+            ResolvedReferenceType same = reachableParents.stream()
+                    .filter(candidate -> candidate.getQualifiedName().equals(parent.getQualifiedName()))
+                    .findFirst()
+                    .orElse(null);
+            if (same == null) {
+                unmatched.add(simpleNameOf(parent));
+            } else {
+                reachableParents.remove(same);
+            }
             if (seen.add(parent.getQualifiedName())) {
                 result.add(parent);
                 parent.getTypeDeclaration().ifPresent(declaration -> collectReadingDependencies(
                         declaration,
-                        same != null && same.getQualifiedName().equals(parent.getQualifiedName())
-                                ? same.getTypeDeclaration().orElse(declaration)
-                                : declaration,
+                        same != null ? same.getTypeDeclaration().orElse(declaration) : declaration,
                         seen,
                         result));
             }
         }
-        for (ResolvedReferenceType parent : reachableParents.values()) {
-            if (seen.add(parent.getQualifiedName())) {
+        // constraint: 見える範囲で別の型に結び付いた単純名の親は、見えない同名の型なので足さない。
+        for (ResolvedReferenceType parent : reachableParents) {
+            if (!unmatched.contains(simpleNameOf(parent)) && seen.add(parent.getQualifiedName())) {
                 result.add(parent);
                 parent.getTypeDeclaration()
                         .ifPresent(declaration -> collectAncestors(null, declaration, seen, result));
@@ -193,16 +198,19 @@ public final class WideResolution {
             ResolvedReferenceTypeDeclaration reachable,
             Set<String> seen,
             List<ResolvedReferenceType> result) {
-        Map<String, ResolvedReferenceType> visibleParents = new HashMap<>();
+        List<ResolvedReferenceType> visibleParents = new ArrayList<>();
         // constraint: 依存の project の型の親は、そのファイルの範囲で名前が決まるので、見える範囲と比べない。
         if (visible != null && isOwn(AttributionSites.typeSiteOf(visible))) {
-            visible.getAncestors(true)
-                    .forEach(parent -> visibleParents.put(simpleNameOf(parent), parent));
+            visibleParents.addAll(visible.getAncestors(true));
         }
         for (ResolvedReferenceType parent : reachable.getAncestors(true)) {
-            ResolvedReferenceType same = visibleParents.get(simpleNameOf(parent));
+            ResolvedReferenceType same = visibleParents.stream()
+                    .filter(candidate -> candidate.getQualifiedName().equals(parent.getQualifiedName()))
+                    .findFirst()
+                    .orElse(null);
             // constraint: 依存をたどった範囲では、親の単純名が、見えない同名の型に結び付くことがある。
-            if (same != null && !same.getQualifiedName().equals(parent.getQualifiedName())) {
+            if (same == null && visibleParents.stream()
+                    .anyMatch(candidate -> simpleNameOf(candidate).equals(simpleNameOf(parent)))) {
                 continue;
             }
             if (seen.add(parent.getQualifiedName())) {

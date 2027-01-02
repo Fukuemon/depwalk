@@ -318,10 +318,10 @@ public final class AnalysisRunner {
             // 解決できない listener 宣言は accept 内で索引から漏れる (宣言自身の解決
             // 失敗は second pass の通常診断として現れる)。
             eventListenerIndex.accept(unit);
-            callablePassIndex.accept(unit);
+            WideResolution wide = wideByContext.get(contextByFile.get(file).id());
+            String widePath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
+            callablePassIndex.accept(unit, wide, widePath);
             try {
-                WideResolution wide = wideByContext.get(contextByFile.get(file).id());
-                String widePath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
                 springDiIndex.accept(unit, reachableScope(wide, widePath));
             } catch (RuntimeException | LinkageError | StackOverflowError e) {
                 ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
