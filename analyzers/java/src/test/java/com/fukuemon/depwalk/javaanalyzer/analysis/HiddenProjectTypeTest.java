@@ -683,6 +683,25 @@ class HiddenProjectTypeTest {
                 edges(ran), ran.records().toString());
     }
 
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("lambda の引数に見えない型と同じ単純名の型を書いても、別の overload へ線を出さない")
+    void lambdaParameterNamedLikeHiddenTypeDoesNotPickOtherOverload(boolean built) throws Exception {
+        Build build = new Build(
+                Map.of("d/Own0.java", "package d; public class Own0 {}", "q/Foo.java", FOO),
+                Map.of("ext/Own0.java", "package ext; public class Own0 {}",
+                        "a/F1.java", "package a; public interface F1 { void a(ext.Own0 o); }",
+                        "a/F2.java", "package a; public interface F2 { void a(d.Own0 o); }",
+                        "a/A.java", "package a; import q.*; public class A { public int m(Foo f) { return 0; }"
+                                + " public void m(F1 f, int n) {} public void m(F2 f, int n) {} }"),
+                Map.of("d/Use.java", "package d; import a.*; import ext.*; public class Use {"
+                        + " void u(A a) { a.m((Own0 o) -> {}, 1); int k = Gen.V; } }"));
+
+        AnalysisTestSupport.Ran ran = analyze(build, built);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("a.A#m(a.F2")), ran.records().toString());
+    }
+
     private static void assertSpringEdge(AnalysisTestSupport.Ran ran, String callee) {
         assertNoMissingBean(ran);
         assertTrue(ran.byType("callEdge").stream()
