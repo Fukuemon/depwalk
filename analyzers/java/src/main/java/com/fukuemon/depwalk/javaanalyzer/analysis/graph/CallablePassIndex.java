@@ -64,7 +64,9 @@ public final class CallablePassIndex {
                     if (targetId == null) {
                         targetId = calleeIdOf(wide, path, call);
                     }
-                    CallableTarget callable = orReachable(wide, path, argument, CallablePassIndex::targetOf);
+                    CallableTarget callable = argument instanceof MethodReferenceExpr reference
+                            ? referenceTargetOf(wide, path, reference)
+                            : orReachable(wide, path, argument, CallablePassIndex::targetOf);
                     if (callable != null) {
                         targetsByParameter
                                 .computeIfAbsent(parameterKey(targetId, i), key -> new ArrayList<>())
@@ -75,6 +77,25 @@ public final class CallablePassIndex {
                     // 渡している call site 自体は必要なら通常経路が診断する。
                 }
             }
+        }
+    }
+
+    /** 見える範囲で解決できない method 参照の先は、本体の走査と同じ判定で依存をたどった範囲に求める。 */
+    private static CallableTarget referenceTargetOf(WideResolution wide, String path, MethodReferenceExpr reference) {
+        try {
+            return targetOf(reference);
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            CallableTarget reachable = wide.retry(path, reference, same -> {
+                if (!(same.resolve() instanceof ResolvedMethodDeclaration method)) {
+                    return targetOf(same);
+                }
+                return targetOf(ScopeAgreement.visibleOverride(reference, method).orElse(method));
+            });
+            if (reachable == null) {
+                throw e;
+            }
+            return reachable;
         }
     }
 
@@ -149,13 +170,7 @@ public final class CallablePassIndex {
     private static CallableTarget referenceTarget(MethodReferenceExpr reference) {
         Object resolved = reference.resolve();
         if (resolved instanceof ResolvedMethodDeclaration method) {
-            List<String> parameterTypes = new ArrayList<>();
-            for (int i = 0; i < method.getNumberOfParams(); i++) {
-                parameterTypes.add(BinaryNames.erasureOf(method.getParam(i).getType()));
-            }
-            return new CallableTarget(
-                    BinaryNames.declaringTypeOf(method), method.getName(),
-                    List.copyOf(parameterTypes));
+            return targetOf(method);
         }
         if (resolved instanceof ResolvedConstructorDeclaration constructor) {
             List<String> parameterTypes = new ArrayList<>();
@@ -168,6 +183,15 @@ public final class CallablePassIndex {
                     List.copyOf(parameterTypes));
         }
         return null;
+    }
+
+    private static CallableTarget targetOf(ResolvedMethodDeclaration method) {
+        List<String> parameterTypes = new ArrayList<>();
+        for (int i = 0; i < method.getNumberOfParams(); i++) {
+            parameterTypes.add(BinaryNames.erasureOf(method.getParam(i).getType()));
+        }
+        return new CallableTarget(
+                BinaryNames.declaringTypeOf(method), method.getName(), List.copyOf(parameterTypes));
     }
 
     /** lambda 式を字句的に囲む method または constructor。 */

@@ -977,18 +977,112 @@ class HiddenProjectTypeTest {
         assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith("-> d.Use#m()")), ran.records().toString());
     }
 
-    @ParameterizedTest(name = "built={0}")
-    @ValueSource(booleans = {false, true})
-    @DisplayName("見える型だけが override する Object の method への参照は、解決できないにしない")
-    void referenceToObjectMethodOverriddenByVisibleTypeIsResolved(boolean built) throws Exception {
-        Build build = referenceArgument("public class Use { void u(A a, Own0 p) { a.sf(p::toString, null); } }");
+    private static Build referenceHandedToOverload(String p2Use, String extMembers, String dMembers) {
+        return new Build(
+                Map.of("d/Own0.java", "package d; public class Own0 { " + dMembers + " }", "q/Foo.java", FOO),
+                Map.of("ext/Own0.java", "package ext; public class Own0 { " + extMembers + " }",
+                        "a/H.java", "package a; import java.util.List; public class H<T> {"
+                                + " public void app(java.util.function.Function<T, Integer> f, List<q.Foo> l) {} }",
+                        "a/A.java", "package a; import java.util.List; import java.util.function.*; public class A {"
+                                + " public <T> void gk(Function<T, Integer> f, T t, List<q.Foo> l) {}"
+                                + " public void sf(Supplier<Object> s, List<q.Foo> l) { s.get(); }"
+                                + " public void fn(Function<ext.Own0, Integer> f, List<q.Foo> l) {} }"),
+                Map.of("d/Use.java", "package d; import a.*; import ext.*; " + p2Use));
+    }
+
+    private static final String TWO_O = "Integer o(ext.Own0 x) { return 0; } Integer o(Object x) { return 0; } ";
+
+    @ParameterizedTest(name = "{0}, built={1}")
+    @CsvSource(delimiter = '|', value = {
+            "public class Use extends Own0 { @ void u(A a, Own0 p) { a.gk(this::o, p, null); } } | false",
+            "public class Use extends Own0 { @ void u(A a, Own0 p) { a.gk(this::o, p, null); } } | true",
+            "public class Use { @ void u(A a, Own0 p) { a.gk(this::o, p, null); } } | false",
+            "public class Use extends Own0 { @ void u(A a, Own0 p, boolean b) { a.gk(b ? this::o : null, p, null); } }"
+                    + " | false",
+            "public class Use extends Own0 { @ void u(H<Own0> h) { h.app(this::o, null); } } | false",
+            "public class Use { Integer o(Own0 x) { return 0; } Integer o(Object x) { return 0; }"
+                    + " void u(A a) { a.fn(this::o, null); } } | false",
+    })
+    @DisplayName("参照を渡す呼び出しの型が取り違えられているときは、別の overload への参照の線を出さない")
+    void mistypedReferenceDoesNotPickOtherOverload(String use, boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran =
+                analyze(referenceHandedToOverload(use.replace("@ ", TWO_O), "", ""), built);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.endsWith("#o(java.lang.Object)")),
+                ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}, built={1}")
+    @CsvSource(delimiter = '|', value = {
+            "public class Use { void u(A a, Own0 p) { a.gk(Box::new, p, null); } } | false",
+            "public class Use { void u(A a, Own0 p) { a.gk(Box::new, p, null); } } | true",
+    })
+    @DisplayName("参照を渡す呼び出しの型が取り違えられているときは、別の constructor への参照の線を出さない")
+    void mistypedReferenceDoesNotPickOtherConstructor(String use, boolean built) throws Exception {
+        Build build = referenceHandedToOverload(use, "", "");
         Map<String, String> p1 = new HashMap<>(build.p1());
-        p1.put("ext/Own0.java", "package ext; public class Own0 { public String toString() { return null; } }");
+        p1.put("a/A.java", "package a; import java.util.List; public class A {"
+                + " public <T> void gk(java.util.function.Function<T, Object> f, T t, List<q.Foo> l) {} }");
+        Map<String, String> p2 = new HashMap<>(build.p2());
+        p2.put("d/Box.java", "package d; public class Box { Box(ext.Own0 x) {} Box(Object x) {} }");
 
-        AnalysisTestSupport.Ran ran = analyze(new Build(build.p0(), p1, build.p2()), built);
+        AnalysisTestSupport.Ran ran = analyze(new Build(build.p0(), p1, p2), built);
 
-        assertTrue(ran.byType("diagnostic").stream()
-                        .noneMatch(record -> "JAVA_UNRESOLVED_SYMBOL".equals(record.get("code"))),
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.endsWith("d.Box#<init>(java.lang.Object)")),
+                ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "a.gs(this::m, p, null);",
+            "a.gu(this::m, Integer.valueOf(1), p, null);",
+    })
+    @DisplayName("参照の対象の型を決めない引数が取り違えられていても、参照の線は出る")
+    void unrelatedMistypedArgumentKeepsReferenceEdge(String statement) throws Exception {
+        Build build = referenceHandedToOverload(
+                "public class Use extends Own0 { int m() { return 0; } int m(int i) { return 0; }"
+                        + " void u(A a, Own0 p) { " + statement + " } }", "", "");
+        Map<String, String> p1 = new HashMap<>(build.p1());
+        p1.put("a/A.java", "package a; import java.util.List; import java.util.function.*; public class A {"
+                + " public <T> void gs(Supplier<Object> s, T t, List<q.Foo> l) {}"
+                + " public <T, U> void gu(Supplier<T> s, T t, U u, List<q.Foo> l) {} }");
+
+        AnalysisTestSupport.Ran ran = analyze(new Build(build.p0(), p1, build.p2()), false);
+
+        assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith("-> d.Use#m()")), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}, built={1}")
+    @CsvSource(delimiter = '|', value = {
+            "public class Use { void u(A a) { a.sf(Own0::x, null); } } | false",
+            "public class Use extends Own0 { void u(A a) { a.sf(this::toString, null); } } | false",
+    })
+    @DisplayName("参照を呼ぶ線は、見えない型の method へ出さない")
+    void referencedCallableDoesNotReachHiddenType(String use, boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(referenceHandedToOverload(
+                use,
+                "public static String x() { return null; }",
+                "public static int x() { return 0; } public String toString() { return null; }"), built);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("-> d.Own0#")), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}, built={1}")
+    @CsvSource(delimiter = '|', value = {
+            "public class Use { void u(A a, Own0 p) { a.sf(p::toString, null); } } | false",
+            "public class Use { void u(A a, Own0 p) { a.sf(p::toString, null); } } | true",
+            "public class Use extends Own0 { void u(A a) { a.sf(this::toString, null); } } | false",
+            "public class Use extends Own0 { void u(A a) { a.sf(this::toString, null); } } | true",
+    })
+    @DisplayName("見える型だけが override する Object の method への参照は、override への線が出る")
+    void referenceToObjectMethodOverriddenByVisibleTypeHasEdge(String use, boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(referenceHandedToOverload(
+                use, "public String toString() { return null; }", ""), built);
+
+        assertTrue(edges(ran).contains("d.Use#u(a.A" + (use.contains("Own0 p") ? ",ext.Own0" : "")
+                + ") -> ext.Own0#toString()"), ran.records().toString());
+        assertTrue(edges(ran).contains(
+                        "a.A#sf(java.util.function.Supplier,java.util.List) -> ext.Own0#toString()"),
                 ran.records().toString());
     }
 

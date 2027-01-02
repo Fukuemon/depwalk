@@ -5,6 +5,9 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailure
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.ConditionalExpr;
+import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -15,7 +18,9 @@ import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.resolution.MethodUsage;
+import com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedMethodLikeDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
 import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.github.javaparser.resolution.types.ResolvedType;
@@ -194,22 +199,126 @@ final class ScopeAgreement {
     }
 
     /**
-     * method 参照の受け手の型を取り違えても、別の method への線にならないかを返す。選んだ method が
-     * {@code java.lang.Object} の宣言であるか、名前の合う method の組が 2 つの範囲で同じときに当たる。
-     * 判定できないときは {@code false}。
+     * method 参照を依存をたどった範囲で解決した結果が、型の取り違えで別の method を指し得るかを返す。
+     * {@code java.lang.Object} の宣言は {@code false}、名前の合う method の組が 2 つの範囲で違えば
+     * {@code true}、組が同じで overload があれば参照を渡す呼び出しの型で決める。
+     *
+     * @return 組を求められず判定できないときは空
      */
-    static boolean referenceUnaffected(MethodReferenceExpr visible, MethodReferenceExpr reachable) {
+    static Optional<Boolean> referenceMistaken(MethodReferenceExpr visible, MethodReferenceExpr reachable) {
         // constraint: java.lang.Object の method は scope の外なので、線を出さない。
-        if (Boolean.TRUE.equals(attempt(() -> reachable.resolve().declaringType().getQualifiedName()
-                .equals("java.lang.Object")))) {
-            return true;
+        if (isObjectMethod(attempt(reachable::resolve))) {
+            return Optional.of(false);
         }
-        Set<String> candidates = attempt(() -> methodsNamedBy(visible));
-        return candidates != null && !candidates.isEmpty()
-                && candidates.equals(attempt(() -> methodsNamedBy(reachable)));
+        Set<String> candidates = attempt(() -> signaturesNamedBy(visible));
+        Set<String> others = attempt(() -> signaturesNamedBy(reachable));
+        if (candidates == null || others == null || candidates.isEmpty() || others.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(!candidates.equals(others)
+                || candidates.size() > 1 && consumerMistyped(visible, reachable));
     }
 
-    private static Set<String> methodsNamedBy(MethodReferenceExpr reference) {
+    /**
+     * 依存をたどった範囲が {@code java.lang.Object} の method を選んだ参照で、見える範囲の受け手の型が
+     * ただ 1 つの override を持つときに、その宣言を返す。
+     */
+    static Optional<ResolvedMethodDeclaration> visibleOverride(
+            MethodReferenceExpr visible, ResolvedMethodDeclaration reachable) {
+        return isObjectMethod(reachable) ? soleOverride(visible) : Optional.empty();
+    }
+
+    /** 見える範囲の受け手の型で、参照の名前に合う method が {@code java.lang.Object} の override 1 つだけなら返す。 */
+    static Optional<ResolvedMethodDeclaration> soleOverride(MethodReferenceExpr visible) {
+        List<ResolvedMethodDeclaration> named = attempt(() -> methodsNamedBy(visible));
+        return named != null && named.size() == 1 && !isObjectMethod(named.get(0))
+                ? Optional.of(named.get(0))
+                : Optional.empty();
+    }
+
+    private static boolean isObjectMethod(ResolvedMethodDeclaration method) {
+        return method != null && Boolean.TRUE.equals(attempt(
+                () -> method.declaringType().getQualifiedName().equals("java.lang.Object")));
+    }
+
+    /** 参照を引数に渡す呼び出しの、受け手か引数の型が 2 つの範囲で食い違うと分かるかを返す。 */
+    private static boolean consumerMistyped(Node visible, Node reachable) {
+        Node node = visible.getParentNode().orElse(null);
+        Node other = reachable.getParentNode().orElse(null);
+        while (node instanceof ConditionalExpr || node instanceof EnclosedExpr || node instanceof CastExpr) {
+            node = node.getParentNode().orElse(null);
+            other = other.getParentNode().orElse(null);
+        }
+        if (!(node instanceof MethodCallExpr || node instanceof ObjectCreationExpr
+                || node instanceof ExplicitConstructorInvocationStmt)) {
+            return false;
+        }
+        if (!hasSingleCandidate(other)) {
+            return receiverMistyped(node, other) || argumentsMistyped(node, other);
+        }
+        Node consumer = node;
+        Node counterpart = other;
+        return !Boolean.FALSE.equals(attempt(() -> targetTypeMistyped(consumer, counterpart, reachable)));
+    }
+
+    /**
+     * overload の無い呼び出しで、参照を受ける parameter の型変数を決める受け手か引数が食い違うかを返す。
+     * 型変数が無ければ、参照の対象の型はほかの型に左右されない。
+     */
+    private static boolean targetTypeMistyped(Node visible, Node reachable, Node reference) {
+        ResolvedMethodLikeDeclaration consumer = reachable instanceof MethodCallExpr call
+                ? call.resolve()
+                : reachable instanceof ObjectCreationExpr creation
+                        ? creation.resolve()
+                        : ((ExplicitConstructorInvocationStmt) reachable).resolve();
+        List<Expression> arguments = argumentsOf(visible);
+        List<Expression> others = argumentsOf(reachable);
+        Set<String> variables = new HashSet<>();
+        for (int i = 0; i < others.size(); i++) {
+            if (others.get(i) == reference || others.get(i).isAncestorOf(reference)) {
+                collectVariables(parameterTypeOf(consumer, i), variables);
+            }
+        }
+        for (int i = 0; i < Math.min(arguments.size(), others.size()); i++) {
+            Set<String> bound = new HashSet<>();
+            collectVariables(parameterTypeOf(consumer, i), bound);
+            if (bound.stream().anyMatch(variables::contains) && mistyped(arguments.get(i), others.get(i))) {
+                return true;
+            }
+        }
+        return !variables.isEmpty() && receiverMistyped(visible, reachable);
+    }
+
+    private static ResolvedType parameterTypeOf(ResolvedMethodLikeDeclaration method, int argument) {
+        return method.getParam(Math.min(argument, method.getNumberOfParams() - 1)).getType();
+    }
+
+    private static void collectVariables(ResolvedType type, Set<String> names) {
+        if (type.isTypeVariable()) {
+            names.add(type.asTypeParameter().getName());
+        } else if (type.isArray()) {
+            collectVariables(type.asArrayType().getComponentType(), names);
+        } else if (type.isWildcard() && type.asWildcard().isBounded()) {
+            collectVariables(type.asWildcard().getBoundedType(), names);
+        } else if (type.isReferenceType()) {
+            type.asReferenceType().typeParametersValues().forEach(value -> collectVariables(value, names));
+        }
+    }
+
+    private static Set<String> signaturesNamedBy(MethodReferenceExpr reference) {
+        if (reference.getIdentifier().equals("new")) {
+            return reference.getScope().calculateResolvedType()
+                    .asReferenceType().getTypeDeclaration().orElseThrow()
+                    .getConstructors().stream()
+                    .map(ResolvedConstructorDeclaration::getQualifiedSignature)
+                    .collect(Collectors.toSet());
+        }
+        return methodsNamedBy(reference).stream()
+                .map(ResolvedMethodDeclaration::getQualifiedSignature)
+                .collect(Collectors.toSet());
+    }
+
+    private static List<ResolvedMethodDeclaration> methodsNamedBy(MethodReferenceExpr reference) {
         List<ResolvedMethodDeclaration> named = reference.getScope().calculateResolvedType()
                 .asReferenceType().getTypeDeclaration().orElseThrow()
                 .getAllMethods().stream()
@@ -218,8 +327,7 @@ final class ScopeAgreement {
                 .toList();
         return named.stream()
                 .filter(method -> named.stream().noneMatch(other -> overrides(other, method)))
-                .map(ResolvedMethodDeclaration::getQualifiedSignature)
-                .collect(Collectors.toSet());
+                .toList();
     }
 
     private static boolean overrides(ResolvedMethodDeclaration method, ResolvedMethodDeclaration overridden) {
