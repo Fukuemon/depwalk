@@ -60,10 +60,11 @@ final class ScopeAgreement {
             return true;
         }
         if (call.getScope().isPresent()) {
-            return !Boolean.FALSE.equals(attempt(() -> isSubtype(
-                    call.getScope().get().calculateResolvedType().asReferenceType()
-                            .getTypeDeclaration().orElseThrow(),
-                    declaring)));
+            ResolvedReferenceTypeDeclaration receiver = attempt(() -> call.getScope().get()
+                    .calculateResolvedType().asReferenceType().getTypeDeclaration().orElseThrow());
+            // constraint: 見える範囲の parser は、境界を読めない型変数の受け手を Object として返す。
+            return receiver == null || receiver.getQualifiedName().equals("java.lang.Object")
+                    || !Boolean.FALSE.equals(attempt(() -> isSubtype(receiver, declaring)));
         }
         Node node = visible.getParentNode().orElse(null);
         while (node != null) {
