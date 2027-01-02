@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * 同じ位置の呼び出しを、見える範囲と依存をたどった範囲の AST で比べる。型の一致は、型の名前と、
@@ -190,6 +191,42 @@ final class ScopeAgreement {
     private static boolean unreadBound(ResolvedType visible, ResolvedType reachable) {
         return reachable.isTypeVariable() && visible.isReferenceType()
                 && "java.lang.Object".equals(visible.asReferenceType().getQualifiedName());
+    }
+
+    /**
+     * method 参照の受け手の型を取り違えても、別の method への線にならないかを返す。選んだ method が
+     * {@code java.lang.Object} の宣言であるか、名前の合う method の組が 2 つの範囲で同じときに当たる。
+     * 判定できないときは {@code false}。
+     */
+    static boolean referenceUnaffected(MethodReferenceExpr visible, MethodReferenceExpr reachable) {
+        // constraint: java.lang.Object の method は scope の外なので、線を出さない。
+        if (Boolean.TRUE.equals(attempt(() -> reachable.resolve().declaringType().getQualifiedName()
+                .equals("java.lang.Object")))) {
+            return true;
+        }
+        Set<String> candidates = attempt(() -> methodsNamedBy(visible));
+        return candidates != null && !candidates.isEmpty()
+                && candidates.equals(attempt(() -> methodsNamedBy(reachable)));
+    }
+
+    private static Set<String> methodsNamedBy(MethodReferenceExpr reference) {
+        List<ResolvedMethodDeclaration> named = reference.getScope().calculateResolvedType()
+                .asReferenceType().getTypeDeclaration().orElseThrow()
+                .getAllMethods().stream()
+                .map(MethodUsage::getDeclaration)
+                .filter(method -> method.getName().equals(reference.getIdentifier()))
+                .toList();
+        return named.stream()
+                .filter(method -> named.stream().noneMatch(other -> overrides(other, method)))
+                .map(ResolvedMethodDeclaration::getQualifiedSignature)
+                .collect(Collectors.toSet());
+    }
+
+    private static boolean overrides(ResolvedMethodDeclaration method, ResolvedMethodDeclaration overridden) {
+        String owner = overridden.declaringType().getQualifiedName();
+        return !method.declaringType().getQualifiedName().equals(owner)
+                && parameterTypesOf(method).equals(parameterTypesOf(overridden))
+                && isSubtype(method.declaringType(), owner);
     }
 
     /**

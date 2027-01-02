@@ -7,6 +7,7 @@ import com.fukuemon.depwalk.javaanalyzer.analysis.javac.JavacCallIndex;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -921,6 +922,74 @@ class HiddenProjectTypeTest {
 
         assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith(declared)), ran.records().toString());
         assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith(candidate)), ran.records().toString());
+    }
+
+    private static Build referenceArgument(String p2Use) {
+        return new Build(
+                Map.of("d/Own0.java", "package d; public class Own0 {}", "q/Foo.java", FOO),
+                Map.of("ext/Own0.java", "package ext; public class Own0 {}",
+                        "a/A.java", "package a; import java.util.List; import java.util.function.*; public class A {"
+                                + " public void sup(Supplier<Integer> s, List<q.Foo> l) {}"
+                                + " public void sf(Supplier<Object> s, List<q.Foo> l) {}"
+                                + " public void fn(Function<ext.Own0, Integer> f, List<q.Foo> l) {} }"),
+                Map.of("d/Use.java", "package d; import a.*; import ext.*; " + p2Use));
+    }
+
+    @ParameterizedTest(name = "{0}, built={1}")
+    @CsvSource(delimiter = '|', value = {
+            "public class Use { void u(A a, Own0 p) { a.sup(p::hashCode, null); } } | false",
+            "public class Use { void u(A a, Own0 p) { a.sup(p::hashCode, null); } } | true",
+            "public class Use { void u(A a, Own0 p) { a.sf(p::toString, null); } } | false",
+            "public class Use { void u(A a) { a.fn(Own0::hashCode, null); } } | false",
+            "public class Use { void u(A a) { a.fn(Own0::hashCode, null); } } | true",
+            "public class Use extends Own0 { void u(A a) { a.sup(this::hashCode, null); } } | false",
+            "public class Use extends Own0 { void u(A a) { a.sup(this::hashCode, null); } } | true",
+    })
+    @DisplayName("名前の合う method が 1 つの method 参照は、受け手の型の親が見えない型に変わっても解決できる")
+    void singleCandidateReferenceIsResolved(String use, boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(referenceArgument(use), built);
+
+        assertTrue(ran.byType("diagnostic").stream()
+                        .noneMatch(record -> "JAVA_UNRESOLVED_SYMBOL".equals(record.get("code"))),
+                ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("自分の method への参照は、自分の型の親が見えない型に変わっても線が出る")
+    void referenceToOwnMethodKeepsEdge(boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(referenceArgument(
+                "public class Use extends Own0 { int m() { return 0; } void u(A a) { a.sup(this::m, null); } }"),
+                built);
+
+        assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith("-> d.Use#m()")), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("自分の型の overload した method への参照は、自分の型の親が見えない型に変わっても線が出る")
+    void referenceToOwnOverloadKeepsEdge(boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(referenceArgument(
+                "public class Use extends Own0 { int m() { return 0; } int m(int i) { return 0; }"
+                        + " void u(A a) { a.sup(this::m, null); } }"),
+                built);
+
+        assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith("-> d.Use#m()")), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("見える型だけが override する Object の method への参照は、解決できないにしない")
+    void referenceToObjectMethodOverriddenByVisibleTypeIsResolved(boolean built) throws Exception {
+        Build build = referenceArgument("public class Use { void u(A a, Own0 p) { a.sf(p::toString, null); } }");
+        Map<String, String> p1 = new HashMap<>(build.p1());
+        p1.put("ext/Own0.java", "package ext; public class Own0 { public String toString() { return null; } }");
+
+        AnalysisTestSupport.Ran ran = analyze(new Build(build.p0(), p1, build.p2()), built);
+
+        assertTrue(ran.byType("diagnostic").stream()
+                        .noneMatch(record -> "JAVA_UNRESOLVED_SYMBOL".equals(record.get("code"))),
+                ran.records().toString());
     }
 
     /** {@code d.Own0} は見えず、{@code p2} の {@code Own0} は {@code ext.Own0} を指す。 */

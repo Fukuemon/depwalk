@@ -248,6 +248,10 @@ public final class WideResolution {
     }
 
     private boolean mistakes(Node visible, Node reachable) {
+        if (visible instanceof MethodReferenceExpr reference && reachable instanceof MethodReferenceExpr other
+                && ScopeAgreement.referenceUnaffected(reference, other)) {
+            return false;
+        }
         boolean receiver = ScopeAgreement.receiverMistyped(visible, reachable);
         // constraint: 引数の数に合う宣言が 1 つなら、引数の型を取り違えても別の宣言を選ばない。
         if (ScopeAgreement.hasSingleCandidate(reachable)) {
