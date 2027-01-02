@@ -300,7 +300,8 @@ final class ScopeAgreement {
         if (hasSingleCandidate(reachable) && reachable instanceof MethodCallExpr call
                 && Boolean.TRUE.equals(attempt(() -> call.resolve().getReturnType().isPrimitive()
                         || call.resolve().getReturnType().isReferenceType()
-                                && call.resolve().getReturnType().asReferenceType().typeParametersValues().isEmpty()))) {
+                                && call.resolve().getReturnType().asReferenceType()
+                                        .typeParametersValues().isEmpty()))) {
             return receiverMistyped(visible, reachable);
         }
         if (visible instanceof MethodCallExpr || visible instanceof ObjectCreationExpr) {
@@ -446,7 +447,8 @@ final class ScopeAgreement {
         }
         Node consumer = node;
         Node counterpart = other;
-        return !Boolean.FALSE.equals(attempt(() -> targetTypeMistyped(consumer, counterpart, (MethodReferenceExpr) reachable)));
+        return !Boolean.FALSE.equals(attempt(
+                () -> targetTypeMistyped(consumer, counterpart, (MethodReferenceExpr) reachable)));
     }
 
     /**

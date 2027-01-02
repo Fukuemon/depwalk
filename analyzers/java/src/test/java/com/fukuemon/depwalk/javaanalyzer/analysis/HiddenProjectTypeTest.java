@@ -14,12 +14,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** {@code p2 -> p1 -> p0} の build で、{@code p2} の compile classpath に無い {@code p0} の型を呼び出し先にしないことを確かめる。 */
@@ -896,8 +899,10 @@ class HiddenProjectTypeTest {
                 Map.of("ext/Own0.java", "package ext; public class Own0 {}",
                         "a/Base.java", "package a; public class Base {" + methods + "}",
                         "a/Mk.java", "package a; public interface Mk {}",
-                        "a/Only.java", "package a; public interface Only { default void m(int i) {} default void m(String s) {} }",
-                        "a/Impl.java", "package a; public class Impl extends Base implements Mk, Only {" + methods + "}",
+                        "a/Only.java", "package a; public interface Only { "
+                                + "default void m(int i) {} default void m(String s) {} }",
+                        "a/Impl.java", "package a; public class Impl extends Base"
+                                + " implements Mk, Only {" + methods + "}",
                         "a/Holder.java", "package a; public class Holder<T extends Base> {"
                                 + " public T get(java.util.List<q.Foo> l) { return null; } }",
                         "a/Hb.java", "package a; import java.util.List; public class Hb {"
@@ -1189,6 +1194,101 @@ class HiddenProjectTypeTest {
         AnalysisTestSupport.Ran ran = analyze(new Build(p0, p1, p2), false);
 
         assertEquals(List.of(), listenerEdges(ran), ran.records().toString());
+    }
+
+    /** {@code d.Own0} は見えず、{@code p2} の {@code Own0} は {@code ext.Own0} を指す。{@code use} は {@code Use} の宣言。 */
+    private static Build choosing(String use, String dOwn, String extOwn, String aMembers, String kMembers) {
+        String list = "java.util.List<q.Foo> l";
+        return new Build(
+                Map.of("d/Own0.java", "package d; " + dOwn, "q/Foo.java", FOO),
+                Map.of("ext/Own0.java", "package ext; " + extOwn,
+                        "a/A.java", ("package a; import java.util.function.*; public class A { " + aMembers + " }")
+                                .replace("LL", list),
+                        "a/K.java", ("package a; public class K { " + kMembers + " }").replace("LL", list)),
+                Map.of("d/Box.java", "package d; public class Box { Box(Object x) {} Box(Object x, Object y) {} }",
+                        "d/Use.java", "package d; import a.*; import ext.*; " + use));
+    }
+
+    private static final String PLAIN_OWN = "public class Own0 {}";
+    private static final String SEQUENCE_OWN = "public abstract class Own0 implements CharSequence {}";
+    private static final String OV = "public void ov(Object x, LL) {} public void ov(CharSequence x, LL) {}";
+    private static final String KS = "public K(Object x, LL) {} public K(CharSequence x, LL) {}";
+    private static final String GENERIC_F = "public <T> void f(T x, LL) {} public void f(CharSequence x, LL) {}";
+    private static final String GK = "public <T> void gk(Function<T, Integer> f, T t, LL) {}"
+            + " public <T> void gc(Function<T, Object> f, T t, LL) {}";
+    private static final String TWO_ARITIES =
+            "Integer o(Object x) { return 0; } Integer o(Object x, Object y) { return 0; } ";
+
+    static Stream<Arguments> unchangedChoices() {
+        String call = "public class Use { void u(A a, Own0 p) { a.ov(p, null); } }";
+        String referenceTail = " void u(A a, Own0 p) { a.gk(this::o, p, null); } }";
+        return Stream.of(
+                Arguments.of(call, OV, "", "a.A#ov(java.lang.Object,java.util.List)"),
+                Arguments.of("public class Use extends Own0 { void u(A a) { a.ov(this, null); } }",
+                        OV, "", "a.A#ov(java.lang.Object,java.util.List)"),
+                Arguments.of("public class Use { void u(Own0 p) { new K(p, null); } }",
+                        "", KS, "a.K#<init>(java.lang.Object,java.util.List)"),
+                Arguments.of("public class Use extends K { Use(Own0 p) { super(p, null); } }",
+                        "", KS, "a.K#<init>(java.lang.Object,java.util.List)"),
+                Arguments.of("public class Use { " + TWO_ARITIES + referenceTail,
+                        GK, "", "d.Use#o(java.lang.Object)"),
+                Arguments.of("public class Use { static Integer s(Object x) { return 0; }"
+                                + " static Integer s(Object x, Object y) { return 0; }"
+                                + " void u(A a, Own0 p) { a.gk(Use::s, p, null); } }",
+                        GK, "", "d.Use#s(java.lang.Object)"),
+                Arguments.of("public class Use { Integer o(Object x) { return 0; } Integer o(String x) { return 0; }"
+                                + referenceTail,
+                        GK, "", "d.Use#o(java.lang.Object)"),
+                Arguments.of("public class Use { void u(A a, Own0 p) { a.gc(Box::new, p, null); } }",
+                        GK, "", "d.Box#<init>(java.lang.Object)"),
+                Arguments.of("public class Use { void u(A a, Own0 p) { a.f(p, null); } }",
+                        GENERIC_F, "", "a.A#f(java.lang.Object,java.util.List)"),
+                Arguments.of("public class Use { void u(A a, Own0 p) { a.f(p, null).hashCode(); } }",
+                        "public <T> T f(T x, LL) { return x; } public String f(CharSequence x, LL) { return null; }",
+                        "", "a.A#f(java.lang.Object,java.util.List)"),
+                Arguments.of("public class Use { void u(Own0 p) { new K(p, null); } }",
+                        "", "public <T> K(T x, LL) {} public K(CharSequence x, LL) {}",
+                        "a.K#<init>(java.lang.Object,java.util.List)"))
+                .flatMap(form -> Stream.of(false, true).map(built -> Arguments.of(
+                        form.get()[0], form.get()[1], form.get()[2], form.get()[3], built)));
+    }
+
+    @ParameterizedTest(name = "{0} {1} {2}, built={4}")
+    @MethodSource("unchangedChoices")
+    @DisplayName("型が取り違えられていても overload の候補の絞り込みが変わらない呼び出しは、線が出る")
+    void mistypedTypeWithUnchangedChoiceKeepsEdge(
+            String use, String aMembers, String kMembers, String target, boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(choosing(use, PLAIN_OWN, PLAIN_OWN, aMembers, kMembers), built);
+
+        assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith("-> " + target)), ran.records().toString());
+        assertEquals(0, ran.exitCode(), ran.records().toString());
+    }
+
+    static Stream<Arguments> changedChoices() {
+        return Stream.of(
+                Arguments.of("ov", SEQUENCE_OWN, PLAIN_OWN, OV),
+                Arguments.of("ov", PLAIN_OWN, SEQUENCE_OWN, OV),
+                Arguments.of("ov", PLAIN_OWN, PLAIN_OWN,
+                        "public void ov(Object x, LL) {} public void ov(ext.Own0 x, LL) {}"),
+                Arguments.of("f", SEQUENCE_OWN, PLAIN_OWN, GENERIC_F),
+                Arguments.of("f", PLAIN_OWN, SEQUENCE_OWN, GENERIC_F),
+                Arguments.of("f", PLAIN_OWN, PLAIN_OWN,
+                        "public <T> void f(T x, LL) {} public void f(ext.Own0 x, LL) {}"))
+                .flatMap(form -> Stream.of(false, true).map(built -> Arguments.of(
+                        form.get()[0], form.get()[1], form.get()[2], form.get()[3], built)));
+    }
+
+    @ParameterizedTest(name = "{1} {2} {3}, built={4}")
+    @MethodSource("changedChoices")
+    @DisplayName("型の取り違えで overload の候補の絞り込みが変わる呼び出しは、線を出さない")
+    void mistypedTypeWithChangedChoiceHasNoEdge(
+            String method, String dOwn, String extOwn, String aMembers, boolean built) throws Exception {
+        String use = "public class Use { void u(A a, Own0 p) { a." + method + "(p, null); } }";
+
+        AnalysisTestSupport.Ran ran = analyze(choosing(use, dOwn, extOwn, aMembers, ""), built);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("-> a.A#" + method + "(")),
+                ran.records().toString());
     }
 
     private static Build widened(Map<String, String> p0, String visibleOwn, String argument) {
