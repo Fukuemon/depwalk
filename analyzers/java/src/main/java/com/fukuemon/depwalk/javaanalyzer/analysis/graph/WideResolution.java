@@ -110,23 +110,24 @@ public final class WideResolution {
     }
 
     /**
-     * 依存をたどった範囲の {@code reachable} の親を辿り、順に返す。見える範囲の {@code visible} で同じ単純名が
-     * 別の型に結び付く親は、その先も含めて返さない。
+     * 依存をたどった範囲の {@code reachable} の親を辿り、順に返す。この context のソースで宣言した型の親のうち、
+     * 見える範囲の {@code visible} で同じ単純名が別の型に結び付くものは、その先も含めて返さない。
      */
-    public static List<ResolvedReferenceType> ancestorsAgreeingWith(
+    public List<ResolvedReferenceType> ancestorsAgreeingWith(
             ResolvedReferenceTypeDeclaration visible, ResolvedReferenceTypeDeclaration reachable) {
         List<ResolvedReferenceType> result = new ArrayList<>();
         collectAncestors(visible, reachable, new HashSet<>(), result);
         return result;
     }
 
-    private static void collectAncestors(
+    private void collectAncestors(
             ResolvedReferenceTypeDeclaration visible,
             ResolvedReferenceTypeDeclaration reachable,
             Set<String> seen,
             List<ResolvedReferenceType> result) {
         Map<String, ResolvedReferenceType> visibleParents = new HashMap<>();
-        if (visible != null) {
+        // constraint: 依存の project の型の親は、そのファイルの範囲で名前が決まるので、見える範囲と比べない。
+        if (visible != null && isOwn(AttributionSites.typeSiteOf(visible))) {
             visible.getAncestors(true)
                     .forEach(parent -> visibleParents.put(simpleNameOf(parent), parent));
         }

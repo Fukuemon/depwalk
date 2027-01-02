@@ -702,6 +702,51 @@ class HiddenProjectTypeTest {
         assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("a.A#m(a.F2")), ran.records().toString());
     }
 
+    /** {@code a.Y} の親の {@code a.Own0} は {@code p0} にあり、{@code a.Y} は同じ単純名の {@code ext.Own0} を import する。 */
+    private static final Map<String, String> SPLIT_PACKAGE = Map.of(
+            "ext/Own0.java", "package ext; public class Own0 {}",
+            "a/Mid2.java", "package a; public interface Mid2 extends q.Marker {}",
+            "a/Y.java", "package a; import ext.*; public class Y extends Own0 implements Mid2 {}");
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("依存の project の型の親は、同じ単純名の型を import していても辿る")
+    void dependencyParentKeepsListeners(boolean built) throws Exception {
+        Build base = events("");
+        Map<String, String> p0 = new LinkedHashMap<>(base.p0());
+        p0.put("a/Own0.java", "package a; public class Own0 implements q.EvI {}");
+        Map<String, String> p1 = new LinkedHashMap<>(base.p1());
+        p1.putAll(SPLIT_PACKAGE);
+        Map<String, String> p2 = Map.of("d/Use.java", "package d; import a.*;"
+                + " import org.springframework.context.ApplicationEventPublisher;"
+                + " public class Use { void u(ApplicationEventPublisher p) { p.publishEvent(new Y()); } }");
+
+        AnalysisTestSupport.Ran ran = analyze(new Build(p0, p1, p2), built);
+
+        assertEquals(List.of("q.L#oi(q.EvI)"), listenerEdges(ran), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("依存の project の型の親は、同じ単純名の型を import していても Spring の Bean の型に入れる")
+    void dependencyParentStaysBeanType(boolean built) throws Exception {
+        String injected = "package i; public interface I { void run(); }";
+        String own = "package a; public class Own0 implements i.I { public void run() {} }";
+        String marker = "package q; public interface Marker {}";
+        Map<String, String> p1 = new LinkedHashMap<>(SPRING);
+        p1.put("i/I.java", injected);
+        p1.putAll(SPLIT_PACKAGE);
+        Build build = new Build(
+                Map.of("q/Marker.java", marker, "a/Own0.java", own),
+                p1,
+                Map.of("d/X.java", "package d; @org.springframework.stereotype.Service public class X extends a.Y {}",
+                        "d/Use.java", "package d; import a.*; public class Use {"
+                                + " @org.springframework.beans.factory.annotation.Autowired i.I i; }"),
+                Map.of("q/Marker.java", marker, "a/Own0.java", own, "i/I.java", injected));
+
+        assertNoMissingBean(analyze(build, built));
+    }
+
     private static void assertSpringEdge(AnalysisTestSupport.Ran ran, String callee) {
         assertNoMissingBean(ran);
         assertTrue(ran.byType("callEdge").stream()

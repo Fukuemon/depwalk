@@ -319,7 +319,8 @@ public final class AnalysisRunner {
             try {
                 WideResolution wide = wideByContext.get(contextByFile.get(file).id());
                 String widePath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());
-                springDiIndex.accept(unit, node -> wide.counterpartOf(widePath, node));
+                springDiIndex.accept(
+                        unit, node -> wide.counterpartOf(widePath, node), wide::ancestorsAgreeingWith);
             } catch (RuntimeException | LinkageError | StackOverflowError e) {
                 ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
                 String recordPath = RelativePaths.toRecordPath(workspaceRoot.relativize(file).toString());

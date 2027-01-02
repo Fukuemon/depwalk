@@ -1,6 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.spring;
 
-import com.fukuemon.depwalk.javaanalyzer.analysis.graph.WideResolution;
+import com.github.javaparser.resolution.types.ResolvedReferenceType;
+import java.util.function.BiFunction;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
@@ -206,7 +207,7 @@ public final class SpringDiIndex {
      * 例外が発生した場合は呼び出し元へ伝播し、解析実行単位の diagnostic へ変換させる。
      */
     public void accept(CompilationUnit unit) {
-        accept(unit, node -> null);
+        accept(unit, node -> null, (visible, same) -> List.of());
     }
 
     /**
@@ -214,13 +215,18 @@ public final class SpringDiIndex {
      * {@code reachable} が返す依存をたどった範囲の同じ位置の node からも親を集める。
      *
      * @param reachable 同じ位置の node を返す。引けないときは {@code null}
+     * @param ancestors 見える範囲の型と依存をたどった範囲の型から、候補に足す親を返す
      */
-    public void accept(CompilationUnit unit, UnaryOperator<Node> reachable) {
+    public void accept(
+            CompilationUnit unit,
+            UnaryOperator<Node> reachable,
+            BiFunction<ResolvedReferenceTypeDeclaration, ResolvedReferenceTypeDeclaration,
+                    List<ResolvedReferenceType>> ancestors) {
         List<ClassOrInterfaceDeclaration> types = unit.findAll(ClassOrInterfaceDeclaration.class);
         for (ClassOrInterfaceDeclaration type : types) {
             String binaryName = BinaryNames.forTypeLikeNode(type);
             typeInfoByBinaryName.put(binaryName, new TypeInfo(
-                    assignableTypesOf(type, reachable),
+                    assignableTypesOf(type, reachable, ancestors),
                     annotationTypesOf(type)));
         }
         List<BeanEntry> collectedBeans = collectBeans(types, reachable);
@@ -664,7 +670,10 @@ public final class SpringDiIndex {
     }
 
     private static Set<String> assignableTypesOf(
-            ClassOrInterfaceDeclaration type, UnaryOperator<Node> reachable) {
+            ClassOrInterfaceDeclaration type,
+            UnaryOperator<Node> reachable,
+            BiFunction<ResolvedReferenceTypeDeclaration, ResolvedReferenceTypeDeclaration,
+                    List<ResolvedReferenceType>> ancestors) {
         Set<String> types = new LinkedHashSet<>();
         types.add(BinaryNames.forTypeLikeNode(type));
         boolean complete = false;
@@ -676,7 +685,7 @@ public final class SpringDiIndex {
         }
         if (!complete && reachable.apply(type) instanceof ClassOrInterfaceDeclaration same) {
             try {
-                for (var ancestor : WideResolution.ancestorsAgreeingWith(type.resolve(), same.resolve())) {
+                for (var ancestor : ancestors.apply(type.resolve(), same.resolve())) {
                     ancestor.getTypeDeclaration()
                             .ifPresent(declaration -> types.add(BinaryNames.forResolvedDeclaration(declaration)));
                 }

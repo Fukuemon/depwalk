@@ -242,11 +242,11 @@ final class EventEdgeEmitter {
         }
     }
 
-    private static List<ResolvedReferenceType> agreeingAncestors(
+    private List<ResolvedReferenceType> agreeingAncestors(
             ResolvedReferenceTypeDeclaration visible, ResolvedReferenceTypeDeclaration reachable) {
         // constraint: 依存をたどった範囲でも辿れない親があるときは、例外にして見える範囲の例外を返す。
         reachable.getAllAncestors();
-        return WideResolution.ancestorsAgreeingWith(visible, reachable);
+        return wide.ancestorsAgreeingWith(visible, reachable);
     }
 
     /** {@link #ancestorsOf(Expression, ResolvedReferenceType)} の型宣言版。 */
