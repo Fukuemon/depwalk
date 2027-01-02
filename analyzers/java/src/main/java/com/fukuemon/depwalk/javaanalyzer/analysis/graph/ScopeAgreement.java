@@ -47,6 +47,39 @@ final class ScopeAgreement {
         return implicit && enclosingMistyped(visible, reachable);
     }
 
+    /**
+     * 依存をたどった範囲で選んだ method の宣言元が、見える範囲の受け手の型か、その親にあるかを返す。
+     * 判定できないときは {@code true}。
+     */
+    static boolean declaredInReceiver(Node visible, Node reachable) {
+        if (!(visible instanceof MethodCallExpr call) || !(reachable instanceof MethodCallExpr other)) {
+            return true;
+        }
+        String declaring = attempt(() -> other.resolve().declaringType().getQualifiedName());
+        if (declaring == null) {
+            return true;
+        }
+        if (call.getScope().isPresent()) {
+            return Boolean.TRUE.equals(attempt(() -> isSubtype(
+                    call.getScope().get().calculateResolvedType().asReferenceType()
+                            .getTypeDeclaration().orElseThrow(),
+                    declaring)));
+        }
+        Node node = visible.getParentNode().orElse(null);
+        while (node != null) {
+            if (node instanceof TypeDeclaration<?> type
+                    && !Boolean.FALSE.equals(attempt(() -> isSubtype(type.resolve(), declaring)))) {
+                return true;
+            }
+            node = node.getParentNode().orElse(null);
+        }
+        return false;
+    }
+
+    private static boolean isSubtype(ResolvedReferenceTypeDeclaration type, String name) {
+        return type.getQualifiedName().equals(name) || ancestorNames(type).contains(name);
+    }
+
     /** 引数の型が、2 つの範囲で食い違うと分かるかを返す。 */
     static boolean argumentsMistyped(Node visible, Node reachable) {
         List<Expression> arguments = argumentsOf(visible);
@@ -81,6 +114,13 @@ final class ScopeAgreement {
         ResolvedType other = attempt(reachable::calculateResolvedType);
         if (type != null && other != null) {
             return Boolean.TRUE.equals(attempt(() -> conflicts(type, other)));
+        }
+        // constraint: 候補が 1 つで型引数を返さない method は、引数の型を取り違えても戻り値の型が変わらない。
+        if (hasSingleCandidate(reachable) && reachable instanceof MethodCallExpr call
+                && Boolean.TRUE.equals(attempt(() -> call.resolve().getReturnType().isPrimitive()
+                        || call.resolve().getReturnType().isReferenceType()
+                                && call.resolve().getReturnType().asReferenceType().typeParametersValues().isEmpty()))) {
+            return receiverMistyped(visible, reachable);
         }
         if (visible instanceof MethodCallExpr || visible instanceof ObjectCreationExpr) {
             return receiverMistyped(visible, reachable) || argumentsMistyped(visible, reachable);

@@ -251,7 +251,7 @@ public final class WideResolution {
         boolean receiver = ScopeAgreement.receiverMistyped(visible, reachable);
         // constraint: 引数の数に合う宣言が 1 つなら、引数の型を取り違えても別の宣言を選ばない。
         if (ScopeAgreement.hasSingleCandidate(reachable)) {
-            return receiver && readsHidden(reachable);
+            return receiver && !ScopeAgreement.declaredInReceiver(visible, reachable);
         }
         return receiver
                 || ScopeAgreement.argumentsMistyped(visible, reachable)

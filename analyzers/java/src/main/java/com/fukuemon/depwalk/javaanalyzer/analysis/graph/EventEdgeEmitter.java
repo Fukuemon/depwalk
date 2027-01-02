@@ -97,7 +97,8 @@ final class EventEdgeEmitter {
             eventTypes = eventTypesOf(mce.getArgument(0));
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
-            eventTypes = wide.inReachable(currentPath.get(), mce.getArgument(0), this::eventTypesOf);
+            eventTypes = wide.inReachable(currentPath.get(), mce.getArgument(0),
+                    same -> ScopeAgreement.mistyped(mce.getArgument(0), same) ? null : eventTypesOf(same));
         }
         if (eventTypes == null) {
             // outcome ledger の外の advisory 診断。call site 自体の終端は通常経路が分類する。
@@ -163,7 +164,8 @@ final class EventEdgeEmitter {
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             return Boolean.TRUE.equals(wide.inReachable(currentPath.get(), scope,
-                    same -> isEventPublisherType(same, same.calculateResolvedType())));
+                    same -> !ScopeAgreement.mistyped(scope, same)
+                            && isEventPublisherType(same, same.calculateResolvedType())));
         }
     }
 

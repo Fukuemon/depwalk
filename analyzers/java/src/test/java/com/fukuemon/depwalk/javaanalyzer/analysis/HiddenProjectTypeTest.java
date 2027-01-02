@@ -903,14 +903,16 @@ class HiddenProjectTypeTest {
                         "d/Use.java", "package d; import a.*; import ext.*; " + p2Body));
     }
 
-    @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {
-            "public class Use extends Own0 { void u(A a) { a.o(this); } }",
-            "public class Use { void u(A a, Mine m) { a.o(m); } }",
+    @ParameterizedTest(name = "{0}, built={1}")
+    @CsvSource(delimiter = '|', value = {
+            "public class Use extends Own0 { void u(A a) { a.o(this); } } | false",
+            "public class Use extends Own0 { void u(A a) { a.o(this); } } | true",
+            "public class Use { void u(A a, Mine m) { a.o(m); } } | false",
+            "public class Use { void u(A a, Mine m) { a.o(m); } } | true",
     })
     @DisplayName("受け手か引数の型の親が見えない同名の型に変わるときは、別の overload へ線を出さない")
-    void hiddenParentDoesNotPickOtherOverload(String use) throws Exception {
-        AnalysisTestSupport.Ran ran = analyze(overloadedByOwn0(use), false);
+    void hiddenParentDoesNotPickOtherOverload(String use, boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(overloadedByOwn0(use), built);
 
         assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("a.A#o(java.lang.Object)")),
                 ran.records().toString());
@@ -926,6 +928,50 @@ class HiddenProjectTypeTest {
         AnalysisTestSupport.Ran ran = analyze(overloadedByOwn0(use), false);
 
         assertTrue(edges(ran).stream().anyMatch(edge -> edge.contains("-> a.A#")), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "public class Use extends Own0 { void u() { f(1, null); } }",
+            "public class Use { void u(Mine m) { m.f(1, null); } }",
+    })
+    @DisplayName("受け手の型の親が見えない同名の型に変わるときは、その親の method へ線を出さない")
+    void hiddenParentMethodIsNotCalled(String use) throws Exception {
+        Build build = new Build(
+                Map.of("d/Own0.java", "package d; public class Own0 extends q.W {}",
+                        "q/W.java", "package q; public class W { public void f(long i, Object o) {} }",
+                        "q/Foo.java", FOO),
+                Map.of("ext/Own0.java", "package ext; public class Own0 extends a.V {}",
+                        "a/V.java", "package a; public class V { public void f(int i, java.util.List<q.Foo> l) {} }"),
+                Map.of("d/Mine.java", "package d; import ext.*; class Mine extends Own0 {}",
+                        "d/Use.java", "package d; import a.*; import ext.*; " + use));
+
+        AnalysisTestSupport.Ran ran = analyze(build, false);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("q.W#f(")), ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("event の式の型の親が見えない同名の型に変わるときは、その親の listener へ線を出さない")
+    void hiddenParentIsNotAnEventAncestorOfInferredType() throws Exception {
+        Build base = events("");
+        Map<String, String> p0 = new LinkedHashMap<>(base.p0());
+        p0.put("d/Own0.java", "package d; public class Own0 implements q.EvI {}");
+        p0.put("q/Foo.java", FOO);
+        Map<String, String> p1 = new LinkedHashMap<>(base.p1());
+        p1.put("ext/Own0.java", "package ext; public class Own0 {}");
+        p1.put("a/Hx.java", "package a; public class Hx {"
+                + " public <T> T id(T t, java.util.List<q.Foo> l) { return t; } }");
+        Map<String, String> p2 = new LinkedHashMap<>();
+        p2.put("d/X.java", "package d; import ext.*; public class X extends Own0 {}");
+        p2.put("d/Use.java", "package d; import a.*;"
+                + " import org.springframework.context.ApplicationEventPublisher;"
+                + " public class Use { void u(ApplicationEventPublisher p, Hx h, X x) {"
+                + " p.publishEvent(h.id(x, null)); } }");
+
+        AnalysisTestSupport.Ran ran = analyze(new Build(p0, p1, p2), false);
+
+        assertEquals(List.of(), listenerEdges(ran), ran.records().toString());
     }
 
     private static Build widened(Map<String, String> p0, String visibleOwn, String argument) {
