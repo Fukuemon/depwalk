@@ -263,6 +263,11 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - `allowIncompleteAnalysis` を指定しない実行で失敗する。
 - 引数の型を間違えて別の overload を指し得る呼び出しと method reference は、線を出さず診断にする。
   - そのため、`allowIncompleteAnalysis` を指定しない実行が失敗する。
+- 見えない型が絡む呼び出しでどの宣言が選ばれるかを確認できない書き方では、正しい線が消えて解決できない呼び出しの診断になり、`allowIncompleteAnalysis` を指定しない実行が失敗する。
+  - 渡す値か呼び出す相手の型かその親と同じ単純名の見えない型があり、呼び出し先の引数に見えない型が含まれて見える範囲だけでは解決できないときに起きる。
+  - 依存の project がビルド済みでも起きるが、一部の形はビルドしていないときだけ起きる。
+  - 同じ条件のよく似た書き方では、範囲を狭めない解析が違う method への線を診断なしで出す。どの宣言が選ばれるかを確認できないときは、解決できない呼び出しの診断で知らせる。
+  - 当たる書き方と例は、[解析エンジンの Design Doc の「正しい線が失われる書き方」](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#正しい線が失われる書き方) にある。
 - 呼び出しを捨てても、依存の project がビルド済みのときは診断が出ない形がある。
   - 例は `h.pick(null).o(this)`。
 - `java.lang.Object` の method を override した method への method reference は、override への線を出さない。
