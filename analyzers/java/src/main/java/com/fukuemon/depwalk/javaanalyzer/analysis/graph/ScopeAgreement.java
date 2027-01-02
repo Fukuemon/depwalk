@@ -14,6 +14,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.TypeExpr;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
@@ -99,6 +100,148 @@ final class ScopeAgreement {
         return false;
     }
 
+    /**
+     * 引数の型の食い違いで、overload の候補の絞り込みが変わり得るかを返す。食い違う引数を、どの候補の
+     * parameter にも 2 つの範囲の型が同じように渡せるなら、選ばれる宣言は変わらない。判定できないときは
+     * {@code true}。
+     */
+    static boolean argumentsChangeCandidates(Node visible, Node reachable) {
+        List<Expression> arguments = argumentsOf(visible);
+        List<Expression> others = argumentsOf(reachable);
+        for (int i = 0; i < Math.min(arguments.size(), others.size()); i++) {
+            if (!mistyped(arguments.get(i), others.get(i))) {
+                continue;
+            }
+            int index = i;
+            if (!Boolean.TRUE.equals(attempt(() -> sameChoice(
+                    parametersAt(candidatesOf(reachable), index), arguments.get(index), others.get(index))))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<ResolvedType> parametersAt(List<ResolvedMethodLikeDeclaration> candidates, int index) {
+        List<ResolvedType> parameters = new ArrayList<>();
+        for (ResolvedMethodLikeDeclaration candidate : candidates) {
+            if (candidate.getNumberOfParams() > 0 && candidate.getLastParam().isVariadic()) {
+                throw new UnsupportedOperationException("variadic candidate");
+            }
+            parameters.add(candidate.getParam(index).getType());
+        }
+        return parameters;
+    }
+
+    /** 全ての {@code parameters} で、2 つの型の渡せるかどうかが同じと分かるかを返す。 */
+    private static boolean sameChoice(List<ResolvedType> parameters, Expression visible, Expression reachable) {
+        if (visible instanceof LambdaExpr || visible instanceof MethodReferenceExpr || parameters.isEmpty()) {
+            return false;
+        }
+        ResolvedType type = visible.calculateResolvedType();
+        ResolvedType other = reachable.calculateResolvedType();
+        for (ResolvedType parameter : parameters) {
+            Boolean accepted = assignable(parameter, type);
+            if (accepted == null || !accepted.equals(assignable(parameter, other))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 型の名前と親の名前で、{@code argument} を {@code parameter} に渡せるかを返す。判定できないときは {@code null}。 */
+    private static Boolean assignable(ResolvedType parameter, ResolvedType argument) {
+        if (!parameter.isReferenceType() || !argument.isReferenceType()) {
+            return null;
+        }
+        ResolvedReferenceType target = parameter.asReferenceType();
+        String name = target.getQualifiedName();
+        Set<String> names = new HashSet<>();
+        names.add(argument.asReferenceType().getQualifiedName());
+        ArrayDeque<ResolvedReferenceType> queue = new ArrayDeque<>(List.of(argument.asReferenceType()));
+        while (!queue.isEmpty()) {
+            // constraint: 親を 1 つでも解決できないときは、例外にして判定できない扱いにする。
+            for (ResolvedReferenceType parent :
+                    queue.poll().getTypeDeclaration().orElseThrow().getAncestors(false)) {
+                if (names.add(parent.getQualifiedName())) {
+                    queue.add(parent);
+                }
+            }
+        }
+        boolean accepted = name.equals("java.lang.Object") || names.contains(name);
+        boolean generic = target.typeParametersValues().stream()
+                .anyMatch(value -> !value.isWildcard() || value.asWildcard().isBounded());
+        return accepted && generic ? null : accepted;
+    }
+
+    /**
+     * 参照の対象の型を決める型変数が、その型変数そのものの parameter に渡した 1 つの引数だけで決まり、
+     * その引数の 2 つの型で参照先の候補の絞り込みが変わらないと分かるかを返す。
+     */
+    private static boolean keepsReferenceChoice(
+            Node visible, Node reachable, MethodReferenceExpr reference,
+            ResolvedMethodLikeDeclaration consumer, Set<String> variables) {
+        if (variables.size() != 1
+                || reachable instanceof MethodCallExpr call && call.getTypeArguments().isPresent()
+                || consumer.getTypeParameters().stream().noneMatch(
+                        parameter -> variables.contains(parameter.getName()) && parameter.getBounds().isEmpty())) {
+            return false;
+        }
+        List<Expression> arguments = argumentsOf(visible);
+        List<Expression> others = argumentsOf(reachable);
+        int arity = -1;
+        int deciding = -1;
+        for (int i = 0; i < Math.min(arguments.size(), others.size()); i++) {
+            ResolvedType parameter = parameterTypeOf(consumer, i);
+            Set<String> bound = new HashSet<>();
+            collectVariables(parameter, bound);
+            if (others.get(i) == reference) {
+                arity = functionArity(parameter);
+            } else if (bound.stream().anyMatch(variables::contains)) {
+                if (deciding >= 0 || !parameter.isTypeVariable()) {
+                    return false;
+                }
+                deciding = i;
+            }
+        }
+        if (arity < 0 || deciding < 0) {
+            return false;
+        }
+        int count = arity;
+        List<ResolvedType> parameters = new ArrayList<>();
+        for (ResolvedMethodLikeDeclaration candidate : namedBy(reference)) {
+            // constraint: 型を受け手にした instance method は、引数の数が 1 つずれる。
+            if (candidate.getNumberOfParams() > 0 && candidate.getLastParam().isVariadic()
+                    || reference.getScope() instanceof TypeExpr
+                            && candidate instanceof ResolvedMethodDeclaration method && !method.isStatic()) {
+                return false;
+            }
+            if (candidate.getNumberOfParams() == count) {
+                for (int i = 0; i < count; i++) {
+                    parameters.add(candidate.getParam(i).getType());
+                }
+            }
+        }
+        return sameChoice(parameters, arguments.get(deciding), others.get(deciding));
+    }
+
+    private static int functionArity(ResolvedType type) {
+        List<ResolvedMethodDeclaration> abstracts = type.asReferenceType().getTypeDeclaration().orElseThrow()
+                .getAllMethods().stream()
+                .map(MethodUsage::getDeclaration)
+                .filter(ResolvedMethodDeclaration::isAbstract)
+                .toList();
+        return abstracts.size() == 1 ? abstracts.get(0).getNumberOfParams() : -1;
+    }
+
+    private static List<ResolvedMethodLikeDeclaration> namedBy(MethodReferenceExpr reference) {
+        if (reference.getIdentifier().equals("new")) {
+            return List.copyOf(reference.getScope().calculateResolvedType()
+                    .asReferenceType().getTypeDeclaration().orElseThrow()
+                    .getConstructors());
+        }
+        return List.copyOf(methodsNamedBy(reference));
+    }
+
     /** 式の型が 2 つの範囲で食い違うと分かるかを返す。型を求められない式は、その部分で調べる。 */
     static boolean mistyped(Expression visible, Expression reachable) {
         if (visible instanceof LambdaExpr lambda && reachable instanceof LambdaExpr other) {
@@ -135,8 +278,34 @@ final class ScopeAgreement {
         return false;
     }
 
+    /**
+     * 受け手の型が 2 つの範囲で一致し、引数の型が一致するか、違っても overload の候補の絞り込みが
+     * 変わらないと分かるかを返す。
+     */
+    static boolean agreesForChoice(Node visible, Node reachable) {
+        Optional<Expression> scope = scopeOf(visible);
+        Optional<Expression> other = scopeOf(reachable);
+        if (scope.isPresent() && (other.isEmpty() || !agrees(scope.get(), other.get()))) {
+            return false;
+        }
+        List<Expression> arguments = argumentsOf(visible);
+        List<Expression> others = argumentsOf(reachable);
+        if (arguments.size() != others.size()) {
+            return false;
+        }
+        for (int i = 0; i < arguments.size(); i++) {
+            int index = i;
+            if (!agrees(arguments.get(i), others.get(i))
+                    && !(mistyped(arguments.get(i), others.get(i)) && Boolean.TRUE.equals(attempt(() -> sameChoice(
+                            parametersAt(candidatesOf(reachable), index), arguments.get(index), others.get(index)))))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** 受け手と引数の全ての型が 2 つの範囲で一致すると分かるかを返す。 */
-    static boolean agrees(Node visible, Node reachable) {
+    private static boolean agrees(Node visible, Node reachable) {
         Optional<Expression> scope = scopeOf(visible);
         if (scope.isPresent()) {
             Optional<Expression> other = scopeOf(reachable);
@@ -237,18 +406,23 @@ final class ScopeAgreement {
             return false;
         }
         if (!hasSingleCandidate(other)) {
-            return receiverMistyped(node, other) || argumentsMistyped(node, other);
+            if (receiverMistyped(node, other) || argumentsChangeCandidates(node, other)) {
+                return true;
+            }
+            if (!argumentsMistyped(node, other)) {
+                return false;
+            }
         }
         Node consumer = node;
         Node counterpart = other;
-        return !Boolean.FALSE.equals(attempt(() -> targetTypeMistyped(consumer, counterpart, reachable)));
+        return !Boolean.FALSE.equals(attempt(() -> targetTypeMistyped(consumer, counterpart, (MethodReferenceExpr) reachable)));
     }
 
     /**
      * overload の無い呼び出しで、参照を受ける parameter の型変数を決める受け手か引数が食い違うかを返す。
      * 型変数が無ければ、参照の対象の型はほかの型に左右されない。
      */
-    private static boolean targetTypeMistyped(Node visible, Node reachable, Node reference) {
+    private static boolean targetTypeMistyped(Node visible, Node reachable, MethodReferenceExpr reference) {
         ResolvedMethodLikeDeclaration consumer = reachable instanceof MethodCallExpr call
                 ? call.resolve()
                 : reachable instanceof ObjectCreationExpr creation
@@ -270,7 +444,8 @@ final class ScopeAgreement {
             Set<String> bound = new HashSet<>();
             collectVariables(parameterTypeOf(consumer, i), bound);
             if (bound.stream().anyMatch(variables::contains) && mistyped(arguments.get(i), others.get(i))) {
-                return true;
+                return receiverMistyped(visible, reachable)
+                        || !keepsReferenceChoice(visible, reachable, reference, consumer, variables);
             }
         }
         return !variables.isEmpty() && receiverMistyped(visible, reachable);
@@ -365,16 +540,16 @@ final class ScopeAgreement {
     }
 
     private static long candidateCount(Node call) {
-        if (call instanceof ObjectCreationExpr creation) {
-            ResolvedReferenceTypeDeclaration type =
-                    creation.getType().resolve().asReferenceType().getTypeDeclaration().orElseThrow();
-            return type.getConstructors().stream()
-                    .filter(constructor -> accepts(
-                            constructor.getNumberOfParams(),
-                            constructor.getNumberOfParams() > 0 && constructor.getLastParam().isVariadic(),
-                            creation.getArguments().size()))
-                    .count();
+        if (call instanceof ExplicitConstructorInvocationStmt) {
+            return 0;
         }
+        return candidatesOf(call).stream().map(ScopeAgreement::parameterTypesOf).distinct().count();
+    }
+
+    /** 呼び出しの名前と引数の数に合う宣言。 */
+    private static List<ResolvedMethodLikeDeclaration> candidatesOf(Node call) {
+        int arguments = argumentsOf(call).size();
+        List<ResolvedMethodLikeDeclaration> candidates = new ArrayList<>();
         if (call instanceof MethodCallExpr method) {
             ResolvedType scope = method.getScope()
                     .map(expression -> attempt(expression::calculateResolvedType))
@@ -382,20 +557,25 @@ final class ScopeAgreement {
             ResolvedReferenceTypeDeclaration owner = scope != null && scope.isReferenceType()
                     ? scope.asReferenceType().getTypeDeclaration().orElseThrow()
                     : method.resolve().declaringType();
-            Set<String> signatures = new HashSet<>();
             for (MethodUsage usage : owner.getAllMethods()) {
                 ResolvedMethodDeclaration declaration = usage.getDeclaration();
-                int parameters = declaration.getNumberOfParams();
                 if (declaration.getName().equals(method.getNameAsString())
-                        && accepts(parameters, parameters > 0 && declaration.getLastParam().isVariadic(),
-                                method.getArguments().size())
+                        && accepts(declaration, arguments)
                         && acceptsLambdas(declaration, method.getArguments())) {
-                    signatures.add(parameterTypesOf(declaration));
+                    candidates.add(declaration);
                 }
             }
-            return signatures.size();
+            return candidates;
         }
-        return 0;
+        ResolvedReferenceTypeDeclaration type = call instanceof ObjectCreationExpr creation
+                ? creation.getType().resolve().asReferenceType().getTypeDeclaration().orElseThrow()
+                : ((ExplicitConstructorInvocationStmt) call).resolve().declaringType();
+        for (ResolvedConstructorDeclaration constructor : type.getConstructors()) {
+            if (accepts(constructor, arguments)) {
+                candidates.add(constructor);
+            }
+        }
+        return candidates;
     }
 
     /**
@@ -441,11 +621,14 @@ final class ScopeAgreement {
         return resultsOf(lambda).isEmpty() || !function.getReturnType().isVoid();
     }
 
-    private static boolean accepts(int parameters, boolean variadic, int arguments) {
-        return variadic ? arguments >= parameters - 1 : arguments == parameters;
+    private static boolean accepts(ResolvedMethodLikeDeclaration method, int arguments) {
+        int parameters = method.getNumberOfParams();
+        return parameters > 0 && method.getLastParam().isVariadic()
+                ? arguments >= parameters - 1
+                : arguments == parameters;
     }
 
-    private static String parameterTypesOf(ResolvedMethodDeclaration method) {
+    private static String parameterTypesOf(ResolvedMethodLikeDeclaration method) {
         StringBuilder types = new StringBuilder();
         for (int i = 0; i < method.getNumberOfParams(); i++) {
             types.append(method.getParam(i).describeType()).append(',');

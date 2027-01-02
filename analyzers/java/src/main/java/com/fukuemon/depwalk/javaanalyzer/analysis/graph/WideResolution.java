@@ -261,8 +261,8 @@ public final class WideResolution {
             return receiver && !ScopeAgreement.declaredInReceiver(visible, reachable);
         }
         return receiver
-                || ScopeAgreement.argumentsMistyped(visible, reachable)
-                || readsHidden(reachable) && !ScopeAgreement.agrees(visible, reachable);
+                || ScopeAgreement.argumentsChangeCandidates(visible, reachable)
+                || readsHidden(reachable) && !ScopeAgreement.agreesForChoice(visible, reachable);
     }
 
     private boolean readsHidden(Node call) {
