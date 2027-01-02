@@ -28,7 +28,7 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
       - 宣言元より上の superclass と interface のどれかに `.class` が無いために、選んだメソッドより適した overload が生成され得るメソッドの呼び出しと method reference。および、その呼び出しの戻り値を受け手にする呼び出しと method reference
   - javac の結果を使う処理の中で出た例外は捕まえず、解析の失敗にする。
 - **見える範囲と依存をたどった範囲**: 見えない project がある context では、javac の呼び出し先索引を見える範囲と依存をたどった範囲の 2 つ作り、見える範囲の結果を優先する。
-  - 依存をたどった範囲の結果が見えない project の型を指すときは捨てる。
+  - 依存をたどった範囲の結果が見えない project の型を指すときと、依存をたどった範囲の索引だけが解決した呼び出しの受け手か引数の式が見えない project の型かその値を使うときは捨てる。
   - 2 回の javac と見える範囲の JavaParser のどれも解決できない呼び出しは、javac の索引を使える context に限り、依存をたどった範囲の JavaParser で解決し直す。
   - 解決し直した結果が見えない project の型を指すときは線を出さず、解決できない呼び出しの診断にする。受け手か引数の式が、見えない project の型の method か field を指すときと、その型を `new`、cast、`.class` で名指すときも同じとする。
   - 理由と詳しい扱いは、[解析エンジンの Design Doc の「見える範囲と依存をたどった範囲」](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#見える範囲と依存をたどった範囲) にある。
@@ -249,6 +249,5 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 書かれた型から宣言元までの途中のクラスの `.class` だけが欠け、宣言元より上の型の `.class` がそろう形では、生成されるメソッドがあっても宣言元のメソッドへの誤った線が出る。
     - 例は、`class A implements I` が `of(Object)` を持ち、`class M extends A` に `of(String)` が生成され、`class D extends M` で `D.of("x")` を呼ぶ形。`M` の `.class` だけが欠けると、`D.of("x")` は `A.of` への線になる。
   - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
-- 正しくビルドできるコードで、lambda の引数の型に見えない project の型と同じ単純名の型を書くとき、診断なしに誤った呼び出し先への線が出る。
-  - 依存をたどった範囲の javac が、見えない型を読んで別の overload を選ぶことがある。呼び出し先を宣言したファイルは見えるので、この結果は捨てられない。
-  - 直し方と直す時期は決まっていない。関連する issue は [#211](https://github.com/Fukuemon/depwalk/issues/211)。
+- javac が通らない入力では、範囲を狭めないときは線が出る呼び出しが、解決できない呼び出しの診断になり、strict の実行が失敗することがある。
+- lambda の引数の型に、見えない project の型と同じ単純名の型を書く呼び出しは、javac が通る入力でも、解決できない呼び出しの診断になることがある。
