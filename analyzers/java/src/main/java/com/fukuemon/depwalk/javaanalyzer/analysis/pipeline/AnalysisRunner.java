@@ -245,7 +245,7 @@ public final class AnalysisRunner {
         Map<String, List<Path>> projectOutputsByContext = bytecodeIndexes.projectOutputsByContext();
         Map<String, BytecodeMemberAstInjector> injectorByContext = new LinkedHashMap<>();
         Map<String, JavaParser> parserByContext = buildParsers(
-                contexts, contextById, visibleDependencies, bytecodeIndexByContext, injectorByContext);
+                contexts, contextById, visibleDependencies, false, bytecodeIndexByContext, injectorByContext);
         long contextBuildMillis = (System.nanoTime() - contextBuildStart) / 1_000_000;
 
         // graph record 出力前に全 file の parse を検証する。失敗は request 全体 fatal。
@@ -553,13 +553,16 @@ public final class AnalysisRunner {
             Map<String, SourceSetAnalysisContext> contextById) {
         List<Path> hiddenRoots = new ArrayList<>();
         List<Path> visibleRoots = new ArrayList<>(context.sourceRoots());
+        List<Path> hiddenOutputs = new ArrayList<>();
+        List<Path> visibleOutputs = new ArrayList<>(context.classesOutputs());
         for (String id : reachable) {
             SourceSetAnalysisContext dependency = contextById.get(id);
             if (dependency != null) {
                 (visible.contains(id) ? visibleRoots : hiddenRoots).addAll(dependency.sourceRoots());
+                (visible.contains(id) ? visibleOutputs : hiddenOutputs).addAll(dependency.classesOutputs());
             }
         }
-        return hiddenRoots.isEmpty() ? HiddenSources.NONE : new HiddenSources(hiddenRoots, visibleRoots);
+        return hiddenRoots.isEmpty() ? HiddenSources.NONE : new HiddenSources(hiddenRoots, visibleRoots, hiddenOutputs, visibleOutputs);
     }
 
     /**
@@ -616,7 +619,7 @@ public final class AnalysisRunner {
         }
         for (SourceSetAnalysisContext context : widened) {
             parserByContext.putAll(buildParsers(
-                    List.of(context), contextById, reachableDependencies, bytecodeIndexByContext, injectorByContext));
+                    List.of(context), contextById, reachableDependencies, false, bytecodeIndexByContext, injectorByContext));
         }
         return visibleFailures;
     }
@@ -647,11 +650,13 @@ public final class AnalysisRunner {
         if (hidden.isEmpty() || !javacIndex.isAvailable()) {
             return WideResolution.NONE;
         }
-        return new WideResolution(workspaceRoot, hidden, () -> {
+        return new WideResolution(workspaceRoot, hidden, context.sourceRoots(), () -> {
             Map<String, BytecodeMemberAstInjector> injectors = new LinkedHashMap<>();
             try {
+                // constraint: 依存をたどった範囲の javac は、見えない project の .class を同じ package の型として読む。
+                //   parser にも読ませないと、受け手と引数の名前が、javac と違う型に結び付く。
                 Map<String, JavaParser> parsers = buildParsers(
-                        List.of(context), contextById, reachableDependencies, bytecodeIndexByContext, injectors);
+                        List.of(context), contextById, reachableDependencies, true, bytecodeIndexByContext, injectors);
                 return new WideResolution.WideParser(parsers.get(context.id()), injectors.get(context.id()));
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
@@ -760,19 +765,24 @@ public final class AnalysisRunner {
             List<SourceSetAnalysisContext> contexts,
             Map<String, SourceSetAnalysisContext> contextById,
             Map<String, Set<String>> reachableDependencies,
+            boolean readDependencyOutputs,
             Map<String, ProjectBytecodeMemberIndex> bytecodeIndexByContext,
             Map<String, BytecodeMemberAstInjector> injectorByContext) throws IOException {
         Map<String, JavaParser> parserByContext = new LinkedHashMap<>();
         for (SourceSetAnalysisContext context : contexts) {
             List<Path> solverRoots = new ArrayList<>(context.sourceRoots());
+            List<Path> outputs = new ArrayList<>(context.classesOutputs());
             for (String dependencyId : reachableDependencies.get(context.id())) {
                 SourceSetAnalysisContext dependency = contextById.get(dependencyId);
                 if (dependency != null) {
                     solverRoots.addAll(dependency.sourceRoots());
+                    if (readDependencyOutputs) {
+                        outputs.addAll(dependency.classesOutputs());
+                    }
                 }
             }
             List<Path> solverEntries = new ArrayList<>(context.classpath());
-            for (Path output : context.classesOutputs()) {
+            for (Path output : outputs) {
                 if (!solverEntries.contains(output)) {
                     solverEntries.add(output);
                 }

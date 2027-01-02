@@ -1,5 +1,6 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.spring;
 
+import com.fukuemon.depwalk.javaanalyzer.analysis.graph.WideResolution;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
@@ -675,7 +676,10 @@ public final class SpringDiIndex {
         }
         if (!complete && reachable.apply(type) instanceof ClassOrInterfaceDeclaration same) {
             try {
-                addAncestorTypes(same.resolve(), types);
+                for (var ancestor : WideResolution.ancestorsAgreeingWith(type.resolve(), same.resolve())) {
+                    ancestor.getTypeDeclaration()
+                            .ifPresent(declaration -> types.add(BinaryNames.forResolvedDeclaration(declaration)));
+                }
             } catch (RuntimeException | LinkageError | StackOverflowError ignored) {
                 ResolutionFailures.rethrowIfUnisolableStackOverflow(ignored);
             }

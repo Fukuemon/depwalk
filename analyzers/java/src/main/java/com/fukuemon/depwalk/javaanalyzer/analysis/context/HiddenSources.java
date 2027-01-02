@@ -1,22 +1,35 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.context;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
 /**
- * context の compile classpath に無い project の source root。ここで宣言した型は呼び出し先にしない。
+ * context の compile classpath に無い project の source root と classes output。そこの型は呼び出し先にしない。
  *
  * @param hiddenRoots 依存をたどると届くが compile classpath に無い project の source root
  * @param visibleRoots context 自身と compile classpath の project の source root
+ * @param hiddenOutputs {@code hiddenRoots} の project の classes output
+ * @param visibleOutputs {@code visibleRoots} の project の classes output
  */
-public record HiddenSources(List<Path> hiddenRoots, List<Path> visibleRoots) {
+public record HiddenSources(
+        List<Path> hiddenRoots, List<Path> visibleRoots, List<Path> hiddenOutputs, List<Path> visibleOutputs) {
 
-    public static final HiddenSources NONE = new HiddenSources(List.of(), List.of());
+    public static final HiddenSources NONE = new HiddenSources(List.of(), List.of(), List.of(), List.of());
 
     public HiddenSources {
         hiddenRoots = hiddenRoots.stream().map(HiddenSources::real).toList();
         visibleRoots = visibleRoots.stream().map(HiddenSources::real).toList();
+    }
+
+    /**
+     * source の無い型 {@code binaryName} の {@code .class} が、見えない project の classes output だけにあるかを返す。
+     */
+    public boolean containsClass(String binaryName) {
+        String file = binaryName.replace('.', '/') + ".class";
+        return hiddenOutputs.stream().anyMatch(output -> Files.isRegularFile(output.resolve(file)))
+                && visibleOutputs.stream().noneMatch(output -> Files.isRegularFile(output.resolve(file)));
     }
 
     public boolean isEmpty() {

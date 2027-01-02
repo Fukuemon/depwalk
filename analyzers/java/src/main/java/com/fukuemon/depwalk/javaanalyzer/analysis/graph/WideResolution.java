@@ -1,5 +1,8 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import java.util.Set;
+import java.util.HashSet;
+import java.util.ArrayList;
 import com.fukuemon.depwalk.javaanalyzer.analysis.attribution.TypeSite;
 import com.fukuemon.depwalk.javaanalyzer.analysis.augment.BytecodeMemberAstInjector;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
@@ -9,22 +12,28 @@ import com.github.javaparser.JavaParser;
 import com.github.javaparser.Range;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.CastExpr;
-import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.stmt.ForEachStmt;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedValueDeclaration;
+import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.github.javaparser.resolution.types.ResolvedType;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -32,7 +41,7 @@ import java.util.function.Supplier;
 /**
  * compile classpath の project に狭めた parser が解決できない呼び出しを、依存をたどった範囲の parser で
  * 解決し直す。見えない型の署名を持つ overload は、狭めた parser では解決できないことがあるため。
- * 受け手か引数が見えない project の型を直接指す呼び出しは解決し直さない。
+ * 受け手か引数に書いた名前が見えない project の型に結び付く呼び出しは解決し直さない。
  * 結果が見えない project の型を指すかは、呼び出し側が {@link #hides} で判定して捨てる。
  */
 public final class WideResolution {
@@ -42,21 +51,24 @@ public final class WideResolution {
     }
 
     /** 見えない project の無い context と、範囲を狭めない context 用。 */
-    public static final WideResolution NONE = new WideResolution(null, HiddenSources.NONE, null);
+    public static final WideResolution NONE = new WideResolution(null, HiddenSources.NONE, List.of(), null);
 
     private record NodeKey(Class<?> type, Range range) {
     }
 
     private final Path workspaceRoot;
     private final HiddenSources hidden;
+    private final List<Path> ownRoots;
     private final Supplier<WideParser> factory;
     private WideParser wideParser;
     private String parsedPath;
     private Map<NodeKey, Node> nodes;
 
-    public WideResolution(Path workspaceRoot, HiddenSources hidden, Supplier<WideParser> factory) {
+    public WideResolution(
+            Path workspaceRoot, HiddenSources hidden, List<Path> ownRoots, Supplier<WideParser> factory) {
         this.workspaceRoot = workspaceRoot;
         this.hidden = hidden;
+        this.ownRoots = ownRoots.stream().map(root -> root.toAbsolutePath().normalize()).toList();
         this.factory = factory;
     }
 
@@ -97,6 +109,46 @@ public final class WideResolution {
         }
     }
 
+    /**
+     * 依存をたどった範囲の {@code reachable} の親を辿り、順に返す。見える範囲の {@code visible} で同じ単純名が
+     * 別の型に結び付く親は、その先も含めて返さない。
+     */
+    public static List<ResolvedReferenceType> ancestorsAgreeingWith(
+            ResolvedReferenceTypeDeclaration visible, ResolvedReferenceTypeDeclaration reachable) {
+        List<ResolvedReferenceType> result = new ArrayList<>();
+        collectAncestors(visible, reachable, new HashSet<>(), result);
+        return result;
+    }
+
+    private static void collectAncestors(
+            ResolvedReferenceTypeDeclaration visible,
+            ResolvedReferenceTypeDeclaration reachable,
+            Set<String> seen,
+            List<ResolvedReferenceType> result) {
+        Map<String, ResolvedReferenceType> visibleParents = new HashMap<>();
+        if (visible != null) {
+            visible.getAncestors(true)
+                    .forEach(parent -> visibleParents.put(simpleNameOf(parent), parent));
+        }
+        for (ResolvedReferenceType parent : reachable.getAncestors(true)) {
+            ResolvedReferenceType same = visibleParents.get(simpleNameOf(parent));
+            // constraint: 依存をたどった範囲では、親の単純名が、見えない同名の型に結び付くことがある。
+            if (same != null && !same.getQualifiedName().equals(parent.getQualifiedName())) {
+                continue;
+            }
+            if (seen.add(parent.getQualifiedName())) {
+                result.add(parent);
+                parent.getTypeDeclaration().ifPresent(declaration -> collectAncestors(
+                        same == null ? null : same.getTypeDeclaration().orElse(null), declaration, seen, result));
+            }
+        }
+    }
+
+    private static String simpleNameOf(ResolvedReferenceType type) {
+        String name = type.getQualifiedName();
+        return name.substring(name.lastIndexOf('.') + 1);
+    }
+
     /** {@code site} の型が見えない project にあるかを返す。source の無い型は {@code owners} の宣言から引く。 */
     boolean hides(TypeSite site, ReachableOwners owners) {
         if (site == null || hidden.isEmpty()) {
@@ -107,42 +159,42 @@ public final class WideResolution {
                 : owners.find(site.binaryName())
                         .map(location -> workspaceRoot.resolve(location.path()))
                         .orElse(null);
-        return hidden.contains(file);
+        return file != null ? hidden.contains(file) : hidden.containsClass(site.binaryName());
     }
 
-    /** 呼び出しの受け手か引数が、見えない project の型を読むかを返す。 */
+    /**
+     * 依存をたどった範囲で見たとき、{@code call} の受け手か引数に書いた名前が、見えない project の型に
+     * 結び付くかを返す。見えない型が member の署名にだけ現れる式は含めない。
+     */
+    boolean readsHidden(String path, Node call) {
+        return Boolean.TRUE.equals(inReachable(path, call, this::readsHidden));
+    }
+
     private boolean readsHidden(Node call) {
-        return call.findAll(Expression.class, part -> part != call).stream().anyMatch(this::readsHiddenType);
+        return call.findAll(Node.class, part -> part != call).stream().anyMatch(this::bindsHidden);
     }
 
-    private boolean readsHiddenType(Expression part) {
+    private boolean bindsHidden(Node part) {
         try {
             if (part instanceof MethodCallExpr call) {
-                return isHidden(AttributionSites.typeSiteOf(call.resolve().declaringType()));
+                ResolvedMethodDeclaration method = call.resolve();
+                TypeSite owner = AttributionSites.typeSiteOf(method.declaringType());
+                return isHidden(owner) || isOwn(owner) && mentionsHidden(method.getReturnType());
             }
             if (part instanceof MethodReferenceExpr reference) {
                 return isHidden(AttributionSites.typeSiteOf(reference.resolve().declaringType()));
             }
-            if (part instanceof NameExpr || part instanceof FieldAccessExpr) {
-                Object resolved = part instanceof NameExpr name
-                        ? name.resolve()
-                        : ((FieldAccessExpr) part).resolve();
-                if (!(resolved instanceof ResolvedValueDeclaration value)) {
-                    return false;
-                }
-                return value.isField()
-                        && value.asField().declaringType() instanceof ResolvedReferenceTypeDeclaration owner
-                        && isHidden(AttributionSites.typeSiteOf(owner));
+            if (part instanceof NameExpr name) {
+                return name.resolve() instanceof ResolvedValueDeclaration value && declaredHidden(value);
             }
-            if (part instanceof ClassExpr literal) {
-                // constraint: .class の式の型は java.lang.Class になるので、名指す型を別に解決する。
-                ResolvedType named = literal.getType().resolve();
-                return named.isReferenceType() && named.asReferenceType().getTypeDeclaration()
-                        .map(declaration -> isHidden(AttributionSites.typeSiteOf(declaration)))
-                        .orElse(false);
+            if (part instanceof FieldAccessExpr access) {
+                return access.resolve() instanceof ResolvedValueDeclaration value && declaredHidden(value);
+            }
+            if (part instanceof ClassOrInterfaceType type) {
+                return mentionsHidden(type.resolve());
             }
             if (part instanceof ObjectCreationExpr || part instanceof CastExpr) {
-                return isHidden(AttributionSites.typeSiteOfExpression(part));
+                return isHidden(AttributionSites.typeSiteOfExpression((Expression) part));
             }
         } catch (RuntimeException | StackOverflowError e) {
             ResolutionFailures.rethrowUnlessIsolable(e);
@@ -150,8 +202,63 @@ public final class WideResolution {
         return false;
     }
 
+    /** 変数か field の、見えない型の宣言か、この context のソースに書いた見えない型を読むかを返す。 */
+    private boolean declaredHidden(ResolvedValueDeclaration value) {
+        if (value.isField()) {
+            if (!(value.asField().declaringType() instanceof ResolvedReferenceTypeDeclaration declaring)) {
+                return false;
+            }
+            TypeSite owner = AttributionSites.typeSiteOf(declaring);
+            return isHidden(owner) || isOwn(owner) && mentionsHidden(value.getType());
+        }
+        Node declaration = value.toAst().orElse(null);
+        VariableDeclarator variable = declaration == null
+                ? null
+                : declaration.findFirst(VariableDeclarator.class,
+                        candidate -> candidate.getNameAsString().equals(value.getName())).orElse(null);
+        // constraint: var の型の推論は、署名にだけある型を型引数に持つので、書いた式を調べる。
+        if (variable != null && variable.getType().isVarType()) {
+            Expression source = variable.getInitializer().orElseGet(() -> variable
+                    .findAncestor(ForEachStmt.class)
+                    .map(ForEachStmt::getIterable)
+                    .orElse(null));
+            return source != null && (bindsHidden(source) || readsHidden(source));
+        }
+        if (declaration instanceof Parameter parameter && parameter.getType().isUnknownType()) {
+            return false;
+        }
+        return mentionsHidden(value.getType());
+    }
+
+    private boolean mentionsHidden(ResolvedType type) {
+        if (type.isArray()) {
+            return mentionsHidden(type.asArrayType().getComponentType());
+        }
+        if (type.isWildcard()) {
+            return type.asWildcard().isBounded() && mentionsHidden(type.asWildcard().getBoundedType());
+        }
+        if (!type.isReferenceType()) {
+            return false;
+        }
+        ResolvedReferenceType reference = type.asReferenceType();
+        return reference.getTypeDeclaration()
+                        .map(declaration -> isHidden(AttributionSites.typeSiteOf(declaration)))
+                        .orElse(false)
+                || reference.typeParametersValues().stream().anyMatch(this::mentionsHidden);
+    }
+
     private boolean isHidden(TypeSite site) {
-        return site != null && hidden.contains(site.sourceFilePath());
+        if (site == null) {
+            return false;
+        }
+        return site.sourceFilePath() != null
+                ? hidden.contains(site.sourceFilePath())
+                : hidden.containsClass(site.binaryName());
+    }
+
+    private boolean isOwn(TypeSite site) {
+        return site != null && site.sourceFilePath() != null
+                && ownRoots.stream().anyMatch(site.sourceFilePath().toAbsolutePath().normalize()::startsWith);
     }
 
     private Map<NodeKey, Node> nodesOf(String path) {

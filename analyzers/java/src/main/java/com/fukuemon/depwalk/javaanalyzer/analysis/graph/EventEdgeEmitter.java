@@ -1,5 +1,7 @@
 package com.fukuemon.depwalk.javaanalyzer.analysis.graph;
 
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import java.util.ArrayList;
 import com.fukuemon.depwalk.javaanalyzer.analysis.completeness.ResolutionFailures;
 import com.fukuemon.depwalk.javaanalyzer.analysis.normalize.BinaryNames;
 import com.fukuemon.depwalk.javaanalyzer.analysis.sootup.SootUpTypeHierarchyIndex;
@@ -228,7 +230,9 @@ final class EventEdgeEmitter {
                 ResolvedType resolved = node.calculateResolvedType();
                 return resolved.isReferenceType()
                                 && BinaryNames.erasureOf(resolved.asReferenceType()).equals(name)
-                        ? resolved.asReferenceType().getAllAncestors()
+                        ? agreeingAncestors(
+                                type.getTypeDeclaration().orElseThrow(),
+                                resolved.asReferenceType().getTypeDeclaration().orElseThrow())
                         : null;
             });
             if (reachable == null) {
@@ -238,6 +242,13 @@ final class EventEdgeEmitter {
         }
     }
 
+    private static List<ResolvedReferenceType> agreeingAncestors(
+            ResolvedReferenceTypeDeclaration visible, ResolvedReferenceTypeDeclaration reachable) {
+        // constraint: 依存をたどった範囲でも辿れない親があるときは、例外にして見える範囲の例外を返す。
+        reachable.getAllAncestors();
+        return WideResolution.ancestorsAgreeingWith(visible, reachable);
+    }
+
     /** {@link #ancestorsOf(Expression, ResolvedReferenceType)} の型宣言版。 */
     private List<ResolvedReferenceType> ancestorsOf(TypeDeclaration<?> declaration) {
         try {
@@ -245,7 +256,7 @@ final class EventEdgeEmitter {
         } catch (RuntimeException | LinkageError | StackOverflowError e) {
             ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
             List<ResolvedReferenceType> reachable = wide.inReachable(
-                    currentPath.get(), declaration, node -> node.resolve().getAllAncestors());
+                    currentPath.get(), declaration, node -> agreeingAncestors(declaration.resolve(), node.resolve()));
             if (reachable == null) {
                 throw e;
             }

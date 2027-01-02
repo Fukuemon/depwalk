@@ -432,6 +432,29 @@ class HiddenProjectTypeTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
+            "public class Use { void u(ApplicationEventPublisher p, X e) { p.publishEvent(e); } }",
+            "public class Use { void u(ApplicationEventPublisher p) { p.publishEvent(new X()); } }",
+    })
+    @DisplayName("見えない同名の型の親は、event の型の親に混ぜない")
+    void hiddenSameNamedParentIsNotAnEventAncestor(String use) throws Exception {
+        Build base = events("");
+        Map<String, String> p0 = new LinkedHashMap<>(base.p0());
+        p0.put("d/Own0.java", "package d; public class Own0 implements q.EvI {}");
+        Map<String, String> p1 = new LinkedHashMap<>(base.p1());
+        p1.put("ext/Own0.java", "package ext; public class Own0 {}");
+        p1.put("a/Mid2.java", "package a; public interface Mid2 extends q.Marker {}");
+        Map<String, String> p2 = new LinkedHashMap<>();
+        p2.put("d/X.java", "package d; import ext.*; public class X extends Own0 implements a.Mid2 {}");
+        p2.put("d/Use.java", "package d; import a.*;"
+                + " import org.springframework.context.ApplicationEventPublisher; " + use);
+
+        AnalysisTestSupport.Ran ran = analyze(new Build(p0, p1, p2), false);
+
+        assertEquals(List.of(), listenerEdges(ran), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
             "public class Use { void u(MyPub p) { p.publishEvent(\"x\"); } }",
             "public class Use extends MyPub { void u() { publishEvent(\"x\"); } }",
     })
@@ -555,6 +578,109 @@ class HiddenProjectTypeTest {
         AnalysisTestSupport.Ran ran = analyze(build, built);
 
         assertNoMissingBean(ran);
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("見えない同名の型の親は、Spring の Bean の型に混ぜない")
+    void hiddenSameNamedParentIsNotAnAncestor(boolean built) throws Exception {
+        Map<String, String> p1 = new LinkedHashMap<>(SPRING);
+        p1.put("i/I.java", "package i; public interface I { void run(); }");
+        p1.put("ext/Own0.java", "package ext; public class Own0 { public void run() {} }");
+        p1.put("a/Mid2.java", "package a; public interface Mid2 extends q.Hid {}");
+        Map<String, String> p0 = Map.of("q/Hid.java", "package q; public interface Hid {}",
+                "d/Own0.java", "package d; public abstract class Own0 implements i.I {}");
+        Build build = new Build(p0, p1,
+                Map.of("d/X.java", "package d; import ext.*;"
+                                + " @org.springframework.stereotype.Service public class X extends Own0"
+                                + " implements a.Mid2 {}",
+                        "d/Use.java", "package d; import a.*; public class Use {"
+                                + " @org.springframework.beans.factory.annotation.Autowired i.I i; }"),
+                Map.of("q/Hid.java", p0.get("q/Hid.java"), "i/I.java", p1.get("i/I.java"),
+                        "d/Own0.java", p0.get("d/Own0.java")));
+
+        AnalysisTestSupport.Ran ran = analyze(build, built);
+
+        assertTrue(ran.byType("diagnostic").stream()
+                .anyMatch(diagnostic -> diagnostic.get("message").toString().contains("no Spring Bean candidate")),
+                ran.records().toString());
+    }
+
+    private static final String OVERLOADS = "package a; import q.*; public class A {"
+            + " public java.util.List<Foo> list() { return null; }"
+            + " public java.util.List<Foo> m(String s) { return null; } public java.util.List<Foo> m(int i) { return null; }"
+            + " public int o(Foo f) { return 0; } public int o(ext.Own0 s, int n) { return 0; }"
+            + " public int o(Object i, int n) { return 0; } public void take(java.util.List<Foo> f) {}"
+            + " public int run() { return 0; } }";
+
+    /** {@code p2} の {@code d.Use} は、{@code ext.Own0} を import し、同じ package に見えない {@code d.Own0} がある。 */
+    private static Build shadowed(String p2Body, boolean classOnly) {
+        String own = "package d; class Own0 { static int x() { return 0; } static b.B mk() { return null; } }";
+        Map<String, String> sources = new LinkedHashMap<>();
+        sources.put("q/Foo.java", FOO);
+        sources.put("b/B.java", "package b; public class B { public int run() { return 0; } }");
+        Map<String, String> compiled = new LinkedHashMap<>(sources);
+        compiled.put("d/Own0.java", own);
+        if (!classOnly) {
+            sources.put("d/Own0.java", own);
+        }
+        return new Build(
+                sources,
+                Map.of("ext/Own0.java", "package ext; public class Own0 { public static String x() { return null; }"
+                                + " public static a.A mk() { return null; } }",
+                        "a/A.java", OVERLOADS),
+                Map.of("d/Use.java", "package d; import ext.*; import a.*; public class Use { " + p2Body + " }"),
+                compiled);
+    }
+
+    @ParameterizedTest(name = "classOnly={0}, built={1}")
+    @org.junit.jupiter.params.provider.CsvSource({"false, false", "false, true", "true, true"})
+    @DisplayName("見えない型の戻り値で選んだ overload への線は出さない")
+    void overloadChosenByHiddenTypeIsNotEmitted(boolean classOnly, boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(shadowed("void u(A a) { a.m(Own0.x()); }", classOnly), built);
+
+        assertEquals(List.of("d.Use#u(a.A) -> a.A#m(java.lang.String)", "d.Use#u(a.A) -> ext.Own0#x()"),
+                edges(ran), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "int r; void u(A a, Own0 p) { r = a.o(p, 1) + Gen.V; }",
+            "int r; void u(A a) { Own0 p = null; r = a.o(p, 1) + Gen.V; }",
+            "int r; Own0 f; void u(A a) { r = a.o(f, 1) + Gen.V; }",
+            "int r; Own0 mine() { return null; } void u(A a) { r = a.o(mine(), 1) + Gen.V; }",
+            "int r; void u(A a, Own0[] p) { r = a.o(p[0], 1) + Gen.V; }",
+            "int r; void u(A a, java.util.List<Own0> p) { r = a.o(p.get(0), 1) + Gen.V; }",
+    })
+    @DisplayName("解決し直す呼び出しが見えない型の変数や配列を読むときは、線を出さない")
+    void retryDropsCallReadingHiddenVariable(String body) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(shadowed(body, false), false);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("a.A#o(")), ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "built={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("見えない型が member の署名にだけある式の線は残る")
+    void hiddenTypeOnlyInSignatureKeepsEdges(boolean built) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(
+                shadowed("void u(A a) { a.list().size(); a.take(a.list()); }", false), built);
+
+        assertTrue(edges(ran).containsAll(List.of(
+                        "d.Use#u(a.A) -> a.A#list()",
+                        "d.Use#u(a.A) -> a.A#take(java.util.List)")),
+                ran.records().toString());
+    }
+
+    @Test
+    @DisplayName("見える範囲の索引だけが使えないときも、見えない型の戻り値を受け手にした線は出さない")
+    void visibleIndexFailureDoesNotCallThroughHiddenType() throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(
+                shadowed("void u() { Own0.mk().run(); }", false), false, P1Dependency.IMPLEMENTATION, Map.of(),
+                unavailableWhen(roots -> !includesP0(roots)));
+
+        assertEquals(List.of("d.Use#u() -> a.A#run()", "d.Use#u() -> ext.Own0#mk()"),
+                edges(ran), ran.records().toString());
     }
 
     private static void assertSpringEdge(AnalysisTestSupport.Ran ran, String callee) {

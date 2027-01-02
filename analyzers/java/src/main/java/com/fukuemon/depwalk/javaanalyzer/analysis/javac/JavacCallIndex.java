@@ -136,6 +136,7 @@ public final class JavacCallIndex {
     private final Set<SiteKey> unknownTargetSites;
     private final Set<SiteKey> mismatchedSites = new LinkedHashSet<>();
     private Map<Path, Set<Path>> replacedSources = Map.of();
+    private Set<SiteKey> reachableOnlySites = Set.of();
 
     JavacCallIndex(
             boolean available,
@@ -312,8 +313,9 @@ public final class JavacCallIndex {
                 ? visible
                 : new JavacCallIndex(true, null, Set.of(), Map.of(), Set.of());
         Map<SiteKey, ResolvedCall> calls = new LinkedHashMap<>(wide.resolvedCalls);
-        calls.values().removeIf(call ->
-                hidden.contains(call.declaringSourceFile()) || hidden.contains(call.receiverSourceFile()));
+        calls.values().removeIf(call -> targetsHidden(call, hidden));
+        Set<SiteKey> reachableOnly = new HashSet<>(calls.keySet());
+        reachableOnly.removeAll(preferred.resolvedCalls.keySet());
         calls.putAll(preferred.resolvedCalls);
         Set<SiteKey> sites = new HashSet<>(wide.indexedSites);
         sites.addAll(preferred.indexedSites);
@@ -327,7 +329,25 @@ public final class JavacCallIndex {
                     union.addAll(b);
                     return union;
                 }));
-        return new JavacCallIndex(true, null, sites, calls, unknown).withReplacedSources(replaced);
+        JavacCallIndex result = new JavacCallIndex(true, null, sites, calls, unknown).withReplacedSources(replaced);
+        result.reachableOnlySites = reachableOnly;
+        return result;
+    }
+
+    private static boolean targetsHidden(ResolvedCall call, HiddenSources hidden) {
+        return targetsHidden(call.declaringTypeBinaryName(), call.declaringSourceFile(), hidden)
+                || targetsHidden(call.receiverBinaryName(), call.receiverSourceFile(), hidden);
+    }
+
+    private static boolean targetsHidden(String binaryName, Path sourceFile, HiddenSources hidden) {
+        return sourceFile != null
+                ? hidden.contains(sourceFile)
+                : binaryName != null && hidden.containsClass(binaryName);
+    }
+
+    /** 指定位置の解決結果が、依存をたどった範囲の索引だけから来たかを返す。 */
+    public boolean isReachableOnly(SiteKey key) {
+        return reachableOnlySites.contains(key);
     }
 
     /**
