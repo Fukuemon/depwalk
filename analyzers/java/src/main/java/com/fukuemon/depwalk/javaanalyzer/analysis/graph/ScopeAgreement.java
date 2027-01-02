@@ -60,7 +60,7 @@ final class ScopeAgreement {
             return true;
         }
         if (call.getScope().isPresent()) {
-            return Boolean.TRUE.equals(attempt(() -> isSubtype(
+            return !Boolean.FALSE.equals(attempt(() -> isSubtype(
                     call.getScope().get().calculateResolvedType().asReferenceType()
                             .getTypeDeclaration().orElseThrow(),
                     declaring)));
