@@ -958,7 +958,7 @@ public final class CallGraphBuilder {
         }
         JavacCallIndex.ResolvedCall resolved = javacCallIndex.find(key).orElse(null);
         // constraint: 依存をたどった範囲の javac は、見えない型を読んで overload を選ぶことがある。
-        if (resolved == null || javacCallIndex.isReachableOnly(key) && wide.readsHidden(currentPath, callNode)) {
+        if (resolved == null || javacCallIndex.isReachableOnly(key) && wide.mistakes(currentPath, callNode)) {
             return false;
         }
         if (resolved.arrayConstructorReference()) {

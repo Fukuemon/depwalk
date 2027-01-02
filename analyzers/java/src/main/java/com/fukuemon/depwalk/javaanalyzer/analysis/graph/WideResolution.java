@@ -78,7 +78,7 @@ public final class WideResolution {
      * @return 解決し直せないか、{@code attempt} が {@code null} を返したとき {@code null}
      */
     <N extends Node, R> R retry(String path, N node, Function<N, R> attempt) {
-        return inReachable(path, node, counterpart -> readsHidden(counterpart) ? null : attempt.apply(counterpart));
+        return inReachable(path, node, counterpart -> mistakes(node, counterpart) ? null : attempt.apply(counterpart));
     }
 
     /**
@@ -240,11 +240,22 @@ public final class WideResolution {
     }
 
     /**
-     * 依存をたどった範囲で見たとき、{@code call} の受け手か引数に書いた名前が、見えない project の型に
-     * 結び付くかを返す。見えない型が member の署名にだけ現れる式は含めない。
+     * {@code call} を依存をたどった範囲で解決した結果が、型の取り違えで別の宣言を選び得るかを返す。そうでない
+     * 結果は、依存をたどった範囲の解決と同じなので使う。
      */
-    boolean readsHidden(String path, Node call) {
-        return Boolean.TRUE.equals(inReachable(path, call, this::readsHidden));
+    boolean mistakes(String path, Node call) {
+        return Boolean.TRUE.equals(inReachable(path, call, counterpart -> mistakes(call, counterpart)));
+    }
+
+    private boolean mistakes(Node visible, Node reachable) {
+        boolean receiver = ScopeAgreement.receiverMistyped(visible, reachable);
+        // constraint: 引数の数に合う宣言が 1 つなら、引数の型を取り違えても別の宣言を選ばない。
+        if (ScopeAgreement.hasSingleCandidate(reachable)) {
+            return receiver && readsHidden(reachable);
+        }
+        return receiver
+                || ScopeAgreement.argumentsMistyped(visible, reachable)
+                || readsHidden(reachable) && !ScopeAgreement.agrees(visible, reachable);
     }
 
     private boolean readsHidden(Node call) {

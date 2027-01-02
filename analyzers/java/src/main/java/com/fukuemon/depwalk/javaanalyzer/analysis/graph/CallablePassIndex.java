@@ -62,7 +62,7 @@ public final class CallablePassIndex {
                 }
                 try {
                     if (targetId == null) {
-                        targetId = orReachable(wide, path, call, resolved -> methodIdOf(resolved.resolve()));
+                        targetId = calleeIdOf(wide, path, call);
                     }
                     CallableTarget callable = orReachable(wide, path, argument, CallablePassIndex::targetOf);
                     if (callable != null) {
@@ -75,6 +75,20 @@ public final class CallablePassIndex {
                     // 渡している call site 自体は必要なら通常経路が診断する。
                 }
             }
+        }
+    }
+
+    /** 見える範囲で解決できない呼び出し先は、本体の走査と同じく、依存をたどった範囲で解決し直す。 */
+    private static String calleeIdOf(WideResolution wide, String path, MethodCallExpr call) {
+        try {
+            return methodIdOf(call.resolve());
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            ResolutionFailures.rethrowIfUnisolableStackOverflow(e);
+            String reachable = wide.retry(path, call, same -> methodIdOf(same.resolve()));
+            if (reachable == null) {
+                throw e;
+            }
+            return reachable;
         }
     }
 

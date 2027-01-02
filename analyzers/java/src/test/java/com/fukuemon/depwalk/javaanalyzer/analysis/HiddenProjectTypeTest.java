@@ -888,6 +888,46 @@ class HiddenProjectTypeTest {
                 "d.Use#cb(java.lang.Runnable,java.lang.String) -> d.Use#u()")), ran.records().toString());
     }
 
+    /** {@code d.Own0} は見えず、{@code p2} の {@code Own0} は {@code ext.Own0} を指す。 */
+    private static Build overloadedByOwn0(String p2Body) {
+        return new Build(
+                Map.of("d/Own0.java", "package d; public class Own0 {}", "q/Foo.java", FOO),
+                Map.of("ext/Own0.java", "package ext; public class Own0 {}",
+                        "a/A.java", "package a; import java.util.List; public class A {"
+                                + " public List<q.Foo> o(ext.Own0 o) { return null; }"
+                                + " public List<q.Foo> o(Object o) { return null; }"
+                                + " public void one(int i, List<q.Foo> l) {}"
+                                + " public void sf(java.util.function.Supplier<ext.Own0> s, List<q.Foo> l) {}"
+                                + " public void sf(Runnable s, List<q.Foo> l) {} }"),
+                Map.of("d/Mine.java", "package d; import ext.*; class Mine extends Own0 {}",
+                        "d/Use.java", "package d; import a.*; import ext.*; " + p2Body));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "public class Use extends Own0 { void u(A a) { a.o(this); } }",
+            "public class Use { void u(A a, Mine m) { a.o(m); } }",
+    })
+    @DisplayName("受け手か引数の型の親が見えない同名の型に変わるときは、別の overload へ線を出さない")
+    void hiddenParentDoesNotPickOtherOverload(String use) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(overloadedByOwn0(use), false);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.contains("a.A#o(java.lang.Object)")),
+                ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "public class Use { void u(A a, Own0 p) { a.one(p.hashCode(), null); } }",
+            "public class Use { void u(A a, Mine m) { a.sf(() -> { return m; }, null); } }",
+    })
+    @DisplayName("選べる overload が 1 つの呼び出しは、見えない型と同じ単純名の型の値を読んでも線が出る")
+    void singleCandidateCallKeepsEdge(String use) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(overloadedByOwn0(use), false);
+
+        assertTrue(edges(ran).stream().anyMatch(edge -> edge.contains("-> a.A#")), ran.records().toString());
+    }
+
     private static Build widened(Map<String, String> p0, String visibleOwn, String argument) {
         Map<String, String> hidden = new LinkedHashMap<>(p0);
         hidden.put("q/Foo.java", FOO);
