@@ -1232,6 +1232,8 @@ class HiddenProjectTypeTest {
                         "", KS, "a.K#<init>(java.lang.Object,java.util.List)"),
                 Arguments.of("public class Use { " + TWO_ARITIES + referenceTail,
                         GK, "", "d.Use#o(java.lang.Object)"),
+                Arguments.of("public class Use extends Own0 { " + TWO_ARITIES + referenceTail,
+                        GK, "", "d.Use#o(java.lang.Object)"),
                 Arguments.of("public class Use { static Integer s(Object x) { return 0; }"
                                 + " static Integer s(Object x, Object y) { return 0; }"
                                 + " void u(A a, Own0 p) { a.gk(Use::s, p, null); } }",

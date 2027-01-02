@@ -240,7 +240,7 @@ final class ScopeAgreement {
         int count = arity;
         List<ResolvedType> parameters = new ArrayList<>();
         for (ResolvedMethodLikeDeclaration candidate : namedBy(reference)) {
-            // constraint: 型を受け手にした instance method は、引数の数が 1 つずれる。
+            // constraint: 型を受け手にした instance method は、引数の数が 1 つずれる。(出典: https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.13.1)
             if (candidate.getNumberOfParams() > 0 && candidate.getLastParam().isVariadic()
                     || reference.getScope() instanceof TypeExpr
                             && candidate instanceof ResolvedMethodDeclaration method && !method.isStatic()) {
@@ -359,7 +359,7 @@ final class ScopeAgreement {
     }
 
     private static boolean agrees(Expression visible, Expression reachable) {
-        // constraint: lambda の本体で overload の選択に関わるのは、戻り値の型だけである。
+        // constraint: lambda の本体で overload の選択に関わるのは、戻り値の型だけである。(出典: https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.27.3)
         if (visible instanceof LambdaExpr lambda && reachable instanceof LambdaExpr other) {
             List<Expression> results = resultsOf(lambda);
             List<Expression> otherResults = resultsOf(other);
@@ -407,7 +407,6 @@ final class ScopeAgreement {
      * @return 組を求められず判定できないときは空
      */
     static Optional<Boolean> referenceMistaken(MethodReferenceExpr visible, MethodReferenceExpr reachable) {
-        // constraint: java.lang.Object の method は scope の外なので、線を出さない。
         if (isObjectMethod(attempt(reachable::resolve))) {
             return Optional.of(false);
         }
@@ -645,7 +644,7 @@ final class ScopeAgreement {
             return false;
         }
         if (lambda.getBody() instanceof ExpressionStmt statement) {
-            // constraint: 文にできる式は、戻り値の無い関数にも渡せる。
+            // constraint: 文にできる式は、戻り値の無い関数にも渡せる。(出典: https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.27.3)
             Expression body = statement.getExpression();
             boolean statementExpression = body instanceof MethodCallExpr || body instanceof ObjectCreationExpr
                     || body.isAssignExpr() || body.isUnaryExpr();

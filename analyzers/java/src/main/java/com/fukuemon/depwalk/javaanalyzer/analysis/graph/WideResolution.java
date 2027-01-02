@@ -42,7 +42,7 @@ import java.util.function.Supplier;
 /**
  * compile classpath の project に狭めた parser が解決できない呼び出しを、依存をたどった範囲の parser で
  * 解決し直す。見えない型の署名を持つ overload は、狭めた parser では解決できないことがあるため。
- * 受け手か引数に書いた名前が見えない project の型に結び付く呼び出しは解決し直さない。
+ * 受け手か引数の型の取り違えで別の宣言を選び得る呼び出しは、解決し直した結果を使わない。
  * 結果が見えない project の型を指すかは、呼び出し側が {@link #hides} で判定して捨てる。
  */
 public final class WideResolution {
@@ -256,7 +256,6 @@ public final class WideResolution {
             }
         }
         boolean receiver = ScopeAgreement.receiverMistyped(visible, reachable);
-        // constraint: 引数の数に合う宣言が 1 つなら、引数の型を取り違えても別の宣言を選ばない。
         if (ScopeAgreement.hasSingleCandidate(reachable)) {
             return receiver && !ScopeAgreement.declaredInReceiver(visible, reachable);
         }
