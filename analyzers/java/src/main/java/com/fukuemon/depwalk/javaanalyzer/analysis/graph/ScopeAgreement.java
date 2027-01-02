@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.TypeExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithTypeArguments;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
@@ -114,22 +115,46 @@ final class ScopeAgreement {
             }
             int index = i;
             if (!Boolean.TRUE.equals(attempt(() -> sameChoice(
-                    parametersAt(candidatesOf(reachable), index), arguments.get(index), others.get(index))))) {
+                    parametersAt(reachable, index), arguments.get(index), others.get(index))))) {
                 return true;
             }
         }
         return false;
     }
 
-    private static List<ResolvedType> parametersAt(List<ResolvedMethodLikeDeclaration> candidates, int index) {
+    /** {@code call} の候補の {@code index} 番目の parameter の型。どの参照型も渡せる parameter は {@code null}。 */
+    private static List<ResolvedType> parametersAt(Node call, int index) {
+        boolean explicit = call instanceof NodeWithTypeArguments<?> typed && typed.getTypeArguments().isPresent();
         List<ResolvedType> parameters = new ArrayList<>();
-        for (ResolvedMethodLikeDeclaration candidate : candidates) {
+        for (ResolvedMethodLikeDeclaration candidate : candidatesOf(call)) {
             if (candidate.getNumberOfParams() > 0 && candidate.getLastParam().isVariadic()) {
                 throw new UnsupportedOperationException("variadic candidate");
             }
-            parameters.add(candidate.getParam(index).getType());
+            parameters.add(!explicit && acceptsAnyReference(candidate, index)
+                    ? null
+                    : candidate.getParam(index).getType());
         }
         return parameters;
+    }
+
+    /** parameter が、境界が無くほかの parameter に出てこない、宣言自身の型変数かを返す。 */
+    private static boolean acceptsAnyReference(ResolvedMethodLikeDeclaration method, int index) {
+        ResolvedType type = method.getParam(index).getType();
+        if (!type.isTypeVariable()) {
+            return false;
+        }
+        String name = type.asTypeParameter().getName();
+        if (method.getTypeParameters().stream().noneMatch(
+                parameter -> parameter.getName().equals(name) && parameter.getBounds().isEmpty())) {
+            return false;
+        }
+        Set<String> others = new HashSet<>();
+        for (int i = 0; i < method.getNumberOfParams(); i++) {
+            if (i != index) {
+                collectVariables(method.getParam(i).getType(), others);
+            }
+        }
+        return !others.contains(name);
     }
 
     /** 全ての {@code parameters} で、2 つの型の渡せるかどうかが同じと分かるかを返す。 */
@@ -140,6 +165,12 @@ final class ScopeAgreement {
         ResolvedType type = visible.calculateResolvedType();
         ResolvedType other = reachable.calculateResolvedType();
         for (ResolvedType parameter : parameters) {
+            if (parameter == null) {
+                if (!type.isReferenceType() || !other.isReferenceType()) {
+                    return false;
+                }
+                continue;
+            }
             Boolean accepted = assignable(parameter, type);
             if (accepted == null || !accepted.equals(assignable(parameter, other))) {
                 return false;
@@ -297,7 +328,7 @@ final class ScopeAgreement {
             int index = i;
             if (!agrees(arguments.get(i), others.get(i))
                     && !(mistyped(arguments.get(i), others.get(i)) && Boolean.TRUE.equals(attempt(() -> sameChoice(
-                            parametersAt(candidatesOf(reachable), index), arguments.get(index), others.get(index)))))) {
+                            parametersAt(reachable, index), arguments.get(index), others.get(index)))))) {
                 return false;
             }
         }
