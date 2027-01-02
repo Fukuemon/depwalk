@@ -888,6 +888,41 @@ class HiddenProjectTypeTest {
                 "d.Use#cb(java.lang.Runnable,java.lang.String) -> d.Use#u()")), ran.records().toString());
     }
 
+    private static Build typeVariableReturn(String p2Body) {
+        String methods = " public void m(int i) {} public void m(String s) {} public void run() {} ";
+        return new Build(
+                Map.of("d/Own0.java", "package d; public class Own0 {}", "q/Foo.java", FOO),
+                Map.of("ext/Own0.java", "package ext; public class Own0 {}",
+                        "a/Base.java", "package a; public class Base {" + methods + "}",
+                        "a/Mk.java", "package a; public interface Mk {}",
+                        "a/Only.java", "package a; public interface Only { default void m(int i) {} default void m(String s) {} }",
+                        "a/Impl.java", "package a; public class Impl extends Base implements Mk, Only {" + methods + "}",
+                        "a/Holder.java", "package a; public class Holder<T extends Base> {"
+                                + " public T get(java.util.List<q.Foo> l) { return null; } }",
+                        "a/Hb.java", "package a; import java.util.List; public class Hb {"
+                                + " public <T extends Base & Mk> T both(List<q.Foo> l) { return null; }"
+                                + " public <T extends Base> T one(List<q.Foo> l) { return null; }"
+                                + " public <T extends Only> T face(List<q.Foo> l) { return null; } }"),
+                Map.of("d/Use.java", "package d; import a.*; import ext.*; public class Use { " + p2Body + " }"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "void u(Hb h) { h.both(null).m(1); } | a.Base#m(int) | a.Impl#m(int)",
+            "void u(Hb h, Own0 p) { h.both(null).m(p.hashCode()); } | a.Base#m(int) | a.Impl#m(int)",
+            "void u(Hb h) { Runnable r = h.both(null)::run; r.run(); } | a.Base#run() | a.Impl#run()",
+            "void u(Hb h) { h.one(null).m(1); } | a.Base#m(int) | a.Impl#m(int)",
+            "void u(Hb h) { h.face(null).m(1); } | a.Only#m(int) | a.Impl#m(int)",
+            "void u(Holder<?> h) { h.get(null).m(1); } | a.Base#m(int) | a.Impl#m(int)",
+    })
+    @DisplayName("署名に見えない型がある method の型変数の戻り値を受け手にしても、線が出る")
+    void typeVariableReturnReceiverKeepsEdges(String use, String declared, String candidate) throws Exception {
+        AnalysisTestSupport.Ran ran = analyze(typeVariableReturn(use), true);
+
+        assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith(declared)), ran.records().toString());
+        assertTrue(edges(ran).stream().anyMatch(edge -> edge.endsWith(candidate)), ran.records().toString());
+    }
+
     /** {@code d.Own0} は見えず、{@code p2} の {@code Own0} は {@code ext.Own0} を指す。 */
     private static Build overloadedByOwn0(String p2Body) {
         return new Build(

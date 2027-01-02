@@ -113,7 +113,7 @@ final class ScopeAgreement {
         }
         ResolvedType type = attempt(visible::calculateResolvedType);
         ResolvedType other = attempt(reachable::calculateResolvedType);
-        if (type != null && other != null) {
+        if (type != null && other != null && !unreadBound(type, other)) {
             return Boolean.TRUE.equals(attempt(() -> conflicts(type, other)));
         }
         // constraint: 候補が 1 つで型引数を返さない method は、引数の型を取り違えても戻り値の型が変わらない。
@@ -172,7 +172,7 @@ final class ScopeAgreement {
         }
         ResolvedType type = attempt(visible::calculateResolvedType);
         ResolvedType other = attempt(reachable::calculateResolvedType);
-        if (type != null && other != null) {
+        if (type != null && other != null && !unreadBound(type, other)) {
             return Boolean.FALSE.equals(attempt(() -> conflicts(type, other)));
         }
         if (visible instanceof MethodCallExpr && reachable instanceof MethodCallExpr) {
@@ -184,6 +184,12 @@ final class ScopeAgreement {
             return source != null && otherSource != null && agrees(source, otherSource);
         }
         return false;
+    }
+
+    // constraint: 見える範囲の parser は、署名を読めない method の型変数の戻り値を Object として返す。
+    private static boolean unreadBound(ResolvedType visible, ResolvedType reachable) {
+        return reachable.isTypeVariable() && visible.isReferenceType()
+                && "java.lang.Object".equals(visible.asReferenceType().getQualifiedName());
     }
 
     /**
