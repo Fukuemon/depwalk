@@ -1034,6 +1034,26 @@ class HiddenProjectTypeTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
+            "a.<Own0>gk(this::o, null, null);",
+            "a.gb(this::o, p, null);",
+    })
+    @DisplayName("型引数か境界で決まる参照の対象の型が取り違えられているときは、別の overload への線を出さない")
+    void mistypedTypeVariableDoesNotPickOtherOverload(String statement) throws Exception {
+        Build build = referenceHandedToOverload(
+                "public class Use extends Own0 { " + TWO_O + "void u(A a, Own0 p) { " + statement + " } }", "", "");
+        Map<String, String> p1 = new HashMap<>(build.p1());
+        p1.put("a/A.java", "package a; import java.util.List; import java.util.function.*; public class A {"
+                + " public <T> void gk(Function<T, Integer> f, T t, List<q.Foo> l) {}"
+                + " public <T, U extends T> void gb(Function<T, Integer> f, U u, List<q.Foo> l) {} }");
+
+        AnalysisTestSupport.Ran ran = analyze(new Build(build.p0(), p1, build.p2()), false);
+
+        assertTrue(edges(ran).stream().noneMatch(edge -> edge.endsWith("#o(java.lang.Object)")),
+                ran.records().toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
             "a.gs(this::m, p, null);",
             "a.gu(this::m, Integer.valueOf(1), p, null);",
     })

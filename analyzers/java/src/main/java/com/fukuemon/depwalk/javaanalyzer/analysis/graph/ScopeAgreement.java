@@ -279,6 +279,10 @@ final class ScopeAgreement {
                 collectVariables(parameterTypeOf(consumer, i), variables);
             }
         }
+        linkByBounds(consumer, variables);
+        if (!variables.isEmpty() && typeArgumentsMistyped(visible, reachable)) {
+            return true;
+        }
         for (int i = 0; i < Math.min(arguments.size(), others.size()); i++) {
             Set<String> bound = new HashSet<>();
             collectVariables(parameterTypeOf(consumer, i), bound);
@@ -287,6 +291,38 @@ final class ScopeAgreement {
             }
         }
         return !variables.isEmpty() && receiverMistyped(visible, reachable);
+    }
+
+    /** 境界で {@code names} の型変数とつながる型変数を足す。 */
+    private static void linkByBounds(ResolvedMethodLikeDeclaration method, Set<String> names) {
+        boolean added = true;
+        while (added) {
+            added = false;
+            for (var parameter : method.getTypeParameters()) {
+                Set<String> linked = new HashSet<>();
+                parameter.getBounds().forEach(bound -> collectVariables(bound.getType(), linked));
+                if (!linked.isEmpty()
+                        && (names.contains(parameter.getName()) || linked.stream().anyMatch(names::contains))) {
+                    linked.add(parameter.getName());
+                    added |= names.addAll(linked);
+                }
+            }
+        }
+    }
+
+    private static boolean typeArgumentsMistyped(Node visible, Node reachable) {
+        if (!(visible instanceof MethodCallExpr call && reachable instanceof MethodCallExpr other)
+                || call.getTypeArguments().isEmpty()) {
+            return false;
+        }
+        var types = call.getTypeArguments().orElseThrow();
+        var others = other.getTypeArguments().orElseThrow();
+        for (int i = 0; i < types.size(); i++) {
+            if (conflicts(types.get(i).resolve(), others.get(i).resolve())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ResolvedType parameterTypeOf(ResolvedMethodLikeDeclaration method, int argument) {
