@@ -30,7 +30,13 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
 - **見える範囲と依存をたどった範囲**: 見えない project がある context では、javac の呼び出し先索引を見える範囲と依存をたどった範囲の 2 つ作り、見える範囲の結果を優先する。
   - 依存をたどった範囲の結果が見えない project の型を指すときと、依存をたどった範囲の索引だけが解決した呼び出しの受け手か引数の式が見えない project の型かその値を使うときは捨てる。
   - 2 回の javac と見える範囲の JavaParser のどれも解決できない呼び出しは、javac の索引を使える context に限り、依存をたどった範囲の JavaParser で解決し直す。
-  - 解決し直した結果が見えない project の型を指すときは線を出さず、解決できない呼び出しの診断にする。受け手か引数の式が、見えない project の型の method か field を指すときと、その型を `new`、cast、`.class` で名指すときも同じとする。
+  - 解決し直した結果が次のどれかに当たるときは使わず、解決できない呼び出しの診断にする。
+    - 見えない project の型を指す。
+    - 受け手の型が 2 つの範囲で違う。ただし候補が 1 つのときは、選んだ method の宣言元が見える範囲の受け手の型か親にあれば使う。
+    - 候補が 2 つ以上あり、型が 2 つの範囲で違う引数について、2 つの型を渡せるかどうかが全ての候補で同じだと確認できない。
+    - 候補が 2 つ以上あり、受け手か引数の式が見えない project の型かその値を読み、受け手と引数の型が 2 つの範囲で一致すると確認できない。型が違っても候補の絞り込みが同じ引数は、一致と同じに扱う。
+  - method reference は、`java.lang.Object` の method への参照を scope の外として扱う。名前の合う method の組が 2 つの範囲で違うときと、組が同じで overload があり参照の対象の型が変わり得るときは捨てる。
+  - `publishEvent` の受け手と引数の式の型を見える範囲で求められないときは、依存をたどった範囲の同じ式で求める。2 つの範囲で型が食い違う式は使わず、引数の型が決まらないときは `JAVA_EVENT_UNRESOLVED` の診断を出す。
   - 理由と詳しい扱いは、[解析エンジンの Design Doc の「見える範囲と依存をたどった範囲」](../analyzers/java/src/main/java/com/fukuemon/depwalk/javaanalyzer/analysis/DesignDoc.md#見える範囲と依存をたどった範囲) にある。
 - **外部 API の隔離**: `com.sun.source..`、`javax.tools..`、`javax.lang.model..` の利用を新規の package `analysis/javac` に閉じ込める。
   - `ArchitectureTest`（ArchUnit）で隔離を機械的にチェックする。
@@ -251,3 +257,13 @@ JavaParser による AST 走査・Spring 解析・呼び出し台帳を維持し
   - 後段を止めた呼び出しが `publishEvent` のとき、呼び出しは診断に残るが、イベントを受け取るメソッドへの線は出る。受け手に別の型の field が生成されるときは、その線が誤りになる。
 - javac が通らない入力では、範囲を狭めないときは線が出る呼び出しが、解決できない呼び出しの診断になり、strict の実行が失敗することがある。
 - lambda の引数の型に、見えない project の型と同じ単純名の型を書く呼び出しは、javac が通る入力でも、解決できない呼び出しの診断になることがある。
+- 見えない型と同じ単純名の型が受け手か引数の型の親にあり、引数に見えない型を含む overload の戻り値の型が違うと、javac が通る `k(h.g(this, null))` と `T v = h.g(this, null)` が失敗する。
+  - `allowIncompleteAnalysis` を指定しない実行で失敗する。
+- 引数の型を間違えて別の overload を指し得る呼び出しと method reference は、線を出さず診断にする。
+  - そのため、`allowIncompleteAnalysis` を指定しない実行が失敗する。
+- 呼び出しを捨てても、同じ位置に別の診断が重ならず、診断が出ない形がある。
+  - 例は `h.pick(null).o(this)`。
+- 見える型に同じ名前の overload があると、`Object` の method を override した method への線は出ない。
+- 見える範囲の javac の索引だけが使えない context では、誤った線が残ることがある。
+- 依存の project の型の親が、その project から見えない同じ名前の型と間違えられ、診断なしで listener へ線が出ることがある。
+  - 関連する issue は [#214](https://github.com/Fukuemon/depwalk/issues/214)。
